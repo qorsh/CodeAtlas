@@ -234,6 +234,9 @@ atlas-manifest.json
 atlas-notes.json
 atlas-runtime.json
 atlas-ai.json
+atlas-errors.jsonl
+atlas-report.txt
+/atlas-doctor.txt
 atlas-store/
 /site/
 /screens/

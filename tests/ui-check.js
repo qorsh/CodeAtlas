@@ -263,6 +263,56 @@ setTimeout(() => { console.log(out.join('\n')); console.log('시간 초과'); do
   if (await ev('__T.state.nav')){ await tap('#level .lvnav'); await sleep(300); }       // 다음 단계가 설정 메뉴를 새로 열 수 있게 닫아 둔다
   mock.close();
 
+  // 7e) 앱 쪽 캡처: 지어낸 HAR 을 읽혀, 부르는 쪽별로 선에 흐르는지와 '동작 따라가기'로 요청을 순서대로 짚는지 본다
+  atlas('ingest', path.join(REPO, 'fixtures', 'shop', 'logs', 'capture-mobile.har'), '--from', 'mobile');
+  await ev('__T.checkRuntime()'); await sleep(400);
+  const rtbox = await text('#rtbox');
+  ok('캡처를 읽으면 부르는 쪽과 동작 따라가기가 요약에 나온다', rtbox.includes('부르는 쪽 · ' + await ev('__T.SYS.mobile.name') + ' 6') && rtbox.includes('동작 따라가기 7단계'), rtbox);
+  const flows = await ev(`__T.EDGES.filter(e => e.g === 'http' && __T.UNITS[e.t].id === 'order-service:OrderController').map(e => __T.UNITS[e.s].sys + ':' + (e.rt ? e.rt.n : 0))`);
+  ok('보낸 시스템의 선에만 흐른다 (같은 API 를 부르는 다른 시스템의 선은 비어 있다)', flows.some(f => /^mobile:[1-9]/.test(f)) && flows.filter(f => f.startsWith('web:')).length > 0 && flows.filter(f => f.startsWith('web:')).every(f => f === 'web:0'), flows.join(' '));
+  await tap('#rtbox [data-act="rt-steps"]'); await sleep(500);
+  const capText = await text('#trace');
+  ok('동작 따라가기: 요청이 순서대로 놓이고, 지도에 없는 요청과 뺀 주소도 보인다', await ev(`document.querySelectorAll('#trace .step[data-cap]').length`) === 7 && capText.includes('지도에 없는 요청') && capText.includes('GET /api/coupons')
+     && capText.includes('metrics.vendor.example') && capText.includes('응답 없음') && !capText.includes('capture-secret'), capText.slice(0, 400));
+  ok('단계를 고르기 전에는 기록에 나온 곳 전부를 강조한다', await ev(`!!__T.focus && !__T.focus.cap && __T.focus.units.size >= 2 && [...__T.focus.edges].every(i => __T.UNITS[__T.EDGES[i].s].sys === 'mobile')`));
+  await tap('#trace .step[data-cap="3"]'); await sleep(900);
+  const step = await ev(`(() => { const s = __T.state.sel, u = s && __T.UNITS[s.u], f = __T.focus; return {at:u ? u.id + '.' + u.m[s.m].n : '', cap:!!(f && f.cap), from:f ? [...new Set([...f.edges].map(i => __T.UNITS[__T.EDGES[i].s].sys))].join(',') : '', one:__T.state.cap.rt, no:document.querySelector('#stepno').textContent}; })()`);
+  ok('단계를 고르면 그 요청을 받은 API 와 보낸 쪽의 선만 강조하고, 그 요청의 결과로 흐름을 그린다', step.at === 'order-service:OrderController.create' && step.cap && step.from === 'mobile' && step.one.bad === 1 && step.no === '4 / 7', JSON.stringify(step));
+  const insp = await text('#insp');
+  ok('API 설명에 누가 얼마나 불렀는지 나온다', insp.includes('부른 쪽') && insp.includes(await ev('__T.SYS.mobile.name')) && insp.includes('응답 없음'), insp.slice(0, 300));
+  await snap('10c-capture-step');
+  await send('Input.dispatchKeyEvent', {type:'keyDown', key:'ArrowRight', code:'ArrowRight', windowsVirtualKeyCode:39}); await send('Input.dispatchKeyEvent', {type:'keyUp', key:'ArrowRight', code:'ArrowRight', windowsVirtualKeyCode:39}); await sleep(700);
+  ok('방향키로 다음 요청으로 간다', await ev(`__T.state.cap.cur`) === 4 && await ev(`(() => { const s = __T.state.sel; return __T.UNITS[s.u].m[s.m].n; })()`) === 'find');
+  await tap('#trace .step[data-cap="5"]'); await sleep(500);
+  ok('지도에 없는 요청을 고르면 아무것도 고르지 않은 상태가 된다', await ev(`__T.state.cap.cur === 5 && !__T.state.sel`));
+  await tap('#trace .step[data-cap="0"]'); await sleep(300);
+  await tap('#trace [data-act="cap-play"]'); await sleep(2600);
+  const played = await ev(`[__T.state.cap.cur, !!__T.state.cap.timer]`);
+  await tap('#trace [data-act="cap-play"]'); await sleep(300);
+  ok('재생하면 스스로 다음 요청으로 넘어가고, 다시 누르면 멈춘다', played[0] >= 1 && played[1] && await ev(`!__T.state.cap.timer`), played.join(','));
+  const mi = await ev(`(() => { const e = __T.EDGES.find(e => e.g === 'http' && __T.UNITS[e.t].id === 'order-service:OrderController' && __T.UNITS[e.s].sys === 'mobile'); return e.i; })()`);
+  await ev(`__T.selectEdge(__T.EDGES[${mi}])`); await sleep(300);
+  ok('연결 설명에 이 연결로 온 요청 수가 나온다', /이 연결로 온 요청 [1-9]/.test(await text('#insp')) && !(await text('#insp')).includes('가리지 못한 기록'), (await text('#insp')).slice(0, 300));
+  await ev(`document.querySelector('#trace [data-act="clear"]').click()`); await sleep(300);
+  ok('닫으면 따라가기가 끝난다', await ev(`!__T.state.cap && !__T.focus`));
+  atlas('ingest', '--clear'); await ev('__T.checkRuntime()'); await sleep(300);
+  ok('기록을 지우면 요약도 사라진다', await ev(`document.querySelector('#rtbox').hidden && !__T.RT`));
+  if (await ev('__T.state.nav')){ await tap('#level .lvnav'); await sleep(300); }
+
+  // 7f) 화면에서 오류가 나면 알리고 작업 공간의 오류 기록에 남긴다. 보고서는 분석 대상의 이름을 가린다 (오류는 지어낸 것을 흘려 넣는다)
+  await ev(`window.dispatchEvent(new ErrorEvent('error', {message:'시험용 오류: order-service 의 OrderController 를 그리다 멈춤', error:Object.assign(new TypeError('시험용 오류: order-service 의 OrderController 를 그리다 멈춤'), {stack:'TypeError: 시험용\\n    at draw (http://127.0.0.1:1/index.html:10:5)'}), filename:'http://127.0.0.1:1/index.html', lineno:10}))`);
+  await sleep(600);
+  const errbar = await text('#errbar');
+  ok('화면에서 오류가 나면 위쪽에 알린다', await ev(`!document.querySelector('#errbar').hidden`) && errbar.includes('오류가 났습니다 (1건)') && errbar.includes('기록에 남겼습니다'), errbar);
+  const errlog = path.join(ws, 'atlas-errors.jsonl');
+  const logged = fs.existsSync(errlog) ? fs.readFileSync(errlog, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [];
+  ok('로컬 서버가 그 오류를 작업 공간의 기록에 남긴다', logged.length === 1 && logged[0].kind === 'viewer' && logged[0].type === 'TypeError' && logged[0].stack.includes('index.html:10:5') && !logged[0].stack.includes('127.0.0.1'), JSON.stringify(logged).slice(0, 300));
+  const report = atlas('report');
+  ok('보고서에 오류가 나오고, 분석 대상의 이름은 가려진다', report.includes('최근 오류 1건') && report.includes('화면') && report.includes('TypeError') && report.includes('index.html:10:5')
+     && !/order-service|OrderController|booking|backoffice|mobile|api\.booking/.test(report) && /시스템 1 \(/.test(report), report.slice(0, 900));
+  await tap('#errbar [data-err="close"]'); await sleep(200);
+  ok('알림은 닫을 수 있다', await ev(`document.querySelector('#errbar').hidden`));
+
   // 8) 자동 정렬로 되돌리기
   await tap('#level .lvnav'); await sleep(300);
   await tap('#trace [data-act="arrange-reset"]'); await sleep(400);

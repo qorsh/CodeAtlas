@@ -232,6 +232,9 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--holo);outline-o
 .scale button[aria-pressed="true"]{border-color:var(--holo);color:var(--holo)}
 #tip{position:fixed;z-index:9;pointer-events:none;background:rgba(3,14,23,.96);border:1px solid var(--line);padding:5px 8px;font:500 11px var(--font-mono);max-width:300px}
 #tip small{display:block;color:var(--ink-faint);font-weight:400}
+.errbar{position:fixed;left:50%;top:74px;transform:translateX(-50%);z-index:70;display:flex;gap:10px;align-items:center;max-width:min(92vw,720px);padding:8px 12px;background:#2A0E14;border:1px solid #FF3B4E;color:#FFD9DD;font:500 11.5px/1.5 var(--font-mono)}
+.errbar[hidden]{display:none} .errbar span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.errbar button{flex:none;padding:3px 9px;background:transparent;border:1px solid #FF3B4E;color:#FFD9DD;font:inherit;cursor:pointer} .errbar button:hover{background:#4A1620}
 .boot{position:fixed;inset:0;display:grid;place-items:center;font:500 12px var(--font-mono);letter-spacing:.2em;color:var(--holo-dim);pointer-events:none}
 
 @media (max-width:860px){
@@ -247,6 +250,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--holo);outline-o
 
 <canvas id="map" aria-label="코드 구성도. 드래그로 이동하고 휠이나 핀치로 확대합니다."></canvas>
 <div class="boot" id="boot">구성도를 펼치는 중</div>
+<div class="errbar" id="errbar" role="alert" hidden><span></span><button data-err="copy">내역 복사</button><button data-err="close">닫기</button></div>
 
 <div class="hud" id="hud">
   <header class="brand panel">
@@ -349,7 +353,7 @@ let META, UNITS = [], EDGES = [], SYS = {}, SYSL = [], MODS = [], MODE = [], SYS
 let WORLD = {x0:0,y0:0,x1:1,y1:1};
 const byId = new Map();
 const show = {use:true, http:true, db:true, svc:true, mirror:true, msg:true, rt:true};
-const state = {sel:null, trace:null, hits:null, impact:null, hover:null, edge:null, hoverEdge:null, walk:null, min:false, nav:false, arrange:false, resetArm:false};
+const state = {sel:null, trace:null, hits:null, impact:null, cap:null, hover:null, edge:null, hoverEdge:null, walk:null, min:false, nav:false, arrange:false, resetArm:false};
 let focus = null, dirty = true, anim = null, inertia = null, zoomTarget = null, drawMs = 0, vis = [];
 const AI = {fn:null, state:'wait', ctl:null, timer:null, notes:{}, hist:[], noteBusy:null, noteErr:null, index:null, local:false, max:Infinity};
 const bySlug = new Map(); let selfHash = null;
@@ -357,6 +361,32 @@ const NAV = {hist:[], back:false}; let lastEdges = [], lastBright = [], walkTarg
 let SCALE = 1, RAW = '', CLUSTER = {w:1, h:1}, loadMs = 0, frameMs = 0, lastFrameT = 0;
 let POS = null;                       // 사람이 옮겨 둔 시스템 자리 {시스템 id: [x, y]}
 const API = {ok:false, token:'', st:null};   // 로컬 서버(atlas.py open)로 열었을 때만 켜지는 설정 기능
+/* 화면에서 난 오류. 조용히 멈추지 않게 위쪽에 알리고, 로컬 서버로 열었으면 작업 공간의 오류 기록에도 남긴다(atlas.py report 가 이름을 가려 내보낸다). */
+const ERRS = [];
+function noteError(type, message, stack, where){
+  type = String(type || 'Error'); message = String(message || '');
+  if (!message || /^Script error\.?$/.test(message) || /AbortError|ResizeObserver loop/.test(type + ' ' + message)) return;   // 다른 출처의 스크립트, 사용자가 멈춘 요청, 브라우저의 알림은 오류가 아니다
+  stack = String(stack || '').split('\n').slice(0, 12).map(s => s.trim().replace(/(?:https?|file):\/\/[^\s)]*\/([^\/\s):]*)/g, '$1')).join('\n');
+  if (ERRS.length >= 20 || ERRS.some(e => e.message === message && e.stack === stack)) return;                               // 같은 오류는 한 번만
+  const rec = {at:new Date().toISOString(), type:type.slice(0, 60), message:message.slice(0, 600), stack, where:String(where || '').slice(0, 80)};
+  ERRS.push(rec);
+  const bar = document.getElementById('errbar');
+  if (bar){ bar.hidden = false; bar.firstElementChild.textContent = `화면에서 오류가 났습니다 (${ERRS.length}건) · ${rec.type}${API.ok ? ' · 기록에 남겼습니다' : ''}`; }
+  if (API.ok) fetch('api/client-error', {method:'POST', headers:{'Content-Type':'application/json', 'X-Atlas-Token':API.token}, body:JSON.stringify(rec)}).catch(() => {});
+}
+function errorText(){
+  return ['CodeAtlas 화면 오류 (분석한 프로젝트의 이름이 섞여 있으면 지우고 보내세요)', '브라우저  ' + navigator.userAgent,
+    ...ERRS.flatMap(e => [`[${e.at}] ${e.type} · ${e.where}`, '  문구  ' + e.message, ...e.stack.split('\n').filter(Boolean).map(s => '  위치  ' + s)])].join('\n');
+}
+addEventListener('error', e => { const x = e.error || {}; noteError(x.name, e.message || x.message, x.stack, (String(e.filename || '').split('/').pop() || '') + ':' + (e.lineno || 0)); });
+addEventListener('unhandledrejection', e => { const x = e.reason || {}; noteError(x.name || 'UnhandledRejection', x.message || String(e.reason), x.stack, 'promise'); });
+document.addEventListener('click', e => {
+  const b = e.target.closest && e.target.closest('#errbar [data-err]'); if (!b) return;
+  if (b.dataset.err === 'close'){ document.getElementById('errbar').hidden = true; return; }
+  const text = errorText(), done = () => { b.textContent = '복사했습니다'; setTimeout(() => { b.textContent = '내역 복사'; }, 1600); };
+  const old = () => { const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select(); try { document.execCommand('copy'); done(); } catch (x){} t.remove(); };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, old); else old();
+});
 
 /* ───────────── 데이터 준비 ───────────── */
 function prepare(recs){
@@ -693,7 +723,8 @@ function draw(now){
   }
   lastEdges = drawn; lastBright = bright;
   if (rtOn && aUnitEdge > 0.02){                 // 실측 요청·응답: API 연결선을 따라 요청(흰 점)이 가고 응답(네모)이 돌아온다
-    const flow = e => { if (e.rt && (!focus || focus.edges.has(e.i))) drawFlow(e.geo || (e.geo = geom(UNITS[e.s], UNITS[e.t])), e.rt, now, px1, (e.i%13)/13, pulse); };
+    const one = focus && focus.cap && state.cap ? state.cap.rt : null;
+    const flow = e => { const rt = one && focus.edges.has(e.i) ? one : e.rt; if (rt && (!focus || focus.edges.has(e.i))) drawFlow(e.geo || (e.geo = geom(UNITS[e.s], UNITS[e.t])), rt, now, px1, (e.i%13)/13, pulse); };
     for (const u of vis){ for (const e of u.in) flow(e); for (const e of u.out) if (!UNITS[e.t].vis) flow(e); }
   }
   for (const e of bright){
@@ -1019,7 +1050,10 @@ function drawMini(){
 function computeFocus(){
   for (const m of MODS) m.hot = false;
   for (const u of UNITS) u.tstep = null;
-  if (state.trace){
+  const cap = state.cap && RT && RT.steps && !state.trace && !state.hits && !state.impact ? state.cap : null, cst = cap && cap.cur != null ? RT.steps[cap.cur] : null;
+  if (cst && cst.u != null && state.sel && state.sel.u === cst.u && state.edge == null){          // 동작 따라가기: 지금 단계의 요청이 지나간 선과 받은 API
+    const es = capEdges(cst); focus = {units:new Set([cst.u, ...es.map(e => e.s)]), edges:new Set(es.map(e => e.i)), cap:true};
+  } else if (state.trace){
     focus = {units:new Set(state.trace.units), edges:new Set()};
     for (const st of state.trace.steps) if (st.mi != null){ const u = UNITS[st.ui]; (u.tstep = u.tstep || new Set()).add(st.mi); }
   } else if (state.edge != null && !state.sel && EDGES[state.edge]){ const e = EDGES[state.edge]; focus = {units:new Set([e.s, e.t]), edges:new Set([e.i])}; }
@@ -1030,7 +1064,11 @@ function computeFocus(){
     for (const e of u.in) if (show[e.g]){ units.add(e.s); edges.add(e.i); }
     focus = {units, edges};
   } else if (state.hits) focus = {units:state.hits.units, edges:state.hits.edges};
-  else focus = null;
+  else if (cap){          // 단계를 고르기 전: 기록에 나온 곳 전부
+    const units = new Set(), edges = new Set();
+    for (const s of RT.steps) if (s.u != null){ units.add(s.u); for (const e of capEdges(s)){ units.add(e.s); edges.add(e.i); } }
+    focus = units.size ? {units, edges} : null;
+  } else focus = null;
   if (focus) for (const i of focus.units) UNITS[i].module.hot = true;
   renderWalk(); invalidate();
 }
@@ -1148,7 +1186,7 @@ function fitUnits(list, maxZ){
   fitRect({x:x0, y:y0, w:Math.max(x1-x0,400), h:Math.max(y1-y0,300)}, {pad:1.22, maxZ});
 }
 function clearAll(){
-  cancelAI();
+  cancelAI(); capStop(true);
   state.trace = null; state.hits = null; state.impact = null; state.sel = null; state.edge = null;
   $('#q').value = ''; $('#qclear').hidden = true; computeFocus(); renderTrace(); renderInspector();
 }
@@ -1476,6 +1514,18 @@ function renderTrace(){
     ${Object.keys(bySys).map(sid => `<section><h3 style="color:${SYS[sid].color}">${esc(SYS[sid].name)} <em>${bySys[sid].length}</em></h3><div class="chips">${bySys[sid].sort((a,b) => b.deg-a.deg).slice(0,24).map(u => chip(u)).join('')}${bySys[sid].length > 24 ? `<span class="more">+${bySys[sid].length-24}</span>` : ''}</div></section>`).join('')}
     ${root.tests && root.tests.length ? `<section><h3>돌려 볼 테스트</h3><p class="path">${root.tests.map(esc).join('<br>')}</p></section>` : ''}</div>`;
     el.hidden = false;
+  } else if (state.cap && RT && RT.steps){
+    const c = state.cap, at = t => t == null ? '' : '+' + (t/1000).toFixed(t < 10000 ? 1 : 0) + '초 · ';
+    el.innerHTML = `<div class="side-head"><div><span class="eyebrow">동작 따라가기</span><h2>${esc(RT.source)}</h2></div><button class="x" data-act="clear" aria-label="동작 따라가기 닫기">닫기</button></div>
+    <div class="stepnav"><button class="mini-act" data-act="cap-prev">◀ 이전</button><span id="stepno">${c.cur != null ? c.cur + 1 : '–'} / ${RT.steps.length}</span><button class="mini-act" data-act="cap-next">다음 ▶</button><button class="mini-act" data-act="cap-play">${c.timer ? '멈춤' : '재생'}</button><span class="kh">방향키 ← →</span></div>
+    <div class="side-body">
+      <section><h3>요청이 일어난 순서 <em>${RT.steps.length}단계${RT.stepsTotal > RT.steps.length ? ` · 전체 ${RT.stepsTotal.toLocaleString()}건 중 앞부분` : ''}</em></h3><div class="steps">${RT.steps.map((s,i) => {
+        const u = s.u != null ? UNITS[s.u] : null, bad = isBad(s.code, RT.from);
+        return `<button class="step${u ? '' : ' br'}${c.cur === i ? ' on' : ''}" data-cap="${i}"><span class="no"${bad ? ` style="color:${RED};border-color:${RED}"` : ''}>${i+1}</span><span><span class="who">${u ? sysTag(u) + esc(u.name) + '.' + esc(u.m[s.mi].n) : '지도에 없는 요청'}</span><span class="what">${at(s.t)}${esc(s.label)} → <b${bad ? ` style="color:${RED}"` : ''}>${esc(String(codeName(s.code)))}</b>${s.ms != null ? ` · ${Math.round(s.ms).toLocaleString()}ms` : ''}${s.by ? ` · ${esc(SYS[s.by].name)}에서` : ''}</span></span></button>`; }).join('')}</div></section>
+      ${RT.off.length ? `<section><h3>뺀 요청 <em>지도에 없는 주소</em></h3><p class="path">${RT.off.map(([h,n]) => `${esc(String(h))} ×${+n || 0}`).join('<br>')}</p><p class="note">우리 서버의 주소라면 설정의 "서버 주소 묶기"로 그 서버에 붙이면 다음부터 함께 읽습니다.</p></section>` : ''}
+      <p class="note">한 기기에서 잡은 기록을 일어난 순서대로 놓았습니다. 단계를 고르면 그 요청이 지나간 선과 받은 API 가 강조되고, 붉은 번호는 비정상 응답입니다. 기록에서 읽은 것은 시각, 메서드, 경로, 상태 코드, 걸린 시간뿐입니다.</p>
+    </div>`;
+    el.hidden = false;
   } else if (state.nav){ renderNav(el); el.hidden = false; }
   else { el.hidden = true; el.innerHTML = ''; }
 }
@@ -1620,7 +1670,9 @@ function memberDetail(u, m){
   const callers = m.callers.map(ref).join('');
   const ex = responseExits(u.i, u.m.indexOf(m));
   const exits = ex.length ? `<div><h3>내려주는 응답 코드 <em>코드에서 찾은 자리 · 부르는 메서드 포함</em></h3><div class="xlink">${ex.slice(0,14).map(x => { const t = UNITS[x.u]; return `<button class="xrow" data-u="${x.u}" data-um="${x.mi}" style="--c:${x.code >= 400 ? RED : OKC}"><span class="k">${x.code}${x.guess ? '?' : ''}</span><span class="n">${esc(t.name)}.${esc(t.m[x.mi].n)} · L${x.line}${x.via ? ` · ${esc(x.via)} 경유` : ''}${x.msg ? `<span class="r">${esc(x.msg)}</span>` : ''}${x.guess ? `<span class="r">예외 이름으로 어림한 코드</span>` : ''}</span></button>`; }).join('')}</div></div>` : '';
-  const rtm = m.rt && RT ? `<div><h3>실측 응답 <em>${esc(RT.window)} · 요청 ${m.rt.n.toLocaleString()}건</em></h3><div class="codes">${codeChips(m.rt.codes, RT.from)}${m.rt.p95 ? `<span class="code">p95 ${m.rt.p95}ms</span>` : ''}</div></div>` : '';
+  const rtm = m.rt && RT ? `<div><h3>실측 응답 <em>${esc(RT.window)} · 요청 ${m.rt.n.toLocaleString()}건</em></h3><div class="codes">${codeChips(m.rt.codes, RT.from)}${m.rt.p95 ? `<span class="code">p95 ${m.rt.p95}ms</span>` : ''}</div>${m.rt.by ? `<div class="xlink" style="margin-top:6px">${m.rt.by.map(b => {
+      const s = b.who ? SYS[b.who] : null, inCode = !s || u.in.some(e => e.g === 'http' && e.routes && e.routes.includes(m.rt.route) && UNITS[e.s].sys === b.who);
+      return `<${s ? `button data-sys="${esc(s.id)}"` : 'div'} class="xrow srow" style="--c:${s ? s.color : '#A9B7C6'}"><span class="k">부른 쪽</span><span class="n">${s ? esc(s.name) : '가리지 못한 요청'}${inCode ? '' : `<span class="r">코드에서는 이 호출을 찾지 못했습니다</span>`}<span class="r codes">${codeChips(b.codes, RT.from)}</span></span></${s ? 'button' : 'div'}>`; }).join('')}</div>` : ''}</div>` : '';
   return `<div class="mdetail"><code>${esc(m.s)}</code>${m.d ? `<p class="src">${esc(m.d)}</p>` : ''}
     ${m.lit ? `<div class="lits">${m.lit.map(t => `<span class="lit">${esc(t)}</span>`).join('')}</div>` : ''}
     ${m.open ? `<p class="note">분석 범위 안에는 이 API를 부르는 곳이 없습니다(열린 접점). 브라우저나 아직 분석하지 않은 다른 시스템이 호출자일 수 있고, 그 저장소를 분석하면 여기에 이어집니다.</p>` : ''}
@@ -1714,6 +1766,7 @@ function edgePanel(e){
   <div class="side-body">
     <section><h3>양쪽 끝 <em>누르면 그쪽으로 이동</em></h3><div class="xlink">${end(a, '출발')}${end(b, '도착')}</div></section>
     ${e.routes ? `<section><h3>API</h3><p class="path">${e.routes.map(esc).join('<br>')}</p></section>` : ''}
+    ${e.rt && RT ? `<section><h3>실측 <em>${esc(RT.source)} · ${esc(RT.window)}</em></h3><p>이 연결로 온 요청 ${e.rt.n.toLocaleString()}건${e.rt.bad ? ` · <b style="color:${RED}">비정상 ${e.rt.bad.toLocaleString()}건</b>` : ''}</p>${e.rt.split ? '' : `<p class="note">누가 보냈는지 가리지 못한 기록이라, 이 API 로 온 요청 전체를 적었습니다.</p>`}</section>` : ''}
     ${e.via ? `<section><h3>거치는 곳 <em>서버 구성</em></h3><div class="xlink">${e.via.map(id => SYS[id] ? `<button class="xrow srow" data-sys="${esc(id)}" style="--c:${SYS[id].color}"><span class="k">${esc(({web:'웹서버', was:'WAS', gw:'게이트'})[SYS[id].infra] || '경유')}</span><span class="n">${esc(SYS[id].name)}<span class="r">${esc(SYS[id].sub || '')}</span></span></button>` : '').join('')}</div></section>` : ''}
     ${e.guess ? `<section><p class="note">추정한 연결입니다. 같은 경로가 다른 서버에도 있어, 이 시스템의 다른 호출이 몰리는 서버로 골랐습니다.</p></section>` : ''}
     ${e.keys ? `<section><h3>토픽·이벤트 이름</h3><p class="path">${e.keys.map(esc).join('<br>')}</p></section>` : ''}
@@ -2017,8 +2070,9 @@ async function checkManifest(first){
 
 /* ───────────── 요청·응답: 코드가 내려주는 응답 코드(정적)와 접속 로그에서 온 실측(atlas-runtime.json) ───────────── */
 let RT = null, RT_RAW = null;
-const codeChips = (codes, from) => codes.map(([c,n]) => `<span class="code${c >= from ? ' bad' : ''}">${c}<i>×${n.toLocaleString()}</i></span>`).join('');
-const badText = (x, from) => x.codes.filter(c => c[0] >= from).map(([c,n]) => `${c}×${n}`).join(' ');
+const isBad = (c, from) => c === 0 || c >= from, codeName = c => c === 0 ? '응답 없음' : c;      // 0: 응답을 받지 못한 요청(연결 실패 · 시간 초과)
+const codeChips = (codes, from) => codes.map(([c,n]) => `<span class="code${isBad(c, from) ? ' bad' : ''}">${codeName(c)}<i>×${n.toLocaleString()}</i></span>`).join('');
+const badText = (x, from) => x.codes.filter(c => isBad(c[0], from)).map(([c,n]) => `${codeName(c)}×${n}`).join(' ');
 /* 메서드 하나에서 출발해, 그것이 부르는 메서드들을 따라가며 응답 코드를 내려주는 자리를 모은다. 다른 시스템의 API 를 부르면 그쪽도 이어서 본다. */
 function responseExits(ui, mi){
   const out = [], seen = new Set(), q = [[ui, mi, 0, '']];
@@ -2039,26 +2093,46 @@ function applyRuntime(d){
   RT = null;
   if (d && Array.isArray(d.routes) && SCALE === 1){
     const from = +d.abnormal_from || 400, list = [];
+    const codesOf = o => Object.entries(o || {}).map(([c,n]) => [+c, +n]).filter(c => (c[0] === 0 || c[0] >= 100) && c[1] > 0).sort((a,b) => a[0]-b[0]);
+    const tally = codes => ({n:codes.reduce((a,c) => a + c[1], 0), bad:codes.reduce((a,c) => a + (isBad(c[0], from) ? c[1] : 0), 0)});
     for (const r of d.routes){
       const u = byId.get(r.id); if (!u) continue;
       let mi = u.m.findIndex(m => m.route === r.route); if (mi < 0) mi = u.m.findIndex(m => m.n === r.m); if (mi < 0) continue;
-      const codes = Object.entries(r.codes || {}).map(([c,n]) => [+c, +n]).filter(c => c[0] >= 100 && c[1] > 0).sort((a,b) => a[0]-b[0]);
-      const n = codes.reduce((a,c) => a + c[1], 0), bad = codes.reduce((a,c) => a + (c[0] >= from ? c[1] : 0), 0); if (!n) continue;
-      const x = {u:u.i, mi, route:String(r.route || u.m[mi].n), n, bad, codes, p95:+r.p95 || 0};
+      const codes = codesOf(r.codes), {n, bad} = tally(codes); if (!n) continue;
+      const x = {u:u.i, mi, route:String(r.route || u.m[mi].n), n, bad, codes, p95:+r.p95 || 0, by:null};
+      if (r.by && typeof r.by === 'object'){          // 부르는 쪽별로 나눈 것. 지도에 없는 이름은 '가리지 못한 요청'에 합친다
+        const per = new Map();
+        for (const [who, cs] of Object.entries(r.by)){ const k = SYS[who] ? who : '', cur = per.get(k) || {}; for (const [c,k2] of codesOf(cs)) cur[c] = (cur[c] || 0) + k2; per.set(k, cur); }
+        const by = [...per].map(([who, cs]) => { const c = codesOf(cs); return {who:who || null, codes:c, ...tally(c)}; }).filter(b => b.n).sort((a,b) => (a.who == null) - (b.who == null) || b.n - a.n);
+        if (by.some(b => b.who)) x.by = by;
+      }
       u.m[mi].rt = x; u.rt = u.rt || {n:0, bad:0, routes:[]}; u.rt.n += n; u.rt.bad += bad; u.rt.routes.push(x); list.push(x);
     }
     const se = new Map(SYSE.map(e => [e.a.id+'|'+e.b.id+'|'+e.g, e])), me = new Map(MODE.map(e => [e.a.idx+'|'+e.b.idx+'|'+e.g, e]));
-    for (const e of EDGES){          // 연결선의 통행량: 그 API 연결이 가리키는 라우트의 실측 합 (어느 쪽이 불렀는지는 로그에 없어 나누지 못한다)
+    for (const e of EDGES){          // 연결선의 통행량. 부르는 쪽을 가려 둔 API 는 그 시스템이 보낸 것만 센다. 가리지 못한 요청은 어느 선으로 왔는지 몰라, 따로 센 것이 없는 선에 보인다
       if (e.g !== 'http' || !e.routes) continue; const t = UNITS[e.t], a = UNITS[e.s]; if (!t.rt) continue;
-      let n = 0, bad = 0; for (const x of t.rt.routes) if (e.routes.includes(x.route)){ n += x.n; bad += x.bad; }
-      if (!n) continue; e.rt = {n, bad};
+      let n = 0, bad = 0, split = false;
+      for (const x of t.rt.routes) if (e.routes.includes(x.route)){
+        const own = x.by ? x.by.find(b => b.who === a.sys) : null, b = x.by ? own || x.by.find(b => b.who == null) : x;
+        if (b){ n += b.n; bad += b.bad; } if (own) split = true;
+      }
+      if (!n) continue; e.rt = {n, bad, split};
       const hops = e.via ? [a.sys, ...e.via, t.sys] : [a.sys, t.sys], gs = hops.slice(1).map((h,i) => se.get(hops[i]+'|'+h+'|http'));
       for (const g of [...gs, a.module !== t.module ? me.get(a.module.idx+'|'+t.module.idx+'|http') : null]) if (g){ g.rt = g.rt || {n:0, bad:0}; g.rt.n += n; g.rt.bad += bad; }
     }
     const badUnits = []; for (const u of UNITS) if (u.rt && u.rt.bad){ u.module.rtBad++; SYS[u.sys].rtBad++; badUnits.push(u); }
+    const steps = Array.isArray(d.steps) ? d.steps.map(s => {          // 한 기기의 동작 기록: 요청이 일어난 순서
+      const u = s.id != null ? byId.get(s.id) : null; let mi = u ? u.m.findIndex(m => m.route === s.route) : -1; if (u && mi < 0) mi = u.m.findIndex(m => m.n === s.m);
+      const ok = u && mi >= 0;
+      return {t:s.t != null && Number.isFinite(+s.t) ? +s.t : null, code:+s.code || 0, ms:s.ms != null && Number.isFinite(+s.ms) ? +s.ms : null, by:SYS[s.by] ? s.by : null,
+              u:ok ? u.i : null, mi:ok ? mi : null, label:String(ok ? (u.m[mi].route || s.route || u.m[mi].n) : (s.shape || s.route || ''))};
+    }) : null;
     RT = {from, list:list.sort((a,b) => b.bad-a.bad || b.n-a.n), badUnits:badUnits.sort((a,b) => b.rt.bad-a.rt.bad), total:+d.total||0, matched:+d.matched||0,
+          callers:d.callers && typeof d.callers === 'object' ? Object.entries(d.callers).map(([k,n]) => [SYS[k] ? SYS[k].name : '가리지 못함', +n || 0]) : null,
+          steps:steps && steps.length ? steps : null, stepsTotal:+d.steps_total || 0, off:Array.isArray(d.off_hosts) ? d.off_hosts.filter(x => Array.isArray(x)).slice(0, 8) : [],
           source:String(d.source||''), window:String(d.window||''), at:String(d.generated||'')};
   }
+  if (state.cap){ capStop(); if (RT && RT.steps) state.cap.cur = null; else state.cap = null; computeFocus(); renderTrace(); }   // 기록이 바뀌면 따라가던 자리는 처음으로
   renderRuntime(); if (state.sel) renderInspector(); invalidate();
 }
 function renderRuntime(){
@@ -2066,6 +2140,8 @@ function renderRuntime(){
   if (!RT){ el.hidden = true; el.innerHTML = ''; return; }
   const bad = RT.list.reduce((a,x) => a + x.bad, 0), nb = RT.badUnits.length;
   el.innerHTML = `실측 응답 · ${esc(RT.source)} · ${esc(RT.window)}<br>요청 ${RT.matched.toLocaleString()}건 · ${bad ? `<b>비정상 ${bad.toLocaleString()}건 · ${nb}곳</b>` : '<span class="ok">비정상 없음</span>'}<br>`
+    + (RT.callers ? `부르는 쪽 · ${RT.callers.slice(0,4).map(([k,n]) => `${esc(k)} ${n.toLocaleString()}`).join(' · ')}${RT.callers.length > 4 ? ' …' : ''}<br>` : '')
+    + (RT.steps ? `<button class="mini-act" data-act="rt-steps">동작 따라가기 ${RT.steps.length}단계</button>` : '')
     + (nb ? `<button class="mini-act" data-act="rt-list" style="color:#FF5A6A;border-color:#FF3B4E">비정상 응답 위치 보기</button>` : '')
     + `<button class="mini-act" data-act="rt-toggle">${show.rt ? '지도에서 숨기기' : '지도에 표시'}</button>`;
   el.hidden = false;
@@ -2076,6 +2152,45 @@ function showAbnormal(){
   cancelAI(); state.trace = null; state.impact = null; state.sel = null; state.edge = null;
   state.hits = {q:'비정상 응답이 나온 곳', kind:'실측 응답', note:`${RT.source} · ${RT.window} 의 접속 기록에서 ${RT.from} 이상의 응답 코드가 나온 API 입니다. 메서드를 고르면 코드에서 그 응답을 내려주는 자리가 붉게 표시됩니다.`, list:list.slice(0,60), units:new Set(list.map(x => x.u)), edges:new Set()};
   computeFocus(); renderTrace(); renderInspector(); $('#qclear').hidden = false; fitUnits(list.map(x => x.u), 0.5);
+}
+/* 동작 따라가기: 한 기기에서 잡은 기록(앱 쪽 캡처)의 요청을 일어난 순서대로 하나씩 지도에서 짚는다. */
+function capEdges(st){          // 그 단계의 요청이 지나간 선: 부른 시스템(알면 그것만)에서 그 API 로 가는 연결
+  return st.u == null ? [] : UNITS[st.u].in.filter(e => e.g === 'http' && e.routes && e.routes.includes(st.label) && (st.by == null || UNITS[e.s].sys === st.by));
+}
+function capStop(close){ const c = state.cap; if (c && c.timer){ clearInterval(c.timer); c.timer = null; } if (close) state.cap = null; }
+function showSteps(){
+  if (!RT || !RT.steps) return;
+  cancelAI(); capStop(); state.trace = null; state.hits = null; state.impact = null; state.sel = null; state.edge = null;
+  state.cap = {cur:null, timer:null, rt:null};
+  computeFocus(); renderTrace(); renderInspector(); $('#qclear').hidden = false;
+  const us = [...new Set(RT.steps.flatMap(s => s.u == null ? [] : [s.u, ...capEdges(s).map(e => e.s)]))]; if (us.length) fitUnits(us, 0.6);
+}
+function capMark(){
+  const c = state.cap; if (!c || !RT || !RT.steps) return;
+  document.querySelectorAll('#trace .step[data-cap]').forEach(b => b.classList.toggle('on', +b.dataset.cap === c.cur));
+  const no = $('#stepno'); if (no) no.textContent = `${c.cur != null ? c.cur + 1 : '–'} / ${RT.steps.length}`;
+  const pb = document.querySelector('#trace [data-act="cap-play"]'); if (pb) pb.textContent = c.timer ? '멈춤' : '재생';
+  const cur = document.querySelector('#trace .step.on'); if (cur && cur.scrollIntoView) cur.scrollIntoView({block:'nearest'});
+}
+function capGo(i, playing){
+  const c = state.cap; if (!c || !RT || !RT.steps) return;
+  if (!playing) capStop();
+  i = clamp(i, 0, RT.steps.length-1); const st = RT.steps[i];
+  c.cur = i; c.rt = {n:1, bad:isBad(st.code, RT.from) ? 1 : 0};
+  if (st.u != null) selectUnit(st.u, st.mi, false); else { state.sel = null; state.edge = null; computeFocus(); renderInspector(); }
+  capMark();
+  if (st.u != null) fitUnits([st.u, ...capEdges(st).map(e => e.s)], 0.95);
+}
+function capPlay(){
+  const c = state.cap; if (!c || !RT || !RT.steps) return;
+  if (c.timer){ capStop(); capMark(); return; }
+  if (c.cur != null && c.cur >= RT.steps.length-1) c.cur = null;
+  const next = () => {
+    if (state.cap !== c || state.trace || state.hits || state.impact || !RT || !RT.steps){ capStop(); return; }
+    const i = c.cur == null ? 0 : c.cur + 1; if (i >= RT.steps.length){ capStop(); capMark(); return; }
+    capGo(i, true);
+  };
+  c.timer = setInterval(next, reduceMotion ? 2400 : 1800); next();
 }
 async function checkRuntime(){
   try {
@@ -2214,12 +2329,16 @@ function bindInput(){
   bindConfig();
   // 패널 클릭
   document.addEventListener('click', e => {
-    const t = e.target.closest('[data-act],[data-step],[data-ref],[data-m],[data-u],[data-sys]'); if (!t || t.closest('#drop') || t.closest('#cfg')) return;
+    const t = e.target.closest('[data-act],[data-step],[data-cap],[data-ref],[data-m],[data-u],[data-sys]'); if (!t || t.closest('#drop') || t.closest('#cfg')) return;
     if (t.dataset.act === 'clear') clearAll();
     else if (t.dataset.act === 'ai-stop') cancelAI(true);
     else if (t.dataset.act === 'changes') showChanges();
     else if (t.dataset.act === 'rt-list') showAbnormal();
     else if (t.dataset.act === 'rt-toggle'){ show.rt = !show.rt; renderRuntime(); invalidate(); }
+    else if (t.dataset.act === 'rt-steps') showSteps();
+    else if (t.dataset.act === 'cap-play') capPlay();
+    else if (t.dataset.act === 'cap-prev' || t.dataset.act === 'cap-next'){ const c = state.cap, f = t.dataset.act === 'cap-next'; if (c && RT && RT.steps) capGo(c.cur == null ? (f ? 0 : RT.steps.length-1) : c.cur + (f ? 1 : -1)); }
+    else if (t.dataset.cap != null) capGo(+t.dataset.cap);
     else if (t.dataset.act === 'reload') location.reload();
     else if (t.dataset.act === 'ai-retry'){ const qq = state.hits ? state.hits.q : state.trace ? state.trace.sc.q : ''; if (qq) runAITrace(qq, !!state.trace); }
     else if (t.dataset.act === 'ai-explain'){ if (state.sel) explainUnit(UNITS[state.sel.u], !!t.dataset.refresh); }
@@ -2294,6 +2413,7 @@ function bindInput(){
       e.preventDefault();
       const fwd = e.key === 'ArrowRight' || e.key === 'ArrowDown';
       if (!e.shiftKey && state.trace){ const tr = state.trace; gotoStep(tr.cur == null ? (fwd ? 0 : tr.steps.length-1) : tr.cur + (fwd ? 1 : -1)); }           // 추적 중: 이전·다음 단계
+      else if (!e.shiftKey && state.cap && RT && RT.steps && !state.hits && !state.impact){ const c = state.cap; capGo(c.cur == null ? (fwd ? 0 : RT.steps.length-1) : c.cur + (fwd ? 1 : -1)); }   // 동작 따라가기: 이전·다음 요청
       else if (!e.shiftKey && state.hits && state.hits.list.length){ const h = state.hits; gotoHit(h.cur == null ? (fwd ? 0 : h.list.length-1) : h.cur + (fwd ? 1 : -1)); }  // 검색 결과: 이전·다음 결과
       else if (!e.shiftKey && walkActive()){ if (e.key === 'ArrowUp') walkMove(-1); else if (e.key === 'ArrowDown') walkMove(1); else if (e.key === 'ArrowRight') walkGo(); else walkBack(); }  // 선택 중: 연결을 따라 걷기
       else { const d = 90/cam.z; cam.x += e.key === 'ArrowRight' ? d : e.key === 'ArrowLeft' ? -d : 0; cam.y += e.key === 'ArrowDown' ? d : e.key === 'ArrowUp' ? -d : 0; invalidate(); }   // 그 밖에(또는 Shift): 지도 이동
@@ -2385,7 +2505,7 @@ async function boot(){
   checkRuntime(); setInterval(checkRuntime, 10000);
 }
 /* 시험용 손잡이: 주소에 ?debug 를 붙여 열었을 때만 안쪽 상태를 내놓는다 (tests/ui-check.js 가 쓴다) */
-if (/[?&]debug\b/.test(location.search)) window.__T = {cam, API, CFG, AI, get state(){ return state; }, get UNITS(){ return UNITS; }, get EDGES(){ return EDGES; }, get SYS(){ return SYS; }, get SYSL(){ return SYSL; }, get META(){ return META; }, get POS(){ return POS; }};
-boot().catch(err => { $('#boot').textContent = '데이터를 불러오지 못했습니다: ' + err.message; });
+if (/[?&]debug\b/.test(location.search)) window.__T = {cam, API, CFG, AI, ERRS, checkRuntime, selectEdge, get state(){ return state; }, get UNITS(){ return UNITS; }, get EDGES(){ return EDGES; }, get SYS(){ return SYS; }, get SYSL(){ return SYSL; }, get META(){ return META; }, get POS(){ return POS; }, get RT(){ return RT; }, get focus(){ return focus; }};
+boot().catch(err => { $('#boot').textContent = '데이터를 불러오지 못했습니다: ' + err.message; noteError(err.name || 'BootError', err.message, err.stack, 'boot'); });
 })();
 </script>

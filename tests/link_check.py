@@ -558,5 +558,82 @@ export const a = (id: number) => fetch(`http://10.20.0.9:9000/api/orders/${id}`)
     via = {(a, b): w for a, b, w in meta.get('via', [])}
     check('서버 주소로 바로 부르는 시스템은 길을 거치지 않는 것으로 본다', 'GET /api/orders/{id}' in http.get(('batch-web', 'order-service'), []) and ('batch-web', 'order-service') not in via and ('front-web', 'order-service') in via, (sorted(http), meta.get('via')))
 
+# 12) 실측: 앱 쪽 캡처(HAR · 앱이 남긴 기록) 읽기와 부르는 쪽 구분
+#   · 캡처에는 남의 서버로 간 요청, 헤더와 본문의 값이 섞여 있다. 우리 서버로 간 요청의 메서드·경로·상태 코드·걸린 시간만 남아야 한다.
+#   · 같은 경로(GET /api/orders/{id})가 두 서버에 있다. 예약 쪽을 먼저 넣어 두어, 근거 없이 고르면 틀리게 해 두었다.
+print('실측: 앱 쪽 캡처 읽기와 부르는 쪽 구분')
+with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as src:
+    cfg = os.path.join(ws, 'atlas.config.json')
+    atlas(cfg, 'init', 'link-check-capture')
+    for name in ('booking', 'shop'):
+        atlas(cfg, 'add', os.path.join(REPO, 'fixtures', name))
+    atlas(cfg, 'sync', '--no-fetch')
+    rpath = os.path.join(ws, 'atlas-runtime.json')
+    rt = lambda: json.load(open(rpath, encoding='utf-8'))
+    har = os.path.join(REPO, 'fixtures', 'shop', 'logs', 'capture-mobile.har')
+
+    out = atlas(cfg, 'ingest', har)
+    d = rt()
+    check('캡처: 우리 서버로 간 요청만 세고 남의 서버로 간 것은 뺀다', d['total'] == 7 and d['matched'] == 6 and [h for h, _ in d['off_hosts']] == ['metrics.vendor.example', 'cdn.vendor.example'],
+          (d['total'], d['matched'], d.get('off_hosts')))
+    check('캡처: 같은 경로가 두 서버에 있으면, 같은 주소로 간 다른 요청이 닿은 서버의 것으로 본다', {r['id'].split(':')[0] for r in d['routes']} == {'order-service'}, [r['id'] for r in d['routes']])
+    check('캡처: 요청이 일어난 순서를 남긴다(지도에 없는 요청 포함)', [s['code'] for s in d['steps']] == [200, 200, 200, 500, 404, 200, 0] and [s['t'] for s in d['steps']][:3] == [0, 420, 2100]
+          and d['steps'][5].get('shape') == 'GET /api/coupons' and d['steps'][3]['route'] == 'POST /api/orders', d['steps'])
+    check('캡처: 응답을 받지 못한 요청은 비정상으로 센다', '응답 없음×1' in out and {r['route']: r['codes'] for r in d['routes']}['POST /api/orders'] == {'0': 1, '200': 1, '500': 1}, out)
+    raw = open(rpath, encoding='utf-8').read()
+    check('캡처: 헤더 · 본문 · 쿼리 문자열 · User-Agent 의 값은 남기지 않는다', not [w for w in ('capture-secret', 'expand=', 'okhttp', 'shop-app', 'SKU-', 'banner') if w in raw])
+    check('부르는 쪽을 모르면 나누지 않고, 가리는 방법을 알려 준다', 'callers' not in d and not any('by' in r for r in d['routes']) and '--from' in out, out)
+
+    out = atlas(cfg, 'ingest', har, '--from', 'mobile')
+    d = rt()
+    check('--from: 그 시스템이 보낸 것으로 나눠 적는다', d['callers'] == {'mobile': 6} and all(list(r['by']) == ['mobile'] for r in d['routes']) and all(s.get('by') == 'mobile' for s in d['steps']), d.get('callers'))
+    bad = subprocess.run([sys.executable, os.path.join(REPO, 'atlas', 'atlas.py'), '--config', cfg, 'ingest', har, '--from', 'nope'], capture_output=True, text=True)
+    check('--from: 없는 시스템이면 있는 이름을 알려 준다', bad.returncode != 0 and 'booking_app(예약)' in bad.stderr, bad.stderr)
+
+    # 앱이 직접 남긴 기록(JSON 한 줄씩). 줄 순서가 뒤섞여 있어도 시각 순으로 놓는다. 시스템은 화면에 보이는 이름으로도 고를 수 있다.
+    rec = os.path.join(src, 'app-records.jsonl')
+    open(rec, 'w', encoding='utf-8').write('\n'.join(json.dumps(x) for x in [
+        dict(ts='2026-11-30T09:00:02.500+09:00', method='GET', url='https://api.booking.example/api/bookings/31?lang=ko', status=404, duration_ms=18),
+        dict(ts='2026-11-30T09:00:00.000+09:00', method='GET', url='https://api.booking.example/api/bookings', status=200, duration_ms=40),
+        dict(ts='2026-11-30T09:00:01.000+09:00', method='POST', url='https://api.booking.example/api/bookings', status=200, duration_ms=95)]) + '\n')
+    atlas(cfg, 'ingest', rec, '--capture', '--from', '예약')
+    d = rt()
+    check('앱이 남긴 기록: 시각 순으로 놓고, 이름으로 고른 시스템의 것으로 적는다', [(s['t'], s['route'], s['code']) for s in d['steps']] ==
+          [(0, 'GET /api/bookings', 200), (1000, 'POST /api/bookings', 200), (2500, 'GET /api/bookings/{booking_id}', 404)] and d['callers'] == {'booking_app': 3}, d.get('steps'))
+
+    # 서버 접속 로그: User-Agent 로 부르는 쪽을 가린다. 앱이 붙인 이름은 규칙으로 알려 준다.
+    log = os.path.join(src, 'access.log')
+    line = lambda req, code, ua: f'10.0.0.9 - - [30/Nov/2026:10:00:00 +0900] "{req} HTTP/1.1" {code} 120 "-" "{ua}"'
+    chrome = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
+    open(log, 'w', encoding='utf-8').write('\n'.join([
+        line('POST /api/orders', 200, 'shop-app/1.4 okhttp/4.12.0'), line('GET /api/orders/7', 200, chrome), line('POST /api/orders/7/cancel', 409, chrome),
+        line('GET /api/bookings', 200, 'Dart/3.5 (dart:io)'), line('POST /payments', 500, 'Java/17.0.9'), line('POST /inventory/reserve', 204, 'Java/17.0.9'),
+        line('GET /healthz', 200, 'kube-probe/1.29')]) + '\n')
+    out = atlas(cfg, 'ingest', log, '--caller', 'shop-app/=mobile')
+    d = rt(); by = {r['route']: r for r in d['routes']}
+    go = any(u['sys'] == 'inventory-service' for u in load(ws)[1])       # Go 서버는 tree-sitter 를 깔았을 때만 읽힌다. 없으면 그 서버로 간 줄은 맞는 API 가 없다
+    check('로그: 규칙과 User-Agent 로 부르는 쪽을 가린다', d['callers'] == dict(web=2, mobile=1, booking_app=1, **({'order-service': 1} if go else {}), **{'?': 1}), d.get('callers'))
+    check('로그: 같은 경로가 두 서버에 있으면 이 로그의 다른 요청이 닿은 서버의 것으로 본다', by['GET /api/orders/{id}']['id'].startswith('order-service:') and by['GET /api/orders/{id}']['by'] == {'web': {'200': 1}}, by.get('GET /api/orders/{id}'))
+    check('로그: 부르는 쪽이 둘로 갈리면 가리지 않는다', 'by' not in by['POST /payments'], by.get('POST /payments'))
+    if go:
+        check('로그: 코드에서 그 API 를 부르는 서버가 하나면 그 서버로 본다', by['POST /inventory/reserve']['by'] == {'order-service': {'204': 1}}, by.get('POST /inventory/reserve'))
+    check('로그: 순서는 남기지 않는다(한 기기의 기록이 아니다)', 'steps' not in d)
+    edit(cfg, lambda c: c.update(runtime=dict(callers=[dict(match='shop-app/', system='mobile')])))
+    atlas(cfg, 'ingest', log)
+    check('부르는 쪽 규칙은 설정(runtime.callers)에 적어 둘 수 있다', rt()['callers'].get('mobile') == 1, rt().get('callers'))
+
+    # 서버 구성에 적은 주소와 붙는 경로: 그 주소로 온 요청은 뒤에 있는 서버의 API 에만 맞추고, 앞에 붙은 경로는 떼고 맞춘다
+    edit(cfg, lambda c: c.update(infra=[dict(id='web-front', kind='web', name='쇼핑 웹서버', hosts=['api.shop.example'], path=['/shop'], to=['order-service'])]))
+    atlas(cfg, 'sync', '--no-fetch')
+    open(rec, 'w', encoding='utf-8').write('\n'.join(json.dumps(x) for x in [
+        dict(ts=1764464400.0, method='GET', url='https://api.shop.example/shop/api/orders/5', status=200, duration_ms=30),
+        dict(ts=1764464401.0, method='GET', url='https://api.shop.example/shop/api/bookings', status=404, duration_ms=9)]) + '\n')
+    atlas(cfg, 'ingest', rec, '--capture', '--from', 'mobile')
+    d = rt()
+    check('서버 구성: 웹서버 주소로 온 요청은 붙는 경로를 떼고, 뒤에 있는 서버의 API 에만 맞춘다', [(r['id'].split(':')[0], r['route']) for r in d['routes']] == [('order-service', 'GET /api/orders/{id}')]
+          and d['unmatched'] == [['GET /shop/api/bookings', 1]], (d['routes'], d['unmatched']))
+    atlas(cfg, 'ingest', '--clear')
+    check('지우기', not os.path.exists(rpath))
+
 print('실패 %d건: %s' % (len(fails), ', '.join(fails)) if fails else '통과')
 sys.exit(1 if fails else 0)

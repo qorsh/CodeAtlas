@@ -340,5 +340,46 @@ with tempfile.TemporaryDirectory() as ws:
     mock.shutdown()
     httpd.shutdown()
 
+print('오류 기록 · 보고서 · 자가 점검')
+import re
+import subprocess
+with tempfile.TemporaryDirectory() as ws:
+    cfg_path = os.path.join(ws, 'atlas.config.json')
+    run = lambda *a, **k: subprocess.run([sys.executable, os.path.join(REPO, 'atlas', 'atlas.py'), '--config', cfg_path, *a], capture_output=True, text=True, **k)
+    for step in (['init', 'report-check'], ['add', os.path.join(REPO, 'fixtures', 'booking')], ['sync', '--no-fetch']):
+        run(*step)
+    names = atlas.known_names(atlas.load_config(cfg_path), ws)
+    masked = atlas.redact("FileNotFoundError: [Errno 2] No such file: '/Users/someone/work/secret-app/src/BookingScreen.dart' while reading booking-server at https://api.booking.example/api/bookings (list_bookings) in /Users/someone/work/secret-app/app/routes.py", names)
+    check('가리기: 경로 · 주소 · 따옴표 안의 값 · 아는 이름을 가리고, 오류의 종류와 확장자는 남긴다', not re.search(r'someone|secret-app|BookingScreen|booking|api\.|list_bookings|routes', masked) and 'FileNotFoundError' in masked and masked.endswith('.py'), masked)
+    rep = run('report')
+    check('보고서: 오류가 없으면 없다고 적는다', rep.returncode == 0 and '최근 오류 없음' in rep.stdout and '시스템 1 (' in rep.stdout, rep.stdout + rep.stderr)
+
+    data = os.path.join(ws, 'atlas-data.json')
+    good = open(data, encoding='utf-8').read()
+    open(data, 'w', encoding='utf-8').write('{깨진 파일')
+    log_of = lambda: [json.loads(x) for x in open(os.path.join(ws, 'atlas-errors.jsonl'), encoding='utf-8').read().splitlines()]
+    r = run('ingest', os.path.join(REPO, 'fixtures', 'shop', 'logs', 'access-nginx.txt'))
+    log = log_of() if os.path.exists(os.path.join(ws, 'atlas-errors.jsonl')) else []
+    check('예상하지 못한 오류: 멈춘 이유와 알리는 방법을 말하고, 기록에 남긴다', r.returncode == 2 and 'JSONDecodeError' in r.stderr and ' report ' in r.stderr and 'Traceback' not in r.stderr and len(log) == 1
+          and log[0]['kind'] == 'cli' and log[0]['where'] == 'ingest' and log[0]['type'] == 'JSONDecodeError' and any(f[0] == os.path.join('atlas', 'atlas.py') for f in log[0]['frames']), r.stderr + str(log))
+    r = run('ingest', os.path.join(REPO, 'fixtures', 'shop', 'logs', 'access-nginx.txt'), env={**os.environ, 'ATLAS_DEBUG': '1'})
+    check('ATLAS_DEBUG=1 이면 자세한 내역도 보여 준다', 'Traceback' in r.stderr and len(log_of()) == 2, r.stderr)
+    open(data, 'w', encoding='utf-8').write(good)
+    r = run('ingest', os.path.join(ws, '없는-파일.log'))
+    check('알려진 실수(없는 파일 등)는 이유만 알리고 오류 기록에 남기지 않는다', r.returncode != 0 and '파일이 없습니다' in r.stderr and len(log_of()) == 2, r.stderr)
+    try:
+        raise KeyError('booking-server:routes.list_bookings in /Users/someone/work/secret-app/app/routes.py')
+    except KeyError as e:
+        atlas.log_error(ws, 'cli', 'sync', e)
+    rep = run('report')
+    check('보고서: 환경 · 지도의 크기 · 최근 오류를 적고, 분석 대상의 이름은 가린다', rep.returncode == 0 and all(w in rep.stdout for w in ('도구 버전', '파이썬', '시스템 1 (', '최근 오류 3건', 'KeyError', 'JSONDecodeError', os.path.join('atlas', 'atlas.py') + ':'))
+          and not re.search(r'booking|secret-app|someone|list_bookings|routes\.py|예약|api\.booking', rep.stdout) and open(os.path.join(ws, 'atlas-report.txt'), encoding='utf-8').read() == rep.stdout, rep.stdout)
+    check('보고서: 붙이기 전에 읽어 보라고 알린다', '읽어 보세요' in rep.stderr, rep.stderr)
+    for i in range(230):
+        atlas.log_error(ws, 'cli', 'sync', None, type='Flood', message=str(i))
+    check('오류 기록은 최근 200건만 남긴다', len(log_of()) == 200 and log_of()[-1]['message'] == '229')
+r = subprocess.run([sys.executable, os.path.join(REPO, 'atlas', 'atlas.py'), 'doctor', '--env'], capture_output=True, text=True)
+check('자가 점검: 작업 공간 없이 환경을 알려 준다(사용자 폴더 이름은 넣지 않는다)', r.returncode == 0 and all(w in r.stdout for w in ('도구 버전', '운영체제', '파이썬', '정식 파서', 'Node', 'Chrome')) and os.path.expanduser('~') not in r.stdout, r.stdout + r.stderr)
+
 print('실패 %d건: %s' % (len(fails), ', '.join(fails)) if fails else '통과')
 sys.exit(1 if fails else 0)

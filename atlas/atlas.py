@@ -9,6 +9,8 @@
   python3 atlas/atlas.py -w <이름> open                       이 컴퓨터에서 지도 열기 (로컬 서버 + 브라우저)
   python3 atlas/atlas.py -w <이름> site [뷰어 html] [출력 폴더]   사내 웹 서버에 올릴 정적 파일 묶음 만들기
   python3 atlas/atlas.py -w <이름> ingest <접속 로그 | -> [--follow]   실제 요청·응답을 지도에 얹기 (비정상 응답은 붉게 깜박인다)
+  python3 atlas/atlas.py doctor [--quick]                     자가 점검: 환경 확인 + 시험용 프로젝트로 전체 시험. 결과를 그대로 알려도 된다
+  python3 atlas/atlas.py -w <이름> report                     알릴 때 붙여 넣을 보고서: 환경 · 지도의 크기 · 최근 오류 (분석 대상의 이름은 가린다)
 -w 대신 --config <설정 파일> 로 다른 위치의 작업 공간을 가리킬 수 있다.
 
 구조 (층마다 따로 늘릴 수 있다)
@@ -1422,28 +1424,66 @@ def cmd_site(cfg, args):
     print(f'{args.out} 에 {", ".join(made)} 을 만들었습니다. 이 폴더를 사내 웹 서버에 올리면 됩니다.')
 
 
-# ───────────────────────────── 실측 응답 (접속 로그) ─────────────────────────────
+# ───────────────────────────── 실측 응답 (접속 로그 · 앱 쪽 캡처) ─────────────────────────────
 LOG_KEYS = dict(method=('method', 'verb', 'http_method', 'request_method', 'requestmethod', 'httpmethod'),
                 path=('path', 'uri', 'url', 'request_uri', 'requesturl', 'request_path', 'target', 'endpoint'),
                 status=('status', 'status_code', 'statuscode', 'response_code', 'http_status', 'responsestatus', 'response_status'),
-                ms=('duration_ms', 'latency_ms', 'elapsed_ms', 'response_time_ms', 'took_ms', 'request_time'))
+                ms=('duration_ms', 'latency_ms', 'elapsed_ms', 'response_time_ms', 'took_ms', 'request_time'),
+                ua=('user_agent', 'useragent', 'http_user_agent', 'user-agent', 'agent'),
+                client=('client', 'x_client', 'x-client', 'client_name', 'app', 'app_name'),
+                host=('host', 'http_host', 'server_name', 'authority'),
+                t=('time', 'timestamp', 'ts', '@timestamp', 'started', 'starteddatetime', 'datetime'))
 LOG_CLF = re.compile(r'"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\S+)[^"]*"\s+(\d{3})\b')
 LOG_LOOSE = re.compile(r'\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+((?:https?://[^/\s]+)?/\S*).*?(?<![\d.:/])([1-5]\d{2})(?![\d.])')
+LOG_UA = re.compile(r'"\s+\d{3}\s+\S+\s+"[^"]*"\s+"([^"]*)"')                    # … 200 712 "리퍼러" "User-Agent"
+LOG_TIME = re.compile(r'\[(\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})\]')
+STEP_MAX = 300
+# User-Agent 로 어림하는 부르는 쪽의 종류. 브라우저(웹뷰 포함)는 Mozilla/ 로 시작하므로 먼저 본다.
+UA_CLASSES = (('web', re.compile(r'^Mozilla/')), ('flutter', re.compile(r'\bDart/')), ('android', re.compile(r'okhttp|Dalvik', re.I)),
+              ('ios', re.compile(r'CFNetwork|Darwin/|Alamofire')),
+              ('server', re.compile(r'python-requests|python-httpx|aiohttp|Go-http-client|Java/|Apache-HttpClient|node-fetch|axios|undici|ReactorNetty', re.I)))
 
 
-def parse_log_line(line, custom=None):
-    """접속 로그 한 줄 → (메서드, 경로, 상태 코드, 걸린 시간 ms | None). 알아볼 수 없으면 None.
-    JSON 한 줄, nginx·Apache 기본 형식("GET /x HTTP/1.1" 200), 'GET /x … 200' 꼴의 앱 로그를 차례로 시도한다."""
+def parse_time(v):
+    """시각 → epoch 초. 숫자(초·밀리초), ISO 8601, 접속 로그의 26/Nov/2026:10:04:20 +0900 꼴을 받는다. 모르는 꼴이면 None."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return v / 1000 if v > 1e11 else float(v) if v > 1e8 else None
+    s = str(v or '').strip().strip('[]')
+    if re.fullmatch(r'\d{10}(\.\d+)?', s):
+        return float(s)
+    if re.fullmatch(r'\d{13}', s):
+        return int(s) / 1000
+    try:
+        return datetime.datetime.strptime(s, '%d/%b/%Y:%H:%M:%S %z').timestamp()
+    except ValueError:
+        pass
+    m = re.match(r'(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)(\.\d+)?\s*(Z|[+-]\d\d:?\d\d)?$', s)
+    if not m:
+        return None
+    tz = m.group(4) or ''
+    tz = '+00:00' if tz == 'Z' else tz[:3] + ':' + tz[-2:] if tz else ''
+    try:
+        return datetime.datetime.fromisoformat(f"{m.group(1)}T{m.group(2)}{(m.group(3) or '.0')[:7].ljust(7, '0')}{tz}").timestamp()
+    except ValueError:
+        return None
+
+
+def parse_log_record(line, custom=None):
+    """접속 로그 한 줄 → dict(method, path, code, ms, ua, client, host, t). 알아볼 수 없으면 None.
+    JSON 한 줄, nginx·Apache 기본 형식("GET /x HTTP/1.1" 200), 'GET /x … 200' 꼴의 앱 로그를 차례로 시도한다.
+    ua · client 는 부르는 쪽을 가리는 데만 쓰고, host 는 어느 서버로 온 요청인지 가리는 데만 쓴다. 결과 파일에는 남기지 않는다."""
     line = line.strip()
     if not line:
         return None
+    rec = None
     if custom is not None:
         m = custom.search(line)
         if not m:
             return None
         g = m.groupdict()
-        return (g.get('method') or 'GET').upper(), g['path'], int(g['status']), float(g['ms']) if g.get('ms') else None
-    if line[0] == '{':
+        rec = dict(method=(g.get('method') or 'GET').upper(), path=g['path'], code=int(g['status']), ms=float(g['ms']) if g.get('ms') else None,
+                   ua=g.get('ua') or '', client=g.get('client') or '', host=g.get('host') or '', t=parse_time(g.get('time')))
+    elif line[0] == '{':
         try:
             o = json.loads(line)
         except ValueError:
@@ -1457,15 +1497,69 @@ def parse_log_line(line, custom=None):
             low.update({k.lower(): v for k, v in o.items() if not isinstance(v, dict)})
             pick = lambda names: next((low[n] for n in names if low.get(n) not in (None, '')), None)
             method, path, status, ms = pick(LOG_KEYS['method']), pick(LOG_KEYS['path']), pick(LOG_KEYS['status']), pick(LOG_KEYS['ms'])
-            if path is not None and re.fullmatch(r'[1-5]\d{2}', str(status or '')):
-                try:
-                    ms = float(ms) * (1000 if 'request_time' in low and ms == low.get('request_time') else 1) if ms is not None else None
-                except (TypeError, ValueError):
-                    ms = None
-                return str(method or 'GET').upper(), str(path), int(status), ms
+            if path is None or not re.fullmatch(r'[1-5]\d{2}', str(status or '')):
+                return None
+            try:
+                ms = float(ms) * (1000 if 'request_time' in low and ms == low.get('request_time') else 1) if ms is not None else None
+            except (TypeError, ValueError):
+                ms = None
+            text = lambda names: str(pick(names) or '') if not isinstance(pick(names), (dict, list)) else ''
+            rec = dict(method=str(method or 'GET').upper(), path=str(path), code=int(status), ms=ms,
+                       ua=text(LOG_KEYS['ua']), client=text(LOG_KEYS['client']), host=text(LOG_KEYS['host']), t=parse_time(pick(LOG_KEYS['t'])))
+    if rec is None:
+        m = LOG_CLF.search(line) or LOG_LOOSE.search(line)
+        if not m:
             return None
-    m = LOG_CLF.search(line) or LOG_LOOSE.search(line)
-    return (m.group(1), m.group(2), int(m.group(3)), None) if m else None
+        ua, tm = LOG_UA.search(line), LOG_TIME.search(line)
+        rec = dict(method=m.group(1), path=m.group(2), code=int(m.group(3)), ms=None, ua=ua.group(1) if ua else '', client='', host='',
+                   t=parse_time(tm.group(1)) if tm else None)
+    url = re.match(r'https?://([^/\s?#]+)', rec['path'])
+    rec['host'] = norm_host(url.group(1) if url else rec['host']) if (url or rec['host']) else ''
+    rec['ua'] = '' if rec['ua'] == '-' else rec['ua']
+    return rec
+
+
+def is_har(path):
+    """HAR(프록시 도구나 브라우저가 저장하는 통신 기록)인가. 확장자나 파일 머리로 안다."""
+    if path == '-':
+        return False
+    if path.lower().endswith('.har'):
+        return True
+    try:
+        with open(path, encoding='utf-8-sig', errors='replace') as fh:
+            return bool(re.match(r'\s*\{\s*"log"\s*:', fh.read(2048)))
+    except OSError:
+        return False
+
+
+def load_har(path, client_header=''):
+    """HAR → 요청 기록들. 요청마다 시각, 메서드, 주소, 상태 코드, 걸린 시간만 꺼낸다.
+    본문 · 쿠키 · 쿼리 문자열은 읽지 않는다. 헤더에서는 User-Agent 와, 설정에 적어 둔 구분용 헤더 하나만 본다(부르는 쪽을 가리는 데 쓴다)."""
+    try:
+        with open(path, encoding='utf-8-sig') as fh:
+            entries = json.load(fh)['log']['entries']
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise SystemExit(f'{path}: HAR 파일을 읽지 못했습니다 ({type(e).__name__}).')
+    out = []
+    for e in entries if isinstance(entries, list) else []:
+        if not isinstance(e, dict):
+            continue
+        rq, rs = e.get('request') or {}, e.get('response') or {}
+        url = str(rq.get('url') or '')
+        m = re.match(r'https?://([^/\s?#]+)', url)
+        if not m:
+            continue                                       # 웹소켓, data: 같은 것은 요청·응답으로 세지 않는다
+        heads = {str(h.get('name', '')).lower(): str(h.get('value', '')) for h in rq.get('headers') or [] if isinstance(h, dict)}
+        try:
+            code = int(rs.get('status') or 0)
+        except (TypeError, ValueError):
+            code = 0
+        ms = e.get('time')
+        out.append(dict(method=str(rq.get('method') or 'GET').upper(), path=url, code=code if 100 <= code <= 599 else 0,   # 0: 응답을 받지 못함
+                        ms=float(ms) if isinstance(ms, (int, float)) and not isinstance(ms, bool) and ms >= 0 else None,
+                        ua=heads.get('user-agent', ''), client=heads.get(client_header.lower(), '') if client_header else '',
+                        host=norm_host(m.group(1)), t=parse_time(e.get('startedDateTime'))))
+    return out
 
 
 def route_table(records):
@@ -1476,8 +1570,51 @@ def route_table(records):
             r = m.get('route') or ''
             if ' ' in r:
                 method, path = r.split(' ', 1)
-                out.append(dict(method=method.upper(), segs=norm_path(path), id=u['id'], m=m['n'], route=r))
+                out.append(dict(method=method.upper(), segs=norm_path(path), id=u['id'], m=m['n'], route=r, sys=u.get('sys')))
     return out
+
+
+def route_callers(records):
+    """분석 결과에서 '이 API 를 코드에서 부르는 시스템들'. (유닛 id, 메서드 이름) → 시스템 id 집합."""
+    units, out = [r for r in records if r.get('rt') == 'unit'], {}
+    for u in units:
+        for m in u.get('m') or []:
+            for h in m.get('h') or []:
+                t = units[h[0]] if isinstance(h[0], int) and 0 <= h[0] < len(units) else None
+                tm = (t.get('m') or []) if t else []
+                if isinstance(h[1], int) and 0 <= h[1] < len(tm):
+                    out.setdefault((t['id'], tm[h[1]]['n']), set()).add(u.get('sys'))
+    return out
+
+
+def ua_class(ua):
+    return next((k for k, pat in UA_CLASSES if pat.search(ua or '')), None)
+
+
+def system_class(s):
+    """시스템이 어떤 종류의 부르는 쪽인가 (User-Agent 로 어림한 종류와 맞춰 볼 때 쓴다)."""
+    sub, lang = (s.get('sub') or '').lower(), s.get('lang')
+    return ('flutter' if lang == 'dart' else 'android' if 'android' in sub else 'ios' if lang == 'swift' or 'ios' in sub
+            else 'web' if sub in ('web', 'next.js') else 'server')
+
+
+def host_scopes(cfg, iv=None):
+    """주소 → 그 주소로 온 요청을 받을 수 있는 시스템들. 서버 자신의 주소면 그 서버 하나, 웹서버·WAS 의 주소면 그 뒤에 있는 것들.
+    설정에 없는 주소는 None (어느 서버인지 모른다)."""
+    iv = iv or infra_view(cfg)
+    owners = [(frozenset([s['id']]), s.get('hosts', [])) for s in cfg['systems'] if s.get('hosts')]
+    owners += [(frozenset(iv['reach'][nid]), n.get('hosts', [])) for nid, n in iv['nodes'].items() if n.get('hosts')]
+    owners += [(frozenset([x['id']]), x.get('hosts', [])) for x in cfg.get('external', []) if x.get('hosts')]
+    memo = {}
+
+    def scope(host):
+        if not host:
+            return None
+        if host not in memo:
+            hit = [ids for ids, hosts in owners if host_match(host, hosts)]
+            memo[host] = frozenset().union(*hit) if hit else None
+        return memo[host]
+    return scope
 
 
 def log_segments(path, strip=()):
@@ -1489,9 +1626,10 @@ def log_segments(path, strip=()):
     return [s for s in path.strip('/').split('/') if s]
 
 
-def match_log(table, method, segs):
-    """실제 요청 경로(값이 들어 있다)에 맞는 라우트. 글자가 그대로 맞는 조각이 많은 쪽을 고른다."""
-    best, best_score = None, -1
+def match_log(table, method, segs, every=False):
+    """실제 요청 경로(값이 들어 있다)에 맞는 라우트. 글자가 그대로 맞는 조각이 많은 쪽을 고른다.
+    every 를 켜면 똑같이 잘 맞는 것을 모두 준다(같은 경로가 여러 서버에 있을 때 부르는 쪽이 고르게)."""
+    best, best_score = [], -1
     for r in table:
         if len(r['segs']) != len(segs) or r['method'] not in (method, 'ALL', '*', 'ANY'):
             continue
@@ -1507,8 +1645,10 @@ def match_log(table, method, segs):
             continue
         score += 1 if r['method'] == method else 0
         if score > best_score:
-            best, best_score = r, score
-    return best
+            best, best_score = [r], score
+        elif score == best_score:
+            best.append(r)
+    return best if every else best[0] if best else None
 
 
 def shape_of(method, segs):
@@ -1516,33 +1656,70 @@ def shape_of(method, segs):
     return method + ' /' + '/'.join(':id' if re.fullmatch(r'\d+|[0-9a-fA-F-]{16,}|[A-Za-z0-9_-]{24,}', s) else s for s in segs[:8])
 
 
-def runtime_summary(table_size, events, source, window, abnormal):
-    """(라우트, 코드, ms) 사건 목록 → atlas-runtime.json 내용. 값(쿼리, 본문, 사용자 정보)은 담지 않고 횟수만 담는다."""
-    agg, unmatched, matched = {}, {}, 0
-    for r, shape, code, ms in events:
+def is_bad(code, abnormal):
+    """비정상 응답인가. 0 은 응답을 받지 못한 요청(연결 실패 · 시간 초과)이라 늘 비정상이다."""
+    return code == 0 or code >= abnormal
+
+
+def runtime_summary(table_size, events, source, window, abnormal, steps=False, off_hosts=None):
+    """사건 목록 → atlas-runtime.json 내용. 값(쿼리, 본문, 사용자 정보, User-Agent)은 담지 않고 횟수만 담는다.
+    사건은 dict(r=맞은 라우트|None, shape, code, ms, by=부른 시스템 id|None, t=시각|None).
+    steps 를 켜면 요청이 일어난 순서도 남긴다(한 기기의 동작 기록일 때). 순서에도 라우트와 상태 코드, 걸린 시간만 들어간다."""
+    agg, unmatched, matched, callers = {}, {}, 0, {}
+    for e in events:
+        r = e['r']
         if r is None:
-            unmatched[shape] = unmatched.get(shape, 0) + 1
+            unmatched[e['shape']] = unmatched.get(e['shape'], 0) + 1
             continue
         matched += 1
-        a = agg.setdefault((r['id'], r['m'], r['route']), dict(codes={}, ms=[]))
-        a['codes'][code] = a['codes'].get(code, 0) + 1
-        if ms is not None:
-            a['ms'].append(ms)
+        a = agg.setdefault((r['id'], r['m'], r['route']), dict(codes={}, ms=[], by={}))
+        a['codes'][e['code']] = a['codes'].get(e['code'], 0) + 1
+        who = e['by'] or '?'
+        a['by'].setdefault(who, {})
+        a['by'][who][e['code']] = a['by'][who].get(e['code'], 0) + 1
+        callers[who] = callers.get(who, 0) + 1
+        if e['ms'] is not None:
+            a['ms'].append(e['ms'])
     routes = []
     for (uid, mn, route), a in agg.items():
         rec = dict(id=uid, m=mn, route=route, n=sum(a['codes'].values()), codes={str(c): n for c, n in sorted(a['codes'].items())})
+        if set(a['by']) != {'?'}:                          # 부르는 쪽을 하나라도 가려냈을 때만 나눠 적는다
+            rec['by'] = {who: {str(c): n for c, n in sorted(cs.items())} for who, cs in sorted(a['by'].items())}
         if a['ms']:
             ms = sorted(a['ms'])
             rec['p95'] = round(ms[min(len(ms) - 1, int(len(ms) * 0.95))], 1)
         routes.append(rec)
-    routes.sort(key=lambda r: (-sum(n for c, n in r['codes'].items() if int(c) >= abnormal), -r['n']))
-    return dict(generated=datetime.datetime.now().isoformat(timespec='seconds'), source=source, window=window, total=len(events), matched=matched,
-                abnormal_from=abnormal, known_routes=table_size, routes=routes,
-                unmatched=sorted(unmatched.items(), key=lambda kv: -kv[1])[:15])
+    routes.sort(key=lambda r: (-sum(n for c, n in r['codes'].items() if is_bad(int(c), abnormal)), -r['n']))
+    doc = dict(generated=datetime.datetime.now().isoformat(timespec='milliseconds'), source=source, window=window, total=len(events), matched=matched,
+               abnormal_from=abnormal, known_routes=table_size, routes=routes,
+               unmatched=sorted(unmatched.items(), key=lambda kv: -kv[1])[:15])
+    if set(callers) - {'?'}:
+        doc['callers'] = dict(sorted(callers.items(), key=lambda kv: -kv[1]))
+    if off_hosts:
+        doc['off_hosts'] = off_hosts[:8]
+    if steps:
+        order = sorted(range(len(events)), key=lambda i: (events[i]['t'] is None, events[i]['t'] or 0, i))
+        t0 = next((events[i]['t'] for i in order if events[i]['t'] is not None), None)
+        doc['steps'] = []
+        for i in order[:STEP_MAX]:
+            e, r = events[i], events[i]['r']
+            st = dict(code=e['code'])
+            if e['t'] is not None and t0 is not None:
+                st['t'] = int(round((e['t'] - t0) * 1000))
+            if e['ms'] is not None:
+                st['ms'] = round(e['ms'], 1)
+            if e['by']:
+                st['by'] = e['by']
+            st.update(dict(id=r['id'], m=r['m'], route=r['route']) if r else dict(shape=e['shape']))
+            doc['steps'].append(st)
+        doc['steps_total'] = len(events)
+    return doc
 
 
 def cmd_ingest(cfg, args):
-    """접속 로그를 읽어 라우트별 응답 코드 횟수를 atlas-runtime.json 으로 만든다. 화면은 이것을 지도 위에 얹는다."""
+    """접속 로그나 앱 쪽 캡처(HAR · 앱이 남긴 기록)를 읽어 라우트별 응답 코드 횟수를 atlas-runtime.json 으로 만든다. 화면은 이것을 지도 위에 얹는다.
+    누가 불렀는지 알 수 있으면(--from, User-Agent, 설정의 runtime.callers) 부르는 쪽별로 나눠 적고, 캡처라면 요청이 일어난 순서도 남긴다."""
+    import collections
     out_dir = os.path.normpath(os.path.join(cfg['_dir'], cfg.get('out', '.')))
     rpath = os.path.join(out_dir, 'atlas-runtime.json')
     if args.clear:
@@ -1554,50 +1731,134 @@ def cmd_ingest(cfg, args):
     if not os.path.exists(dpath):
         raise SystemExit('아직 분석 결과가 없습니다. 먼저 sync 를 실행하세요.')
     if not args.logs:
-        raise SystemExit('로그 파일을 주세요. 표준 입력은 - 로 적습니다 (예: tail -f access.log | atlas.py -w <이름> ingest - --follow).')
-    table = route_table(json.load(open(dpath, encoding='utf-8')))
+        raise SystemExit('로그나 캡처 파일을 주세요. 표준 입력은 - 로 적습니다 (예: tail -f access.log | atlas.py -w <이름> ingest - --follow).')
+    for p in args.logs:
+        if p != '-' and not os.path.isfile(p):
+            raise SystemExit(f'파일이 없습니다: {p}')
+    records = json.load(open(dpath, encoding='utf-8'))
+    table, code_callers = route_table(records), route_callers(records)
     rt_cfg = cfg.get('runtime', {})
     custom = re.compile(args.regex or rt_cfg['regex']) if (args.regex or rt_cfg.get('regex')) else None
     strip = tuple(args.strip_prefix or rt_cfg.get('strip_prefix', []))
     source = args.label or ', '.join('표준 입력' if p == '-' else os.path.basename(p) for p in args.logs)
+    name_of = {s['id']: s['name'] for s in cfg['systems']}
+    classes = {s['id']: system_class(s) for s in cfg['systems']}
 
-    def event(line):
-        rec = parse_log_line(line, custom)
-        if rec is None:
+    def system(word):
+        """사람이 적은 시스템 이름이나 id → id."""
+        hit = [s['id'] for s in cfg['systems'] if s['id'] == word] or [s['id'] for s in cfg['systems'] if word.casefold() in (s['id'].casefold(), s['name'].casefold())]
+        if len(hit) != 1:
+            raise SystemExit(f"'{word}' 이(가) 어느 시스템인지 모르겠습니다. 지도에 있는 시스템: " + ', '.join(f"{s['id']}({s['name']})" if s['name'] != s['id'] else s['id'] for s in cfg['systems']))
+        return hit[0]
+
+    fixed = system(args.from_) if args.from_ else None
+    rules = []
+    for pat, word in [(c.get('match', ''), c.get('system', '')) for c in rt_cfg.get('callers', [])] + [tuple(c.rsplit('=', 1)) if '=' in c else (c, '') for c in args.caller or []]:
+        if not pat or not word:
+            raise SystemExit("부르는 쪽 규칙은 '글자꼴=시스템' 으로 적습니다 (예: --caller 'shop-app/=mobile').")
+        try:
+            rules.append((re.compile(pat), system(word)))
+        except re.error as e:
+            raise SystemExit(f"부르는 쪽 규칙의 글자꼴 '{pat}' 을(를) 읽지 못했습니다: {e}")
+    iv = infra_view(cfg)
+    scope_of, tables = host_scopes(cfg, iv), {}
+    prefixes = sorted({p for s in cfg['systems'] for p in s.get('prefix', [])} | {p for ps in iv['prefix'].values() for p in ps}, key=len, reverse=True)
+    prefixes = [[x for x in p.strip('/').split('/') if x] for p in prefixes]
+
+    def known(rec):
+        """이 요청을 누가 보냈는지 이미 아는 경우: 정해 준 것(--from), 적어 둔 규칙."""
+        if fixed:
+            return fixed
+        text = (rec['ua'] + ' ' + rec['client']).strip()
+        return next((sid for pat, sid in rules if pat.search(text)), None) if text else None
+
+    def guess(rec, r):
+        """User-Agent 의 종류로 어림한다. 그런 종류의 시스템이 하나로 좁혀지지 않으면 None."""
+        cls = ua_class(rec['ua'])
+        if not cls:
             return None
-        method, path, code, ms = rec
-        segs = log_segments(path, strip)
-        r = match_log(table, method, segs)
-        return (r, None if r else shape_of(method, segs), code, ms)
+        cands = [s for s in sorted(code_callers.get((r['id'], r['m']), ())) if classes.get(s) == cls] if r else []
+        if not cands and cls != 'server':                  # 코드에서 이 API 를 부르는 것으로 잡히지 않았어도, 그런 종류의 시스템이 지도에 하나뿐이면 그것이다
+            cands = [s for s, c in classes.items() if c == cls]
+        return cands[0] if len(cands) == 1 else None
+
+    def event(rec):
+        segs = log_segments(rec['path'], strip)
+        scope = scope_of(rec['host'])
+        if scope not in tables:
+            tables[scope] = [r for r in table if r['sys'] in scope] if scope else table
+        tab = tables[scope]
+        cands = match_log(tab, rec['method'], segs, every=True)
+        for pre in prefixes if not cands else ():          # 웹서버·WAS 가 앞에 붙이는 경로(서버 구성의 '붙는 경로')를 떼고도 맞춰 본다
+            if pre and segs[:len(pre)] == pre:
+                cands = match_log(tab, rec['method'], segs[len(pre):], every=True)
+                if cands:
+                    break
+        who = known(rec)
+        if len(cands) > 1 and who:                         # 같은 경로가 여러 서버에 있다: 부른 쪽이 코드에서 부르는 서버의 것을 고른다
+            cands = [r for r in cands if who in code_callers.get((r['id'], r['m']), ())] or cands
+        r = cands[0] if cands else None
+        return dict(r=r, shape=None if r else shape_of(rec['method'], segs), code=rec['code'], ms=rec['ms'], by=who or guess(rec, r), t=rec['t'], host=rec['host'],
+                    rec=rec, cands=cands if len(cands) > 1 else None)
 
     def report(doc, skipped):
-        bad = sum(n for r in doc['routes'] for c, n in r['codes'].items() if int(c) >= args.abnormal)
-        print(f"요청 {doc['total']}건 · 라우트에 맞은 것 {doc['matched']}건 · 비정상({args.abnormal} 이상) {bad}건 · 알아보지 못한 줄 {skipped}")
-        for r in [r for r in doc['routes'] if any(int(c) >= args.abnormal for c in r['codes'])][:8]:
-            print(f"  비정상 {r['route']:<40} " + ' '.join(f'{c}×{n}' for c, n in r['codes'].items() if int(c) >= args.abnormal) + f"  ({r['id']}.{r['m']})")
+        bad = sum(n for r in doc['routes'] for c, n in r['codes'].items() if is_bad(int(c), args.abnormal))
+        print(f"요청 {doc['total']}건 · 라우트에 맞은 것 {doc['matched']}건 · 비정상({args.abnormal} 이상 · 응답 없음) {bad}건 · 알아보지 못한 줄 {skipped}")
+        for r in [r for r in doc['routes'] if any(is_bad(int(c), args.abnormal) for c in r['codes'])][:8]:
+            print(f"  비정상 {r['route']:<40} " + ' '.join(f"{'응답 없음' if c == '0' else c}×{n}" for c, n in r['codes'].items() if is_bad(int(c), args.abnormal)) + f"  ({r['id']}.{r['m']})")
+        if doc.get('callers'):
+            print('  부르는 쪽: ' + ' · '.join(f"{name_of.get(k, '가리지 못함')} {n}건" for k, n in doc['callers'].items()))
+        elif doc['matched']:
+            print("  부르는 쪽은 가리지 못했습니다. 한 앱의 기록이면 --from <시스템>, 로그의 User-Agent 로 가리려면 --caller '글자꼴=시스템' 을 주세요.")
+        if doc.get('off_hosts'):
+            print(f"  지도에 없는 주소로 간 요청 {sum(n for _, n in doc['off_hosts'])}건은 뺐습니다: " + ', '.join(f'{h} ×{n}' for h, n in doc['off_hosts'][:5]))
+            print("  우리 서버의 주소라면 화면의 '서버 주소 묶기'로 그 서버에 붙이세요.")
         if doc['unmatched'] and doc['matched'] < doc['total']:
             print('  라우트를 찾지 못한 경로(상위): ' + ', '.join(f'{k} ×{n}' for k, n in doc['unmatched'][:5]))
             print('  경로 앞에 게이트웨이 접두어가 붙어 있으면 --strip-prefix /접두어 를 주세요.')
+        if 'steps' in doc:
+            print(f"  동작 순서 {len(doc['steps'])}단계를 남겼습니다" + (f" (전체 {doc['steps_total']}건 중 앞의 {STEP_MAX}건)" if doc['steps_total'] > len(doc['steps']) else '') + '. 화면의 "동작 따라가기"에서 차례로 볼 수 있습니다.')
 
     if not args.follow:
-        events, skipped = [], 0
+        recs, skipped, capture = [], 0, bool(args.capture)
         for p in args.logs:
+            if is_har(p):
+                capture = True
+                recs += load_har(p, rt_cfg.get('client_header', ''))
+                continue
             fh = sys.stdin if p == '-' else open(p, encoding='utf-8', errors='replace')
             for line in fh:
-                e = event(line)
-                if e is None:
+                rec = parse_log_record(line, custom)
+                if rec is None:
                     skipped += 1 if line.strip() else 0
                 else:
-                    events.append(e)
+                    recs.append(rec)
+        events, off, votes = [event(rec) for rec in recs], [], {}
+        for e in events:                                   # 같은 경로가 여러 서버에 있어 고르지 못한 요청은, 같은 주소로 간 다른 요청들이 닿은 서버의 것으로 본다
+            if e['r'] and not e['cands']:                  # 주소가 없는 접속 로그는 파일 전체를 한 곳의 기록으로 보고 센다
+                votes.setdefault(e['host'], collections.Counter())[e['r']['sys']] += 1
+        for e in events:
+            v = votes.get(e['host']) if e['cands'] else None
+            r = max(e['cands'], key=lambda c: v.get(c['sys'], 0)) if v else None
+            if r is not None and v.get(r['sys'], 0) and r is not e['r']:
+                e['r'], e['by'] = r, known(e['rec']) or guess(e['rec'], r)
+        if capture:                                        # 기기의 통신을 통째로 잡은 기록에는 남의 서버(분석 도구, 광고, OS)로 간 요청이 섞여 있다
+            hit = {}
+            for e in events:
+                if e['host']:
+                    hit[e['host']] = hit.get(e['host'], 0) + (1 if e['r'] else 0)
+            if any(hit.values()):                          # 맞은 요청이 하나도 없는 주소, 설정에도 없는 주소면 우리 서버가 아니다
+                gone = {h for h, n in hit.items() if not n and scope_of(h) is None and not host_match(h, cfg.get('api_hosts', []))}
+                off = [[h, n] for h, n in collections.Counter(e['host'] for e in events if e['host'] in gone).most_common()]
+                events = [e for e in events if e['host'] not in gone]
         if args.last:
             events = events[-args.last:]
-        doc = runtime_summary(len(table), events, source, f'{len(events)}건' + (' (마지막)' if args.last else ''), args.abnormal)
+        doc = runtime_summary(len(table), events, source, f'{len(events)}건' + (' (마지막)' if args.last else ''), args.abnormal, steps=capture, off_hosts=off)
         write_atomic(rpath, json.dumps(doc, ensure_ascii=False, indent=1))
         report(doc, skipped)
         print(f'{rpath} 에 적었습니다. 열려 있는 화면은 10초 안에 반영합니다.')
         return
     # 따라가기: 새로 들어오는 줄을 읽으며 최근 N초 창을 몇 초마다 다시 적는다
-    import collections
     import threading
     queue, done = collections.deque(), threading.Event()
 
@@ -1624,11 +1885,11 @@ def cmd_ingest(cfg, args):
         while True:
             now = time.time()
             while queue:
-                e = event(queue.popleft())
-                if e is None:
+                rec = parse_log_record(queue.popleft(), custom)
+                if rec is None:
                     skipped += 1
                 else:
-                    recent.append((now, e))
+                    recent.append((now, event(rec)))
             while recent and recent[0][0] < now - args.window:
                 recent.popleft()
             doc = runtime_summary(len(table), [e for _, e in recent], source, f'최근 {args.window}초', args.abnormal)
@@ -1639,6 +1900,267 @@ def cmd_ingest(cfg, args):
             time.sleep(args.every)
     except KeyboardInterrupt:
         print('\n끝냈습니다. 마지막으로 적은 내용은 남아 있습니다 (지우려면 ingest --clear).')
+
+
+# ───────────────────────────── 오류 기록 · 보고서 · 자가 점검 ─────────────────────────────
+# 다른 컴퓨터에서 문제가 났을 때 무엇을 알려야 하는지 정해 둔다.
+#   doctor   환경을 확인하고 저장소에 든 시험용 프로젝트로 시험을 돌린다. 분석 대상을 읽지 않으므로 결과를 그대로 알려도 된다.
+#   오류 기록  예상하지 못한 오류는 작업 공간의 atlas-errors.jsonl 에 남는다(명령, 로컬 서버, 화면).
+#   report   환경, 지도의 크기(개수만), 최근 오류를 한 글로 만든다. 분석 대상의 이름·경로·주소·문구는 가린다.
+REPO = os.path.dirname(HERE)
+ERRLOG, REPORT, DOCTOR = 'atlas-errors.jsonl', 'atlas-report.txt', 'atlas-doctor.txt'
+MASK = '‹가림›'
+CHROME_PATHS = ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium',
+                '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser']
+
+
+def tidy(text):
+    """글에서 저장소 위치와 사용자 폴더를 뗀다(경로에 사용자 이름이 들어 있다)."""
+    return str(text).replace(REPO, '<도구>').replace(os.path.expanduser('~'), '~')
+
+
+def tool_version():
+    """이 도구의 버전: git 커밋(내려받은 폴더가 git 저장소일 때)과 고친 흔적."""
+    try:
+        head = subprocess.run(['git', '-C', REPO, 'rev-parse', '--short', 'HEAD'], capture_output=True, text=True, timeout=5).stdout.strip()
+        dirty = subprocess.run(['git', '-C', REPO, 'status', '--porcelain', '--untracked-files=no'], capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        head, dirty = '', ''
+    return (head or 'git 정보 없음') + (' + 고친 파일 있음' if dirty else '')
+
+
+def environment():
+    """환경 정보. 보고서에 그대로 들어가므로 이름이나 경로는 넣지 않는다."""
+    import platform
+    import shutil
+    from importlib import metadata
+
+    def dist(name):
+        try:
+            return metadata.version(name)
+        except Exception:
+            return None
+
+    def first_line(cmd):
+        try:
+            return (subprocess.run(cmd, capture_output=True, text=True, timeout=8).stdout.strip().splitlines() or [None])[0]
+        except (OSError, subprocess.SubprocessError):
+            return None
+    chrome = next((p for p in CHROME_PATHS if os.path.exists(p)), None)
+    return dict(tool=tool_version(), os=f'{platform.system()} {platform.mac_ver()[0] or platform.release()} · {platform.machine()}',
+                python=platform.python_version(), venv=sys.prefix != getattr(sys, 'base_prefix', sys.prefix),
+                parsers={n: dist(n) for n in ('tree-sitter', 'tree-sitter-java', 'tree-sitter-python', 'tree-sitter-go')}, anthropic=dist('anthropic'),
+                node=first_line(['node', '--version']) if shutil.which('node') else None, chrome=os.path.basename(chrome) if chrome else None)
+
+
+def env_lines(env):
+    have = lambda v: v or '없음'
+    parsers = ', '.join(f'{k} {v}' for k, v in env['parsers'].items() if v)
+    return [f"도구 버전  {env['tool']}", f"운영체제   {env['os']}", f"파이썬     {env['python']}" + (' (가상 환경)' if env['venv'] else ''),
+            f"정식 파서  {parsers or '없음 (내장 파서로 읽는다. Go 서버는 정식 파서가 있어야 읽는다)'}",
+            f"AI 패키지  anthropic {have(env['anthropic'])}", f"Node       {have(env['node'])}", f"Chrome     {have(env['chrome'])}"]
+
+
+def log_error(folder, kind, where, exc=None, **extra):
+    """예상하지 못한 오류를 작업 공간의 atlas-errors.jsonl 에 한 줄로 남긴다: 언제, 무엇을 하다가, 도구의 어느 줄에서.
+    오류 문구에는 분석 대상의 이름이 섞일 수 있다. 이 파일은 작업 공간에만 두고(git 에 넣지 않는다), 알릴 때는 report 가 가려서 내보낸다."""
+    import platform
+    import traceback
+    rec = dict(at=datetime.datetime.now().isoformat(timespec='seconds'), kind=kind, where=str(where)[:80], tool=tool_version(), python=platform.python_version())
+    if exc is not None:
+        frames = [[os.path.relpath(f.filename, REPO) if f.filename.startswith(REPO + os.sep) else '(파이썬) ' + os.path.basename(f.filename), f.lineno, f.name]
+                  for f in traceback.extract_tb(exc.__traceback__)]
+        rec.update(type=type(exc).__name__, message=str(exc)[:600], frames=frames[-14:])
+    rec.update(extra)
+    path = os.path.join(folder, ERRLOG)
+    try:
+        old = open(path, encoding='utf-8').read().splitlines()[-199:] if os.path.exists(path) else []
+        write_atomic(path, '\n'.join(old + [json.dumps(rec, ensure_ascii=False)]) + '\n')
+    except OSError:
+        return None
+    return path
+
+
+def known_names(cfg, out_dir):
+    """보고서에서 가려야 할 것: 분석 대상에서 온 이름 전부(시스템, 소스, 주소, 유닛, 모듈, 파일, 메서드, 경로, 코드 속 문자열)."""
+    names = set()
+
+    def add(*values):
+        for v in values:
+            if isinstance(v, str) and len(v.strip()) >= 3:
+                names.add(v.strip())
+
+    def parts(path):
+        add(path, *re.split(r'[\\/]+', path or ''))
+    add(cfg.get('name'), *cfg.get('api_hosts', []))
+    for s in cfg.get('sources', []):
+        add(s.get('name'), s.get('git'), s.get('url'), s.get('branch'))
+        parts(os.path.expanduser(s.get('path') or ''))
+    for s in cfg.get('systems', []) + cfg.get('external', []) + cfg.get('infra', []):
+        add(*(s.get(k) for k in ('id', 'name', 'ns', 'product', 'note')))
+        for h in list(s.get('hosts') or []) + list(s.get('host_info') or {}):
+            add(h, h.split(':')[0])
+        add(*(i.get('note') for i in (s.get('host_info') or {}).values() if isinstance(i, dict)))
+        for k in ('roots', 'tests', 'path', 'prefix', 'paths'):
+            for v in s.get(k) or []:
+                parts(v)
+    dpath = os.path.join(out_dir, 'atlas-data.json')
+    try:
+        records = json.load(open(dpath, encoding='utf-8')) if os.path.exists(dpath) else []
+    except (OSError, ValueError):
+        records = []
+    for r in records:
+        if r.get('rt') == 'meta':
+            for x in (r.get('offmap') or []) + (r.get('hosts_seen') or []):
+                add(x.get('host'), *(x.get('paths') or []))
+        elif r.get('rt') == 'unit':
+            add(r.get('id'), r.get('name'), r.get('mod'), *(r.get('mod') or '').split(' / '), *(r.get('nested') or []), *(r.get('lit') or []), *(r.get('conf') or []))
+            if r.get('file'):
+                parts(r['file'])
+                add(os.path.splitext(os.path.basename(r['file']))[0])
+            for m in r.get('m') or []:
+                add(m.get('n'), *(m.get('lit') or []))
+                if m.get('route'):
+                    parts(str(m['route']).split(' ')[-1])
+    return sorted(names, key=len, reverse=True)
+
+
+def redact(text, names):
+    """밖에서 온 글(오류 문구, 화면의 오류 내역)에서 분석 대상의 것일 수 있는 부분을 가린다.
+    주소, 따옴표 안의 값, 경로를 먼저 가리고(확장자는 남긴다), 그다음 아는 이름을 가린다. 넉넉하게 가리는 쪽으로 틀린다."""
+    text = re.sub(r'https?://[^\s\'")]+', MASK, tidy(text))
+    text = re.sub(r"'[^'\n]*'|\"[^\"\n]*\"|`[^`\n]*`", MASK, text)
+
+    def path(m):
+        ext = os.path.splitext(m.group(0))[1]
+        return MASK + (ext if re.fullmatch(r'\.[A-Za-z0-9]{1,6}', ext or '') else '')
+    text = re.sub(r'(?:[~.]|<도구>)?(?:/[^\s/:,;()\[\]{}<>‹›]+)+/?', path, text)
+    for n in names:
+        if n in text:
+            text = text.replace(n, MASK)
+    return re.sub(r'(?:' + MASK + r'[\s,·]*){2,}', MASK + ' ', text).strip()
+
+
+def cmd_report(cfg, args):
+    """알릴 때 붙여 넣을 보고서를 만든다. 환경, 지도의 크기(개수만), 최근 오류를 적고, 분석 대상의 이름·경로·주소·문구는 가린다."""
+    folder, out_dir = cfg['_dir'], os.path.normpath(os.path.join(cfg['_dir'], cfg.get('out', '.')))
+    names = known_names(cfg, out_dir)
+
+    def read(name, default=None):
+        try:
+            return json.load(open(os.path.join(out_dir, name), encoding='utf-8'))
+        except (OSError, ValueError):
+            return default
+    L = ['CodeAtlas 보고서 (분석 대상의 이름 · 경로 · 주소는 가렸습니다)', f"만든 때    {datetime.datetime.now().isoformat(timespec='seconds')}", *env_lines(environment()), '', '지도 (개수만)']
+    man = read('atlas-manifest.json')
+    if isinstance(man, dict) and isinstance(man.get('summary'), dict):
+        s = man['summary']
+        num = lambda k: s.get(k) if isinstance(s.get(k), (int, float)) else len(s.get(k) or [])
+        L.append(f"  유닛 {num('units')} · 메서드 {num('members')} · 연결 {num('edges')} · 제공 API {num('routes')} (부르는 곳 없음 {num('open_routes')}) · 호출 후보 {num('http_candidates')}"
+                 f" · 정하지 못한 호출 {num('pending')} · 지도 밖 주소 {num('offmap')}")
+        L.append(f"  읽지 못한 꼴 {num('unread')}가지 · 스스로 읽은 꼴 {num('auto')}가지 · 건너뛴 묶음 {len(man.get('skipped') or [])} · 소스 {len(cfg.get('sources', []))}"
+                 f" · 레거시 {len(cfg.get('external', []))} · 서버 구성 {len(cfg.get('infra', []))}")
+        for i, d in enumerate((s.get('diag') or {}).get('systems') or [], 1):
+            g = lambda k: d.get(k, 0) if isinstance(d.get(k, 0), (int, float)) else 0
+            L.append(f"  시스템 {i} ({re.sub(r'[^a-z0-9+#]', '', str(d.get('lang') or '?').lower()) or '?'}): 유닛 {g('units')} · 제공 API {g('routes')} (부르는 곳 없음 {g('open')}) · 호출 {g('calls')}"
+                     f" → 이어짐 {g('linked')} · 못 정함 {g('pending')} · 레거시 {g('external')} · 못 이음 {g('unmatched')} · 적힌 주소 {g('hosts')}")
+    else:
+        L.append('  아직 분석 결과가 없습니다 (sync 전이거나 실패).')
+    rt = read('atlas-runtime.json')
+    if isinstance(rt, dict):
+        L += ['', '실측 (개수만)', f"  요청 {rt.get('total', 0)} · API 에 맞은 것 {rt.get('matched', 0)} · 맞지 않은 경로 {len(rt.get('unmatched') or [])}가지 · 부르는 쪽 {len(rt.get('callers') or {})}"
+              f" · 뺀 주소 {len(rt.get('off_hosts') or [])} · 동작 순서 {len(rt.get('steps') or [])}단계"]
+    try:
+        ai = load_ai().public(load_ai().load(folder))
+        L += ['', f"AI 연결    {ai.get('provider') or '정하지 않음'} · {'켜짐' if ai.get('on') else '꺼짐'}"]
+    except Exception:
+        pass
+    path = os.path.join(folder, ERRLOG)
+    errs = []
+    for line in open(path, encoding='utf-8').read().splitlines() if os.path.exists(path) else []:
+        try:
+            errs.append(json.loads(line))
+        except ValueError:
+            pass
+    shown = errs[-max(1, args.last):]
+    L += ['', f'최근 오류 {len(shown)}건 (기록된 것 {len(errs)}건)' if errs else '최근 오류 없음 (기록된 것이 없습니다)']
+    kinds = dict(cli='명령', server='로컬 서버', viewer='화면')
+    for e in shown:
+        where = e.get('where', '') if e.get('kind') != 'viewer' else redact(e.get('where', ''), names)
+        L.append(f"  [{e.get('at', '')}] {kinds.get(e.get('kind'), '기타')} · {where} · {re.sub(r'[^A-Za-z0-9_.]', '', str(e.get('type') or ''))} · 도구 {e.get('tool', '')} · 파이썬 {e.get('python', '')}")
+        if e.get('message'):
+            L.append('    문구  ' + redact(e['message'], names)[:400])
+        for f in e.get('frames') or []:
+            if isinstance(f, list) and len(f) == 3:
+                L.append(f'    위치  {f[0]}:{f[1]} {f[2]}')
+        for row in str(e.get('stack') or '').splitlines()[:10]:
+            L.append('    위치  ' + redact(row.strip(), names)[:200])
+    text = '\n'.join(L) + '\n'
+    write_atomic(os.path.join(folder, REPORT), text)
+    print(text, end='')
+    print(f'\n위 글을 알릴 때 그대로 붙여 넣으면 됩니다. 붙이기 전에 한 번 읽어 보세요: 가리지 못한 이름이 보이면 지우고 보내세요.\n같은 글이 {os.path.join(folder, REPORT)} 에 있습니다.', file=sys.stderr)
+
+
+def cmd_doctor(args):
+    """자가 점검. 환경을 확인하고, 저장소에 든 시험용 프로젝트로 시험을 돌려 결과를 파일 하나(atlas-doctor.txt)로 남긴다.
+    분석 대상(작업 공간)은 읽지 않으므로 결과를 그대로 알려도 된다."""
+    import tempfile
+    env = environment()
+    L = ['CodeAtlas 자가 점검 (시험용 프로젝트만 씁니다. 그대로 붙여 넣어도 됩니다)', f"만든 때    {datetime.datetime.now().isoformat(timespec='seconds')}", *env_lines(env), '']
+    print('\n'.join(L), flush=True)
+    py, me, fx = sys.executable, os.path.abspath(__file__), os.path.join(REPO, 'fixtures', 'shop')
+    no_tests = None if os.path.isdir(os.path.join(REPO, 'tests')) and os.path.isdir(fx) else 'tests · fixtures 폴더가 없습니다'
+    plan = [] if args.env else [
+        ('연결 시험', [py, 'tests/link_check.py'], no_tests),
+        ('로컬 서버 시험', [py, 'tests/server_check.py'], no_tests),
+        ('화면 시험 (가짜 DOM)', 'smoke', no_tests or (None if env['node'] else 'Node 가 없습니다')),
+        ('화면 시험 (실제 Chrome)', 'ui', no_tests or ('--quick 으로 건너뜀' if args.quick else None if env['node'] and env['chrome'] else 'Node 나 Chrome 이 없습니다'))]
+    fails = 0
+
+    def note(line):
+        L.append(line)
+        print(line, flush=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        for title, cmd, skip in plan:
+            if skip:
+                note(f'건너뜀  {title}  ({skip})')
+                continue
+            print(f'  … {title} 돌리는 중', flush=True)
+            t0 = time.time()
+            try:
+                if cmd == 'smoke':
+                    ws = os.path.join(tmp, 'smoke')
+                    os.makedirs(ws)
+                    for step in (['init', 'doctor'], ['add', fx], ['sync', '--no-fetch'], ['ingest', os.path.join(fx, 'logs', 'capture-mobile.har'), '--from', 'mobile'], None):
+                        r = subprocess.run([py, me, '--config', os.path.join(ws, 'atlas.config.json'), *step] if step else ['node', 'tests/viewer-smoke.js', 'code-atlas.html', ws],
+                                           capture_output=True, text=True, timeout=300, cwd=REPO)
+                        if r.returncode:
+                            break
+                else:
+                    r = subprocess.run(['node', 'tests/ui-check.js', os.path.join(tmp, 'shots')] if cmd == 'ui' else cmd, capture_output=True, text=True, timeout=600, cwd=REPO)
+                out, rc = (r.stdout or '') + (r.stderr or ''), r.returncode
+            except subprocess.TimeoutExpired:
+                out, rc = '시간 초과', 1
+            except OSError as e:
+                out, rc = f'{type(e).__name__}: {e}', 1
+            rows = out.splitlines()
+            ok, bad = sum(1 for x in rows if x.startswith('  통과')), [x for x in rows if x.startswith('  실패')]
+            note(f"{'통과' if rc == 0 else '실패'}    {title}  (" + (f'확인 {ok + len(bad)}개 · 실패 {len(bad)}개 · ' if ok or bad else '') + f'{time.time() - t0:.0f}초)')
+            if rc:
+                fails += 1
+                for x in (bad[:20] or []) + [x for x in rows[-12:] if x.strip() and x not in bad]:
+                    note('        ' + tidy(x.strip())[:500])
+    if plan:
+        note('')
+        note('결과: ' + ('모두 통과' if not fails else f'{fails}가지 실패. 위 내용을 그대로 알려 주세요.'))
+    path = os.path.join(REPO, DOCTOR)
+    try:
+        write_atomic(path, '\n'.join(L) + '\n')
+        print(f'\n같은 글을 {path} 에 남겼습니다. 문제가 있으면 이 파일의 내용을 그대로 붙여 넣으면 됩니다.', file=sys.stderr)
+    except OSError:
+        pass
+    if fails:
+        raise SystemExit(1)
 
 
 def make_server(cfg, port=0):
@@ -1751,6 +2273,8 @@ def make_server(cfg, port=0):
                 del c['link'][key]
         for n in c.get('infra', []):
             n['to'] = [t for t in swap(n.get('to', [])) if t != n['id']]
+
+    seen_errors = [0]
 
     def api(name, body):
         c = load_config(cfg_path)
@@ -1987,6 +2511,13 @@ def make_server(cfg, port=0):
             if not os.path.isfile(path):
                 raise SystemExit(f'파일이 아닙니다: {path}')
             return run_job('ingest', ['ingest', path])
+        if name == 'client-error':            # 화면에서 난 오류. 같은 기록에 남겨 report 로 함께 볼 수 있게 한다
+            if seen_errors[0] >= 40:              # 같은 오류가 되풀이돼도 기록이 넘치지 않게
+                return dict(ok=True, kept=False)
+            seen_errors[0] += 1
+            text = lambda k, n: str(body.get(k) or '')[:n]
+            log_error(cfg['_dir'], 'viewer', text('where', 80), None, type=text('type', 60) or 'Error', message=text('message', 600), stack=text('stack', 3000))
+            return dict(ok=True, kept=True)
         raise SystemExit('모르는 요청입니다.')
 
     class Handler(http.server.SimpleHTTPRequestHandler):
@@ -2039,8 +2570,9 @@ def make_server(cfg, port=0):
                 self.reply(400, dict(error=str(e)))
             except AI.AIError as e:
                 self.reply(e.status, dict(error=e.message, code=e.code))
-            except Exception as e:
-                self.reply(400, dict(error=f'{type(e).__name__}: {e}'))
+            except Exception as e:                       # 예상하지 못한 오류: 화면에 알리고 기록에 남긴다
+                log_error(cfg['_dir'], 'server', path[5:], e)
+                self.reply(400, dict(error=f'{type(e).__name__}: {e}', logged=True))
 
     httpd = http.server.ThreadingHTTPServer(('127.0.0.1', port), Handler)
     return httpd, f'http://127.0.0.1:{httpd.server_address[1]}/'
@@ -2081,9 +2613,14 @@ def main():
     p = sub.add_parser('site'); p.add_argument('viewer', nargs='?'); p.add_argument('out', nargs='?')
     p = sub.add_parser('open'); p.add_argument('--port', type=int, default=0); p.add_argument('--no-browser', action='store_true')
     p = sub.add_parser('ingest'); p.add_argument('logs', nargs='*'); p.add_argument('--follow', action='store_true'); p.add_argument('--window', type=int, default=300)
+    p.add_argument('--from', dest='from_'); p.add_argument('--caller', action='append'); p.add_argument('--capture', action='store_true')
     p.add_argument('--every', type=float, default=3); p.add_argument('--last', type=int); p.add_argument('--abnormal', type=int, default=400); p.add_argument('--regex')
     p.add_argument('--strip-prefix', action='append'); p.add_argument('--label'); p.add_argument('--clear', action='store_true')
+    p = sub.add_parser('doctor'); p.add_argument('--quick', action='store_true'); p.add_argument('--env', action='store_true')
+    p = sub.add_parser('report'); p.add_argument('--last', type=int, default=10)
     args = ap.parse_args()
+    if args.cmd == 'doctor':                  # 작업 공간 없이 돈다
+        return cmd_doctor(args)
     ws_root = os.path.join(os.path.dirname(HERE), 'workspaces')
     have = sorted(d for d in os.listdir(ws_root) if os.path.exists(os.path.join(ws_root, d, 'atlas.config.json'))) if os.path.isdir(ws_root) else []
     if not args.workspace and not args.config and not os.path.exists('atlas.config.json') and args.cmd != 'init' and len(have) == 1:
@@ -2108,8 +2645,25 @@ def main():
                              f"  그중 하나를 쓰려면: python3 atlas/atlas.py -w {have[0]} {args.cmd} …\n  새로 만들려면: python3 atlas/atlas.py -w {args.workspace} init")
         raise SystemExit(f'{args.config} 가 없습니다. 먼저 init 을 실행하세요 (예: python3 atlas/atlas.py -w <이름> init).'
                          + (f" 지금 있는 작업 공간: {', '.join(have)} (-w <이름> 으로 고릅니다)" if have else ''))
-    cfg = load_config(args.config)
-    {'add': cmd_add, 'sync': cmd_sync, 'status': cmd_status, 'diagnose': cmd_diagnose, 'site': cmd_site, 'open': cmd_open, 'ingest': cmd_ingest}[args.cmd](cfg, args)
+    try:
+        cfg = load_config(args.config)
+        {'add': cmd_add, 'sync': cmd_sync, 'status': cmd_status, 'diagnose': cmd_diagnose, 'site': cmd_site, 'open': cmd_open, 'ingest': cmd_ingest, 'report': cmd_report}[args.cmd](cfg, args)
+    except (SystemExit, KeyboardInterrupt, BrokenPipeError):
+        raise
+    except Exception as e:                    # 예상하지 못한 오류: 기록에 남기고, 무엇을 알리면 되는지 말해 준다
+        import traceback
+        folder = os.path.dirname(os.path.abspath(args.config))
+        saved = log_error(folder, 'cli', args.cmd, e)
+        last = next((f for f in reversed(traceback.extract_tb(e.__traceback__)) if f.filename.startswith(REPO + os.sep)), None)
+        print(f"예상하지 못한 오류로 멈췄습니다: {type(e).__name__}" + (f' ({os.path.relpath(last.filename, REPO)}:{last.lineno})' if last else ''), file=sys.stderr)
+        if saved:
+            print(f'  내역을 {saved} 에 남겼습니다.', file=sys.stderr)
+        where = f'-w {args.workspace}' if args.workspace else f'--config {args.config}'
+        print(f'  알릴 때는 python3 atlas/atlas.py {where} report 가 만드는 글을 쓰세요. 분석한 프로젝트의 이름·경로·주소를 가린 글입니다.', file=sys.stderr)
+        print('  이 컴퓨터에서 자세한 내역을 보려면 ATLAS_DEBUG=1 을 앞에 붙여 다시 실행하세요.', file=sys.stderr)
+        if os.environ.get('ATLAS_DEBUG'):
+            traceback.print_exc()
+        raise SystemExit(2)
 
 
 if __name__ == '__main__':

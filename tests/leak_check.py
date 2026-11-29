@@ -19,7 +19,9 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COMMON_FILES = {'index', 'main', 'route', 'page', 'layout', 'schema', 'app', 'settings', 'config', 'utils', 'types', 'models', 'routes', 'service', 'api', 'db', 'consumer'}
 plain = lambda s: re.sub(r'[^a-z0-9]', '', s.lower())
-OWN = {plain(os.path.basename(ROOT)), 'codeatlas'}       # 이 저장소 자신의 이름. 문서에 나올 수밖에 없으니 반출로 보지 않는다
+FIXTURES = os.path.join(ROOT, 'fixtures')
+# 이 저장소 자신의 이름과 시험용 프로젝트의 이름. 문서와 시험에 나올 수밖에 없으니, 작업 공간에 같은 이름을 붙였더라도 반출로 보지 않는다
+OWN = {plain(os.path.basename(ROOT)), 'codeatlas'} | ({plain(d) for d in os.listdir(FIXTURES)} if os.path.isdir(FIXTURES) else set())
 
 
 def in_repo(path):
