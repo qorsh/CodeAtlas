@@ -6,7 +6,7 @@ const fs = require('fs'), path = require('path');
 const [htmlPath, dataDir] = process.argv.slice(2);
 if (!htmlPath || !dataDir){ console.error('사용법: node tests/viewer-smoke.js code-atlas.html <데이터 폴더>'); process.exit(2); }
 let js = fs.readFileSync(htmlPath, 'utf8').match(/<script>\n([\s\S]*)<\/script>/)[1];
-js = js.replace(/\n\}\)\(\);\s*$/, `\nglobalThis.__T = {cam, state, load, runScenario, runFreeSearch, selectUnit, runImpact, fitAll, search, draw, clearAll, showAbnormal, responseExits, show, get RT(){return RT},
+js = js.replace(/\n\}\)\(\);\s*$/, `\nglobalThis.__T = {cam, state, load, runScenario, runFreeSearch, selectUnit, runImpact, fitAll, search, draw, clearAll, showAbnormal, showTrend, trendPick, trendGrid, responseExits, show, get RT(){return RT}, get TREND(){return TREND},
   get SCENARIOS(){return SCENARIOS}, get NOTES(){return NOTES}, get UNITS(){return UNITS}, get EDGES(){return EDGES}, get SYSL(){return SYSL}, get MODS(){return MODS},
   get WORLD(){return WORLD}, get fitZ(){return fitZ}, get vis(){return vis}};\n})();`);
 const ctxStub = () => new Proxy({}, { get(t, k){ if (k in t) return t[k]; if (k === 'measureText') return s => ({width: String(s).length*6});
@@ -67,6 +67,16 @@ eval(js);
     for (const u of T.RT.badUnits){ T.selectUnit(u.i, u.rt.routes[0].mi, false); if (!/실측 응답/.test(els['#insp'].innerHTML)) throw new Error('설명 패널에 실측 응답이 없다: ' + u.name); }
     T.show.rt = false; T.draw(clock += 16); T.show.rt = true; T.clearAll();
   } else console.log('실측 응답 파일 없음 (atlas-runtime.json)');
+  if (T.TREND){          // 추이: 요약, 패널(시간별 · 일별 · 막대 고르기), API 설명에 붙는 추이
+    const R = T.TREND, count = g => [...g.all.values()].reduce((a,v) => a + v.n, 0);
+    console.log(`추이: ${R.first} ~ ${R.last} · 쌓은 기록 ${R.sources} · 시간별 ${R.H.all.size}묶음 · 일별 ${R.D.all.size}묶음(요청 ${count(R.D)}) · 견준 것 ${R.changes.length}건 (${[...new Set(R.changes.map(c => c.st))].join(', ')})`);
+    if (!/추이 보기/.test(els['#rtbox'].innerHTML)) throw new Error('요약에 추이로 들어가는 단추가 없다');
+    T.showTrend(); step(20);
+    if (!T.state.trend || !/달라진 곳/.test(els['#trace'].innerHTML) || (R.H.all.size + R.D.all.size && !/<svg/.test(els['#trace'].innerHTML))) throw new Error('추이 패널이 그려지지 않았다');
+    for (const g of ['d', 'h']){ T.trendGrid(g); const G = g === 'd' ? R.D : R.H; for (const i of [...G.all.keys()].slice(0, 6)){ T.trendPick(i); if (!/오류가 난 곳/.test(els['#trace'].innerHTML)) throw new Error('고른 시각의 목록이 없다'); T.trendPick(i); } T.draw(clock += 16); }
+    for (const c of R.changes.slice(0, 20)){ T.selectUnit(c.u, c.mi, false); if (!/추이 <em>/.test(els['#insp'].innerHTML)) throw new Error('설명 패널에 추이가 없다: ' + c.route); }
+    T.clearAll(); if (T.state.trend) throw new Error('추이 보기가 닫히지 않았다');
+  } else console.log('추이 파일 없음 (atlas-trend.json)');
   const words = [...new Set(T.UNITS.filter(u => u.file).slice(0, 400).map(u => u.name))].filter((_, i) => i % 97 === 0).slice(0, 5);
   for (const w of words){ const h = T.search(w, 8); if (!h.some(x => T.UNITS[x.u].name === w)) throw new Error('이름으로 찾지 못했다: ' + w + ' → ' + h.map(x => T.UNITS[x.u].name).join(', ')); }
   T.runFreeSearch('로그인 오류'); step(40); T.draw(clock += 16); T.clearAll();

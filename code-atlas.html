@@ -217,6 +217,28 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--holo);outline-o
 .code.bad.req{color:#FFB454;border-color:#C98A2B} .code.bad.req i{color:#FFD08A}
 pre.copyable{margin:6px 0 0;padding:8px;border:1px solid var(--line-soft);background:var(--panel-2);font:400 11px/1.55 var(--font-mono);color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow:auto;user-select:text;-webkit-user-select:text}
 .rtbox .kinds{color:#FFC2C8}
+.tchart{position:relative}
+.tchart svg{display:block;width:100%;height:auto;overflow:visible}
+.tchart text{font:400 8px var(--font-mono);fill:var(--ink-faint);font-variant-numeric:tabular-nums}
+.tchart .tb{fill:transparent;cursor:pointer;outline:none}
+.tchart .tb:hover,.tchart .tb:focus-visible{fill:rgba(90,215,255,.12)}
+.tchart .tb.on{fill:rgba(255,138,61,.2)}
+.ttip{position:absolute;top:0;z-index:3;pointer-events:none;min-width:124px;padding:6px 8px;background:rgba(3,14,23,.98);border:1px solid var(--line);font:400 10.5px/1.55 var(--font-mono);color:var(--ink-dim);font-variant-numeric:tabular-nums}
+.ttip b{display:block;color:var(--ink);font-weight:600;margin-bottom:2px}
+.ttip div{display:flex;gap:6px;align-items:center}
+.ttip div i{width:8px;height:2px;flex:none;background:var(--c)}
+.ttip div span{margin-left:auto;padding-left:10px;color:var(--ink);font-weight:600}
+.tlegend{display:flex;flex-wrap:wrap;gap:2px 12px;margin:0 0 6px;font:400 10.5px var(--font-mono);color:var(--ink-dim)}
+.tlegend i{display:inline-block;width:8px;height:8px;margin-right:5px;background:var(--c);vertical-align:-1px}
+.tseg{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.tseg .mini-act{margin-left:0;font-size:11px;padding:4px 8px;color:var(--ink-dim)}
+.tseg .mini-act.on{color:var(--holo);border-color:var(--holo)}
+.spark{display:block;margin-top:4px;max-width:100%}
+details.tview{margin-top:6px}
+details.tview summary{cursor:pointer;font:500 10.5px var(--font-mono);color:var(--ink-faint)}
+.ttable{width:100%;margin-top:4px;border-collapse:collapse;font:400 10.5px var(--font-mono);color:var(--ink-dim);font-variant-numeric:tabular-nums}
+.ttable th,.ttable td{padding:2px 4px;text-align:right;border-bottom:1px solid var(--line-soft);font-weight:400}
+.ttable th{color:var(--ink-faint)} .ttable th:first-child,.ttable td:first-child{text-align:left}
 .mrow .l b{color:#FF5A6A;font-weight:500}
 .stepnav{display:flex;gap:8px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line-soft);font:500 11px var(--font-mono);color:var(--ink-dim)}
 .stepnav .mini-act,.walk .mini-act{margin-left:0;font-size:11px;padding:4px 8px;color:var(--ink-dim)}
@@ -358,7 +380,7 @@ let META, UNITS = [], EDGES = [], SYS = {}, SYSL = [], MODS = [], MODE = [], SYS
 let WORLD = {x0:0,y0:0,x1:1,y1:1};
 const byId = new Map();
 const show = {use:true, http:true, db:true, svc:true, mirror:true, msg:true, rt:true};
-const state = {sel:null, trace:null, hits:null, impact:null, cap:null, inst:null, hover:null, edge:null, hoverEdge:null, walk:null, min:false, nav:false, arrange:false, resetArm:false};
+const state = {sel:null, trace:null, hits:null, impact:null, cap:null, inst:null, trend:null, hover:null, edge:null, hoverEdge:null, walk:null, min:false, nav:false, arrange:false, resetArm:false};
 let focus = null, dirty = true, anim = null, inertia = null, zoomTarget = null, drawMs = 0, vis = [];
 const AI = {fn:null, state:'wait', ctl:null, timer:null, notes:{}, hist:[], noteBusy:null, noteErr:null, index:null, local:false, max:Infinity};
 const bySlug = new Map(); let selfHash = null;
@@ -1077,6 +1099,7 @@ function computeFocus(){
     for (const s of RT.steps) if (s.u != null){ units.add(s.u); for (const e of capEdges(s)){ units.add(e.s); edges.add(e.i); } }
     focus = units.size ? {units, edges} : null;
   } else if (state.inst && state.inst.focus) focus = state.inst.focus;          // 인스턴스 하나만 보기: 그 주소에 붙는 쪽과 받은 API
+  else if (state.trend && state.trend.focus) focus = state.trend.focus;          // 추이: 달라진 곳, 또는 고른 시각에 오류가 난 곳
   else focus = null;
   if (focus) for (const i of focus.units) UNITS[i].module.hot = true;
   renderWalk(); invalidate();
@@ -1196,9 +1219,10 @@ function fitUnits(list, maxZ){
 }
 function clearAll(){
   cancelAI(); capStop(true);
-  const lens = state.inst && state.inst.narrow; state.inst = null;
+  const lens = state.inst && state.inst.narrow, side = state.inst || state.trend; state.inst = null; state.trend = null;
   state.trace = null; state.hits = null; state.impact = null; state.sel = null; state.edge = null;
   if (lens) showRuntime();          // 한 인스턴스로 좁혀 둔 실측을 전체로 되돌린다
+  else if (side) renderRuntime();          // 요약에 다시 들어가는 단추를 되살린다
   $('#q').value = ''; $('#qclear').hidden = true; computeFocus(); renderTrace(); renderInspector();
 }
 
@@ -1543,6 +1567,7 @@ function renderTrace(){
     </div>`;
     el.hidden = false;
   } else if (state.inst){ el.innerHTML = instPanel(); el.hidden = false; }
+  else if (state.trend){ el.innerHTML = trendPanel(); el.hidden = false; }
   else if (state.nav){ renderNav(el); el.hidden = false; }
   else { el.hidden = true; el.innerHTML = ''; }
 }
@@ -1694,6 +1719,8 @@ function handoffText(u, mi){
     if (x.at) L.push('  받은 주소: ' + x.at.map(a => `${instLabel(a)} ${a.n}건${a.bad ? ` (${badCodes(a.codes)})` : ''}`).join(' · '));
     if (x.bad) for (const k of KIND_ORDER) if (x.kinds[k]) L.push(`  ${EKIND[k][0]}: ${EKIND[k][1]}`);
   } else L.push('실측: 이 API 의 접속 기록은 없습니다.');
+  const tr = trendOf(u.i, mi);
+  if (tr && tr.ch.length){ L.push(`추이 (쌓아 둔 기록 ${tLabel(TREND.first)} ~ ${tLabel(TREND.last)}, 오류/요청):`); for (const c of tr.ch) L.push('  ' + trendText(c)); }
   const ex = responseExits(u.i, mi).filter(e => e.code >= 400).slice(0, 8);
   if (ex.length){ L.push('코드에서 오류 응답을 내는 자리:'); for (const e of ex){ const t = UNITS[e.u]; L.push(`  ${e.code}${e.guess ? '?' : ''}  ${t.name}.${t.m[e.mi].n}${t.file ? ` (${t.file}:${e.line})` : ''}${e.msg ? ' · ' + e.msg : ''}`); } }
   const callers = m.route ? u.in.filter(e => e.g === 'http' && e.routes && e.routes.includes(m.route)) : [];
@@ -1715,6 +1742,7 @@ function handoffAll(){
       L.push(`- ${x.route} → ${badText(x, RT.from)} / 요청 ${x.n}건`, `  ${SYS[u.sys].name} · ${u.name}.${m.n}${u.file ? ` (${u.file}:${m.l || u.line})` : ''}`);
       if (x.by) L.push('  부른 쪽: ' + x.by.filter(b => b.bad).map(b => `${b.who ? SYS[b.who].name : '가리지 못한 요청'} ${b.bad}건`).join(' · '));
       if (x.at) L.push('  받은 주소: ' + x.at.filter(a => a.bad).map(a => `${instLabel(a)} ${a.bad}건`).join(' · '));
+      const tr = trendOf(x.u, x.mi); if (tr && tr.ch.length) L.push('  추이: ' + tr.ch.map(trendText).join(' / '));
     }
   }
   L.push('', '(CodeAtlas 가 코드 구조와 접속 기록의 횟수로 만든 글입니다. 요청 · 응답의 내용은 들어 있지 않습니다.)');
@@ -1741,7 +1769,7 @@ function memberDetail(u, m){
     ${callers ? `<div><h3>이 메서드를 부르는 곳</h3><div class="chips">${callers}</div></div>` : ''}
     ${calls ? `<div><h3>이 메서드가 부르는 곳</h3><div class="chips">${calls}</div></div>` : ''}
     ${db ? `<div><h3>건드리는 테이블</h3><div class="chips">${db}</div></div>` : ''}
-    ${rtm}${exits}
+    ${rtm}${trendBlock(u.i, u.m.indexOf(m))}${exits}
     ${m.route || m.rt ? `<div><div class="acts"><button class="mini-act" style="margin-left:0" data-act="handoff">${state.sel && state.sel.handoff ? '전달용 글 닫기' : '전달용 글'}</button>${state.sel && state.sel.handoff ? `<button class="mini-act" style="margin-left:6px" data-act="copy-pre">복사</button>` : ''}</div>${state.sel && state.sel.handoff ? `<pre class="copyable">${esc(handoffText(u, u.m.indexOf(m)))}</pre>` : ''}</div>` : ''}
     ${m.k === 'inst' ? `<p class="note">이 주소로 가는 호출은 뒤에 있는 서버로 이어집니다.</p>` : !http && !callers && !calls && !db && !m.open && !exits ? `<p class="note">정적 분석으로 잡힌 호출 관계가 없습니다.</p>` : ''}</div>`;
 }
@@ -2021,7 +2049,8 @@ function renderConfig(){
       <div class="cform" style="margin-top:6px"><select id="log-from" aria-label="이 기록을 보낸 시스템"><option value="">보낸 쪽: 가리지 않음</option>${st.systems.map(y => `<option value="${esc(y.id)}">보낸 쪽: ${esc(y.name)}</option>`).join('')}</select>
         <input type="text" id="log-inst" list="log-inst-list" placeholder="받은 주소 (기록에 주소가 없을 때)" spellcheck="false" aria-label="이 기록을 받은 주소"><datalist id="log-inst-list">${[...st.systems, ...(st.external || []), ...(st.infra || [])].flatMap(y => y.hosts || []).map(h => `<option value="${esc(h)}">`).join('')}</datalist>
         <button class="act" data-c="ingest">읽기</button></div>
-      <p class="note" style="margin-top:6px">앱 쪽 캡처(HAR)나 접속 로그를 고릅니다. 한 앱에서 잡은 기록이면 보낸 쪽을, 서버 한 대가 남긴 로그면 받은 주소를 알려 주면 그만큼 나눠 보입니다. 고른 파일은 이 컴퓨터 안에서만 읽고 곧바로 지웁니다. 읽는 것은 시각 · 메서드 · 경로 · 상태 코드 · 걸린 시간뿐입니다.</p></section>
+      <p class="note" style="margin-top:6px">앱 쪽 캡처(HAR)나 접속 로그를 고릅니다. 한 앱에서 잡은 기록이면 보낸 쪽을, 서버 한 대가 남긴 로그면 받은 주소를 알려 주면 그만큼 나눠 보입니다. 고른 파일은 이 컴퓨터 안에서만 읽고 곧바로 지웁니다. 읽는 것은 시각 · 메서드 · 경로 · 상태 코드 · 걸린 시간뿐입니다.</p>
+      ${TREND ? `<div class="cform" style="margin-top:8px"><span class="note" style="flex:1 1 220px">추이 · ${esc(tLabel(TREND.first))} ~ ${esc(tLabel(TREND.last))} · 쌓은 기록 ${TREND.sources.toLocaleString()}개. 읽을 때마다 시간대별 횟수가 쌓입니다.</span><button class="mini-act" data-c="trend-clear">쌓아 둔 추이 지우기</button></div>` : ''}</section>
   </div>`;
 }
 async function startJob(kind, body){ CFG.msg = ''; if (await call(kind, body)){ await refreshState(); pollJob(); } }
@@ -2099,6 +2128,7 @@ function bindConfig(){
     else if (c === 'link'){ if (await call('link', {from:t.dataset.from, to:t.dataset.to, mode:'calls'})) CFG.dirty = true; }
     else if (c === 'link-clear'){ if (await call('link', {from:t.dataset.from, to:t.dataset.to, mode:'drop'})) CFG.dirty = true; }
     else if (c === 'sync'){ CFG.dirty = false; await startJob('sync'); }
+    else if (c === 'trend-clear'){ if (confirm('쌓아 둔 추이를 모두 지웁니다. 지도에 얹은 실측은 그대로 둡니다. 되돌릴 수 없습니다.') && await call('trend-clear', {})){ CFG.msg = '쌓아 둔 추이를 지웠습니다.'; await checkRuntime(); } }
     else if (c === 'ingest'){
       const file = (($('#log-file') || {}).files || [])[0], opt = {from:val('log-from') || '', instance:val('log-inst') || ''};
       if (!file) await startJob('ingest', {path:val('log-path'), ...opt});
@@ -2229,15 +2259,19 @@ function applyRuntime(d){
 }
 function renderRuntime(){
   const el = $('#rtbox'); if (!el) return;
-  if (!RT){ el.hidden = true; el.innerHTML = ''; return; }
+  const tr = TREND ? trendBrief() : '', trBtn = TREND && !state.trend ? `<button class="mini-act" data-act="trend">추이 보기</button>` : '';
+  if (!RT){          // 지도에 얹은 실측은 없어도, 쌓아 둔 추이는 볼 수 있다
+    if (!TREND){ el.hidden = true; el.innerHTML = ''; return; }
+    el.innerHTML = `지도에 얹은 실측 응답 없음<br>${tr}${trBtn}`; el.hidden = false; return;
+  }
   const bad = RT.list.reduce((a,x) => a + x.bad, 0), nb = RT.badUnits.length;
   const lens = state.inst && state.inst.narrow && state.inst.row ? state.inst.row : null;
   el.innerHTML = `실측 응답 · ${esc(RT.source)} · ${esc(RT.window)}<br>${lens ? `<span class="lens">인스턴스 · ${esc(instLabel(lens))} 만 보는 중</span><br>` : ''}요청 ${RT.matched.toLocaleString()}건 · ${bad ? `<b>비정상 ${bad.toLocaleString()}건 · ${nb}곳</b>` : '<span class="ok">비정상 없음</span>'}<br>${bad ? `<span class="kinds">${esc(kindText(RT.kinds))}</span><br>` : ''}`
     + (RT.callers ? `부르는 쪽 · ${RT.callers.slice(0,4).map(([k,n]) => `${esc(k)} ${n.toLocaleString()}`).join(' · ')}${RT.callers.length > 4 ? ' …' : ''}<br>` : '')
-    + (lens ? `<button class="mini-act" data-act="inst-all" style="color:var(--trace);border-color:var(--trace)">전체 보기</button>` : '')
+    + tr + (lens ? `<button class="mini-act" data-act="inst-all" style="color:var(--trace);border-color:var(--trace)">전체 보기</button>` : '')
     + (RT.insts && !state.inst ? `<button class="mini-act" data-act="inst">인스턴스별로 보기 ${RT.insts}곳</button>` : '')
     + (RT.steps ? `<button class="mini-act" data-act="rt-steps">동작 따라가기 ${RT.steps.length}단계</button>` : '')
-    + (nb ? `<button class="mini-act" data-act="rt-list" style="color:#FF5A6A;border-color:#FF3B4E">비정상 응답 위치 보기</button>` : '')
+    + (nb ? `<button class="mini-act" data-act="rt-list" style="color:#FF5A6A;border-color:#FF3B4E">비정상 응답 위치 보기</button>` : '') + trBtn
     + `<button class="mini-act" data-act="rt-toggle">${show.rt ? '지도에서 숨기기' : '지도에 표시'}</button>`;
   el.hidden = false;
 }
@@ -2247,7 +2281,8 @@ function showAbnormal(){
   for (const u of RT.badUnits) for (const x of u.rt.routes) if (x.bad){          // API 마다 한 줄. 대응이 급한 종류부터: 응답 없음 → 서버 오류 → 요청 오류
     const who = x.by ? x.by.filter(b => b.bad).map(b => `${b.who ? SYS[b.who].name : '가리지 못한 요청'} ${b.bad}`).join(' · ') : '';
     const at = x.at ? x.at.filter(a => a.bad && a.key !== '?').map(a => `${instLabel(a)} ${a.bad}`).join(' · ') : '';
-    list.push({u:u.i, m:x.mi, s:x.bad, k:worstKind(x.kinds), why:[`${x.route} → ${badText(x, RT.from)}`, ...(who ? ['부른 쪽 ' + who] : []), ...(at ? ['받은 주소 ' + at] : [])]});
+    const tr = trendOf(u.i, x.mi), since = tr ? tr.ch.filter(c => x.kinds[c.k]).map(c => `${EKIND[c.k][0]} ${TSTATE[c.st][0]}(${trendWhen(c)})`).join(' / ') : '';
+    list.push({u:u.i, m:x.mi, s:x.bad, k:worstKind(x.kinds), why:[`${x.route} → ${badText(x, RT.from)}`, ...(since ? ['추이 ' + since] : []), ...(who ? ['부른 쪽 ' + who] : []), ...(at ? ['받은 주소 ' + at] : [])]});
   }
   list.sort((a,b) => KIND_ORDER.indexOf(a.k) - KIND_ORDER.indexOf(b.k) || b.s - a.s);
   cancelAI(); state.trace = null; state.impact = null; state.sel = null; state.edge = null;
@@ -2379,7 +2414,7 @@ function instFocus(row, narrowed){          // 그 주소에 붙는 쪽: 코드�
   return units.size ? {units, edges} : null;
 }
 function showInstances(){
-  cancelAI(); capStop(true); state.trace = null; state.hits = null; state.impact = null; state.sel = null; state.edge = null; state.nav = false;
+  cancelAI(); capStop(true); state.trace = null; state.hits = null; state.impact = null; state.sel = null; state.edge = null; state.nav = false; state.trend = null;
   if (!state.inst) state.inst = {row:null, narrow:false, focus:null};
   computeFocus(); renderTrace(); renderInspector(); renderRuntime(); $('#qclear').hidden = false;
 }
@@ -2434,12 +2469,155 @@ function instPanel(){
     <p class="note">주소는 "서버 주소 묶기"로 서버에 붙인 것입니다. "등록 전"은 붙이지는 않았지만 그 주소로 보낸 호출이 한 서버로만 간 주소입니다. 주소를 고르면 ${hasAt ? '실측을 그 주소가 받은 요청만으로 좁혀 지도에 얹고, ' : ''}그 주소에 붙는 쪽만 강조합니다. 다시 누르면 풉니다.</p>
   </div>`;
 }
+/* ───────────── 추이: 읽은 기록을 시간대별로 쌓은 것(atlas-trend.json) ─────────────
+   지도에 얹는 실측은 마지막에 읽은 기록 하나다. 추이는 읽을 때마다 쌓인 것이라, 언제부터 오류가 났는지와 평소와 달라졌는지를 볼 수 있다.
+   들어 있는 것은 시각(1시간 단위) × API 의 요청 수와 종류별 오류 수뿐이다. */
+let TREND = null, TREND_RAW = null;
+const TKC = {none:'#9D7BFF', srv:RED, req:AMBER}, TREQ = '#3F6E86';          // 차트의 색. 이름은 범례와 표에 함께 적는다
+const TSTATE = {new:['새로 생김', '최근에 처음 나타났고, 그 전의 요청은 정상이었습니다. 무엇이 바뀌었는지(배포 · 설정 · 뒤쪽 시스템)부터 봅니다.'],
+                up:['늘어남', '전에도 났지만 비율이 두 배 이상이 됐습니다.'], first:['이전 기록 없음', '처음 나타났는데, 견줄 만한 그 전의 요청이 쌓여 있지 않습니다.'],
+                same:['평소 수준', '전과 비슷한 비율로 나고 있습니다. 늘 나던 오류일 수 있습니다.'], down:['줄어듦', '비율이 절반 이하로 줄었습니다.'],
+                gone:['멎음', '전에는 났는데 최근의 요청은 모두 정상입니다.'], idle:['최근 요청 없음', '전에는 났는데 최근에는 이 API 로 온 요청이 없습니다.']};
+const TKEY = /^\d{4}-\d\d-\d\d(T\d\d)?$/;
+const tParse = k => Date.UTC(+k.slice(0,4), +k.slice(5,7) - 1, +k.slice(8,10), k.length > 10 ? +k.slice(11,13) : 0);
+const tKey = (start, i, hours) => new Date(tParse(start) + i * (hours ? 3600e3 : 86400e3)).toISOString().slice(0, hours ? 13 : 10);
+const tLabel = k => !TKEY.test(k) ? '' : k.length > 10 ? `${k.slice(5,7)}/${k.slice(8,10)} ${k.slice(11,13)}시` : `${k.slice(5,7)}/${k.slice(8,10)}`;
+const trendOf = (ui, mi) => TREND ? TREND.rows.get(ui + ':' + mi) || null : null;
+const trendWhen = c => c.st === 'gone' || c.st === 'idle' ? `마지막 ${tLabel(c.last)}` : `${tLabel(c.first)}부터`;
+const trendFacts = c => c.st === 'new' ? `${tLabel(c.first)}부터 · 최근 ${c.er}/${c.nr}건 · 그 전 요청 ${c.clean.toLocaleString()}건 정상` : c.st === 'first' ? `${tLabel(c.first)}부터 · 최근 ${c.er}/${c.nr}건`
+  : c.st === 'gone' ? `마지막 ${tLabel(c.last)} · 최근 요청 ${c.nr.toLocaleString()}건 정상 · 그 전 ${c.eb}/${c.nb}건` : c.st === 'idle' ? `마지막 ${tLabel(c.last)} · 그 전 ${c.eb}/${c.nb}건`
+  : `최근 ${c.er}/${c.nr}건 · 그 전 ${c.eb}/${c.nb}건 · 처음 ${tLabel(c.first)}`;
+const trendText = c => `${EKIND[c.k][0]} · ${TSTATE[c.st][0]} · ${trendFacts(c)}`;
+function applyTrend(d){
+  TREND = null;
+  const grid = g => g && TKEY.test(String(g.start)) && +g.n > 0 ? {start:String(g.start), n:Math.min(+g.n, 400)} : null, H = d ? grid(d.hours) : null, D = d ? grid(d.days) : null;
+  if (H && D && Array.isArray(d.routes) && SCALE === 1){
+    const series = (g, rows) => { const out = new Map(); for (const r of Array.isArray(rows) ? rows : []) if (Array.isArray(r) && Number.isInteger(r[0]) && r[0] >= 0 && r[0] < g.n) out.set(r[0], {n:+r[1] || 0, none:+r[2] || 0, srv:+r[3] || 0, req:+r[4] || 0}); return out; };
+    const find = r => { const u = r ? byId.get(r.id) : null; if (!u) return null; let mi = u.m.findIndex(m => m.route === r.route); if (mi < 0) mi = u.m.findIndex(m => m.n === r.m); return mi < 0 ? null : {u, mi}; };
+    const rows = new Map(), changes = [], key = v => TKEY.test(String(v)) ? String(v) : '', num = (a, i) => +(Array.isArray(a) ? a[i] : 0) || 0;
+    for (const r of d.routes){ const hit = find(r); if (hit) rows.set(hit.u.i + ':' + hit.mi, {u:hit.u.i, mi:hit.mi, route:String(r.route || hit.u.m[hit.mi].n), h:series(H, r.h), d:series(D, r.d), ch:[]}); }
+    for (const c of Array.isArray(d.changes) ? d.changes : []){
+      const hit = find(c), row = hit ? rows.get(hit.u.i + ':' + hit.mi) : null; if (!row || !TSTATE[c.st] || !EKIND[c.k]) continue;
+      const x = {u:row.u, mi:row.mi, route:row.route, k:c.k, st:c.st, first:key(c.first), last:key(c.last), er:num(c.recent, 0), nr:num(c.recent, 1), eb:num(c.before, 0), nb:num(c.before, 1), clean:+c.clean || 0};
+      row.ch.push(x); changes.push(x);
+    }
+    TREND = {H:{...H, all:series(H, d.hours.all)}, D:{...D, all:series(D, d.days.all)}, rows, changes, first:key(d.first), last:key(d.last), sources:+d.sources || 0, undated:+d.undated || 0,
+             recent:+d.recent_hours || 24, kept:+d.kept_days || 0, at:String(d.generated || '')};
+  }
+  if (state.trend){ if (TREND && state.trend.pick != null && !(state.trend.g === 'd' ? TREND.D : TREND.H).all.has(state.trend.pick)) state.trend.pick = null; trendFocus(); computeFocus(); if (!state.trace && !state.hits && !state.impact && !state.cap && !state.inst) renderTrace(); }
+  renderRuntime(); if (state.sel) renderInspector();
+}
+function trendBrief(){
+  const T = TREND, cnt = st => new Set(T.changes.filter(c => c.st === st).map(c => c.u + ':' + c.mi)).size, nw = cnt('new'), up = cnt('up');
+  return `추이 · ${tLabel(T.first)} ~ ${tLabel(T.last)}${nw ? ` · <b>새로 생긴 오류 ${nw}곳</b>` : ''}${up ? ` · 늘어난 오류 ${up}곳` : ''}<br>`;
+}
+function trendFocus(){          // 지도에서 강조할 곳: 시각을 골랐으면 그때 오류가 난 곳, 아니면 달라진 곳(새로 생김 · 늘어남 · 이전 기록 없음). 없으면 견준 곳 전부
+  const S = state.trend; if (!S) return; S.focus = null; if (!TREND) return;
+  const units = new Set();
+  if (S.pick != null){ for (const r of TREND.rows.values()){ const v = (S.g === 'd' ? r.d : r.h).get(S.pick); if (v && v.none + v.srv + v.req) units.add(r.u); } }
+  else { for (const c of TREND.changes) if (c.st === 'new' || c.st === 'up' || c.st === 'first') units.add(c.u); if (!units.size) for (const c of TREND.changes) units.add(c.u); }
+  if (units.size) S.focus = {units, edges:new Set()};
+}
+function showTrend(){
+  if (!TREND) return;
+  cancelAI(); capStop(true); const lens = state.inst && state.inst.narrow; state.inst = null;
+  state.trace = null; state.hits = null; state.impact = null; state.sel = null; state.edge = null; state.nav = false;
+  if (lens) showRuntime();          // 추이는 서버 전체 기준이다. 한 인스턴스로 좁혀 둔 실측은 전체로 되돌린다
+  state.trend = {g:TREND.first && TREND.last && tParse(TREND.last) - tParse(TREND.first) >= TREND.H.n * 3600e3 ? 'd' : 'h', pick:null, focus:null};          // 쌓인 기간이 48시간을 넘으면 일별부터
+  trendFocus(); computeFocus(); renderTrace(); renderInspector(); renderRuntime(); $('#qclear').hidden = false;
+  if (state.trend.focus) fitUnits([...state.trend.focus.units], 0.5);
+}
+function trendPick(i){          // 막대 하나(시각 하나)를 고른다. 다시 누르면 푼다
+  const S = state.trend; if (!S || !TREND) return;
+  S.pick = S.pick === i ? null : i; state.sel = null; state.edge = null;
+  trendFocus(); computeFocus(); renderTrace(); renderInspector();
+  if (S.focus) fitUnits([...S.focus.units], 0.5);
+}
+function trendGrid(g){ const S = state.trend; if (!S || S.g === g) return; S.g = g; S.pick = null; trendFocus(); computeFocus(); renderTrace(); }
+const tfx = n => +n.toFixed(1), tNice = v => { const p = Math.pow(10, Math.floor(Math.log10(v))), f = v / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p; };
+function trendChart(G, hours, pick){          // 위: 오류(종류별로 쌓은 막대) · 아래: 요청. 크기가 다른 두 값을 한 축에 겹치지 않고 그림을 둘로 나눈다
+  const W = 300, L = 26, pw = W - L - 2, slot = pw / G.n, bw = Math.max(2, Math.min(24, slot - 2)), eh = 44, rh = 12, y1 = 13, y2 = y1 + eh + 17, H = y2 + rh + 13;
+  const rows = [...G.all].sort((a,b) => a[0] - b[0]), maxE = tNice(Math.max(1, ...rows.map(([,v]) => v.none + v.srv + v.req))), maxN = tNice(Math.max(1, ...rows.map(([,v]) => v.n)));
+  const x = i => L + i * slot + (slot - bw) / 2, key = i => tKey(G.start, i, hours);
+  const cap = (x0, y, w, h) => { const r = Math.min(2, w / 2, h); return `M${tfx(x0)},${tfx(y + h)}V${tfx(y + r)}Q${tfx(x0)},${tfx(y)} ${tfx(x0 + r)},${tfx(y)}H${tfx(x0 + w - r)}Q${tfx(x0 + w)},${tfx(y)} ${tfx(x0 + w)},${tfx(y + r)}V${tfx(y + h)}Z`; };
+  let marks = '', hits = '';
+  for (const [i, v] of rows){
+    const segs = KIND_ORDER.filter(k => v[k]).map(k => [k, Math.max(2.5, v[k] / maxE * eh)]); let y = y1 + eh;          // 아래부터 응답 없음 → 서버 오류 → 요청 오류. 사이는 1px 띄운다
+    segs.forEach(([k, h], j) => { y -= h; const hh = h - (j ? 1 : 0); marks += j === segs.length - 1 ? `<path d="${cap(x(i), y, bw, hh)}" fill="${TKC[k]}"/>` : `<rect x="${tfx(x(i))}" y="${tfx(y)}" width="${tfx(bw)}" height="${tfx(hh)}" fill="${TKC[k]}"/>`; });
+    if (v.n){ const h = Math.max(2, v.n / maxN * rh); marks += `<path d="${cap(x(i), y2 + rh - h, bw, h)}" fill="${TREQ}"/>`; }
+    hits += `<rect class="tb${pick === i ? ' on' : ''}" data-tb="${i}" tabindex="0" role="button" aria-pressed="${pick === i}" aria-label="${esc(tLabel(key(i)))} 요청 ${v.n}건, 응답 없음 ${v.none}, 서버 오류 ${v.srv}, 요청 오류 ${v.req}" x="${tfx(L + i * slot)}" y="${y1 - 4}" width="${tfx(slot)}" height="${y2 + rh - y1 + 5}"/>`;
+  }
+  const line = y => `<line x1="${L}" x2="${W - 2}" y1="${y}" y2="${y}" stroke="var(--line-soft)" stroke-width="1"/>`, tick = (y, t) => `<text x="${L - 4}" y="${y + 3}" text-anchor="end">${t}</text>`;
+  const mid = Math.floor((G.n - 1) / 2), xl = (i, a) => `<text x="${tfx(i === 0 ? L : i === G.n - 1 ? W - 2 : L + (i + .5) * slot)}" y="${H - 3}" text-anchor="${a}">${esc(tLabel(key(i)))}</text>`;
+  return `<div class="tchart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${hours ? '시간별' : '일별'} 오류와 요청. 같은 값은 아래 표로 보기에 있습니다.">`
+    + `<text x="${L}" y="${y1 - 6}">오류 (건)</text>${line(y1)}${line(y1 + eh)}${tick(y1, maxE.toLocaleString())}${tick(y1 + eh, 0)}`
+    + `<text x="${L}" y="${y2 - 6}">요청 (건)</text>${line(y2)}${line(y2 + rh)}${tick(y2, maxN.toLocaleString())}${tick(y2 + rh, 0)}`
+    + marks + xl(0, 'start') + xl(mid, 'middle') + xl(G.n - 1, 'end') + hits + `</svg><div class="ttip" hidden></div></div>`;
+}
+function spark(row, G, hours, kind){          // 작은 막대 줄: 그 API 의 오류가 언제 났는지. kind 를 주면 그 종류만, 없으면 종류별로 쌓는다
+  const src = hours ? row.h : row.d, W = 132, H = 14, slot = W / G.n, bw = Math.max(1, slot - .7), kinds = kind ? [kind] : KIND_ORDER; let max = 1, out = '';
+  for (const v of src.values()) max = Math.max(max, kinds.reduce((a,k) => a + v[k], 0));
+  for (const [i, v] of src){ let y = H - 1; for (const k of kinds) if (v[k]){ const h = Math.max(1.5, v[k] / max * (H - 2)); y -= h; out += `<rect x="${tfx(i * slot)}" y="${tfx(y)}" width="${tfx(bw)}" height="${tfx(h)}" fill="${TKC[k]}"/>`; } }
+  return out ? `<svg class="spark" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" aria-hidden="true"><line x1="0" x2="${W}" y1="${H - .5}" y2="${H - .5}" stroke="var(--line-soft)" stroke-width="1"/>${out}</svg>` : '';
+}
+function trendBlock(ui, mi){          // API 설명에 붙는 추이: 작은 막대 줄과, 오류 종류마다 견준 결과
+  const row = trendOf(ui, mi); if (!row || !row.ch.length) return '';
+  const hours = row.h.size > 0, G = hours ? TREND.H : TREND.D;
+  return `<div><h3>추이 <em>${hours ? `최근 ${G.n}시간` : `최근 ${G.n}일`} · 오류</em></h3>${spark(row, G, hours, null)}<div class="xlink" style="margin-top:6px">${row.ch.map(c => `<div class="xrow" style="--c:${TKC[c.k]}"><span class="k">${esc(EKIND[c.k][0])}</span><span class="n">${esc(TSTATE[c.st][0])}<span class="r">${esc(trendFacts(c))}</span></span></div>`).join('')}</div>${state.trend ? '' : `<div class="acts" style="margin-top:6px"><button class="mini-act" style="margin-left:0" data-act="trend">추이 보기</button></div>`}</div>`;
+}
+function trendPanel(){
+  const S = state.trend, T = TREND, cnt = st => T ? new Set(T.changes.filter(c => c.st === st).map(c => c.u + ':' + c.mi)).size : 0, nw = cnt('new'), up = cnt('up');
+  const head = `<div class="side-head"><div><span class="eyebrow">추이 · 언제부터 달라졌나</span><h2>${!T ? '쌓아 둔 추이 없음' : nw || up ? [nw ? `새로 생긴 오류 ${nw}곳` : '', up ? `늘어난 오류 ${up}곳` : ''].filter(Boolean).join(' · ') : '새로 생기거나 늘어난 오류 없음'}</h2></div><button class="x" data-act="clear" aria-label="추이 닫기">닫기</button></div>`;
+  if (!T) return `${head}<div class="side-body"><p class="sum">쌓아 둔 추이가 없습니다. 접속 로그나 캡처를 읽으면 그때부터 쌓입니다.</p></div>`;
+  const hours = S.g !== 'd', G = hours ? T.H : T.D, key = i => tKey(G.start, i, hours), unit = u => `${sysTag(u)}${esc(u.name)}`;
+  const data = [...G.all].sort((a,b) => a[0] - b[0]);
+  const table = `<details class="tview"><summary>표로 보기</summary><table class="ttable"><thead><tr><th>${hours ? '시각' : '날짜'}</th><th>요청</th><th>응답 없음</th><th>서버 오류</th><th>요청 오류</th></tr></thead><tbody>${data.map(([i,v]) => `<tr><td>${esc(tLabel(key(i)))}</td><td>${v.n.toLocaleString()}</td><td>${v.none.toLocaleString()}</td><td>${v.srv.toLocaleString()}</td><td>${v.req.toLocaleString()}</td></tr>`).join('')}</tbody></table></details>`;
+  const chart = data.length ? `<div class="tlegend" aria-hidden="true">${KIND_ORDER.map(k => `<span><i style="--c:${TKC[k]}"></i>${esc(EKIND[k][0])}</span>`).join('')}<span><i style="--c:${TREQ}"></i>요청</span></div>${trendChart(G, hours, S.pick)}`
+    : `<p class="note">${hours ? `가장 최근 기록에서 ${G.n}시간 안에는 요청이 없습니다.` : '이 기간에는 요청이 없습니다.'}</p>`;
+  let picked = '';
+  if (S.pick != null && G.all.has(S.pick)){
+    const list = [...T.rows.values()].map(r => [r, (hours ? r.h : r.d).get(S.pick)]).filter(([,v]) => v && v.none + v.srv + v.req).sort((a,b) => (b[1].none + b[1].srv + b[1].req) - (a[1].none + a[1].srv + a[1].req));
+    picked = `<section><h3>${esc(tLabel(key(S.pick)))} 에 오류가 난 곳 <em>${list.length}곳</em></h3>${list.length ? `<div class="steps">${list.slice(0, 40).map(([r,v], i) => { const u = UNITS[r.u]; return `<button class="step" data-u="${r.u}" data-um="${r.mi}"><span class="no" style="color:${kindColor(v)};border-color:${kindColor(v)}">${i + 1}</span><span><span class="who">${unit(u)}.${esc(u.m[r.mi].n)}</span><span class="what">${esc(r.route)} · ${esc(kindText(v))} · 요청 ${v.n.toLocaleString()}건</span></span></button>`; }).join('')}</div>` : `<p class="note">이때는 오류가 없었습니다.</p>`}<div class="acts" style="margin-top:6px"><button class="mini-act" style="margin-left:0" data-act="trend-unpick">고른 시각 풀기</button></div></section>`;
+  }
+  const rows = T.changes.slice(0, 60);
+  const changed = rows.length ? `<div class="steps">${rows.map((c, i) => { const u = UNITS[c.u], row = T.rows.get(c.u + ':' + c.mi), lane = i === 0 || rows[i - 1].st !== c.st ? `<div class="lane" style="color:${c.st === 'new' || c.st === 'up' ? RED : 'var(--ink-dim)'}">${esc(TSTATE[c.st][0])}</div><p class="note" style="margin:0 0 4px">${esc(TSTATE[c.st][1])}</p>` : '';
+      return `${lane}<button class="step" data-u="${c.u}" data-um="${c.mi}"><span class="no" style="color:${TKC[c.k]};border-color:${TKC[c.k]}">${i + 1}</span><span><span class="who">${unit(u)}.${esc(u.m[c.mi].n)}</span><span class="what">${esc(c.route)} · ${esc(EKIND[c.k][0])} · ${esc(trendFacts(c))}</span>${spark(row, G, hours, c.k)}</span></button>`; }).join('')}</div>`
+    : `<p class="note">쌓아 둔 기록에는 오류가 없습니다.</p>`;
+  return `${head}<div class="side-body">
+    <section><h3>요청과 오류 <em>${esc(tLabel(T.first))} ~ ${esc(tLabel(T.last))} · 쌓은 기록 ${T.sources.toLocaleString()}개</em></h3>
+      <div class="tseg"><button class="mini-act${hours ? ' on' : ''}" data-act="trend-h" aria-pressed="${hours}">시간별 · 최근 ${T.H.n}시간</button><button class="mini-act${hours ? '' : ' on'}" data-act="trend-d" aria-pressed="${!hours}">일별 · 최근 ${T.D.n}일</button></div>
+      ${chart}</section>${picked}
+    <section><h3>달라진 곳 <em>최근 ${T.recent}시간을 그 전과 견줌 · ${T.changes.length}건</em></h3>${changed}</section>
+    ${data.length ? `<section>${table}</section>` : ''}
+    <p class="note">추이는 읽은 기록을 1시간 단위로 쌓아 둔 것입니다${T.kept ? `(가장 최근 기록에서 ${T.kept}일까지)` : ''}. 지도에 얹은 실측은 마지막에 읽은 기록 하나이고, 추이는 그동안 읽은 것 전부입니다. "최근 3/12건"은 요청 12건 가운데 오류 3건이라는 뜻입니다. 막대를 고르면 그때 오류가 난 곳만 강조합니다. 같은 기록을 다시 읽으면 더하지 않고 바꿔 넣습니다. 시각은 기록을 읽은 컴퓨터의 시간대입니다.${T.undated ? ` 시각이 없는 요청 ${T.undated.toLocaleString()}건은 읽은 때의 것으로 넣었습니다.` : ''}${API.ok ? ' 잘못 읽힌 기록이 섞였으면 설정의 "접속 로그 · 캡처"에서 지우고 다시 쌓을 수 있습니다.' : ''}</p>
+  </div>`;
+}
+function trendTip(e){          // 추이 차트: 막대에 올리거나 초점을 주면 그 시각의 값을 모두 보여 준다. 같은 값은 "표로 보기"에도 있다
+  const t = e.target && e.target.closest ? e.target.closest('.tb') : null, box = t && t.closest('.tchart'), el = box && box.querySelector('.ttip'); if (!el) return;
+  if (e.type === 'mouseout' || e.type === 'focusout'){ el.hidden = true; return; }
+  const S = state.trend, hours = S && S.g !== 'd', G = S && TREND ? (hours ? TREND.H : TREND.D) : null, i = +t.dataset.tb, v = G && G.all.get(i); if (!v) return;
+  el.textContent = '';
+  const add = (name, n, c) => { const d = document.createElement('div'), k = document.createElement('i'), s = document.createElement('span'); k.style.setProperty('--c', c); s.textContent = n.toLocaleString(); d.append(k, document.createTextNode(name), s); el.append(d); };
+  const b = document.createElement('b'); b.textContent = tLabel(tKey(G.start, i, hours)); el.append(b);
+  add('요청', v.n, TREQ); for (const k of KIND_ORDER) add(EKIND[k][0], v[k], TKC[k]);
+  el.hidden = false;
+  const r = t.getBoundingClientRect(), bx = box.getBoundingClientRect(), right = r.right - bx.left + 6;
+  el.style.left = Math.max(0, right + el.offsetWidth <= bx.width ? right : r.left - bx.left - el.offsetWidth - 6) + 'px';
+}
+async function checkTrend(){
+  try {
+    const r = await fetch('atlas-trend.json', {cache:'no-store'});
+    if (!r.ok){ if (TREND_RAW){ TREND_RAW = null; applyTrend(null); } return; }
+    const d = await r.json(); if (!TREND_RAW || d.generated !== TREND_RAW.generated){ TREND_RAW = d; applyTrend(d); }
+  } catch (e){}
+}
 async function checkRuntime(){
   try {
     const r = await fetch('atlas-runtime.json', {cache:'no-store'});
-    if (!r.ok){ if (RT_RAW){ RT_RAW = null; showRuntime(); } return; }
-    const d = await r.json(); if (!RT_RAW || d.generated !== RT_RAW.generated){ RT_RAW = d; showRuntime(); }
+    if (!r.ok){ if (RT_RAW){ RT_RAW = null; showRuntime(); } }
+    else { const d = await r.json(); if (!RT_RAW || d.generated !== RT_RAW.generated){ RT_RAW = d; showRuntime(); } }
   } catch (e){}
+  await checkTrend();
 }
 
 /* ───────────── 입력 ───────────── */
@@ -2569,9 +2747,11 @@ function bindInput(){
     document.querySelectorAll('#navlist .srow').forEach(b => { b.hidden = !!k && !b.dataset.name.includes(k); });
   });
   bindConfig();
+  for (const ev of ['mouseover', 'mouseout', 'focusin', 'focusout']) document.addEventListener(ev, trendTip);
+  document.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.classList && e.target.classList.contains('tb')){ e.preventDefault(); trendPick(+e.target.dataset.tb); } });
   // 패널 클릭
   document.addEventListener('click', e => {
-    const t = e.target.closest('[data-act],[data-step],[data-cap],[data-inst],[data-ref],[data-m],[data-u],[data-sys]'); if (!t || t.closest('#drop') || t.closest('#cfg')) return;
+    const t = e.target.closest('[data-act],[data-step],[data-cap],[data-inst],[data-tb],[data-ref],[data-m],[data-u],[data-sys]'); if (!t || t.closest('#drop') || t.closest('#cfg')) return;
     if (t.dataset.act === 'clear') clearAll();
     else if (t.dataset.act === 'ai-stop') cancelAI(true);
     else if (t.dataset.act === 'changes') showChanges();
@@ -2587,13 +2767,17 @@ function bindInput(){
     else if (t.dataset.act === 'inst') showInstances();
     else if (t.dataset.act === 'inst-all'){ if (state.inst && state.inst.row) instPick(state.inst.row.i); }
     else if (t.dataset.inst != null) instPick(+t.dataset.inst);
+    else if (t.dataset.act === 'trend') showTrend();
+    else if (t.dataset.act === 'trend-h' || t.dataset.act === 'trend-d') trendGrid(t.dataset.act === 'trend-d' ? 'd' : 'h');
+    else if (t.dataset.act === 'trend-unpick'){ if (state.trend && state.trend.pick != null) trendPick(state.trend.pick); }
+    else if (t.dataset.tb != null) trendPick(+t.dataset.tb);
     else if (t.dataset.act === 'reload') location.reload();
     else if (t.dataset.act === 'ai-retry'){ const qq = state.hits ? state.hits.q : state.trace ? state.trace.sc.q : ''; if (qq) runAITrace(qq, !!state.trace); }
     else if (t.dataset.act === 'ai-explain'){ if (state.sel) explainUnit(UNITS[state.sel.u], !!t.dataset.refresh); }
     else if (t.dataset.act === 'min-insp'){ state.min = !state.min; renderInspector(); }
     else if (t.dataset.act === 'nav'){
-      state.nav = !state.nav || !!(state.trace || state.hits || state.impact || state.inst);
-      if (state.nav && (state.trace || state.hits || state.impact || state.inst || (innerWidth <= 860 && (state.sel || state.edge != null)))) clearAll(); else renderTrace();    // 좁은 화면에서는 설명 패널과 자리가 겹치므로 선택을 푼다
+      state.nav = !state.nav || !!(state.trace || state.hits || state.impact || state.inst || state.trend);
+      if (state.nav && (state.trace || state.hits || state.impact || state.inst || state.trend || (innerWidth <= 860 && (state.sel || state.edge != null)))) clearAll(); else renderTrace();    // 좁은 화면에서는 설명 패널과 자리가 겹치므로 선택을 푼다
     }
     else if (t.dataset.act === 'pending') showPending();
     else if (t.dataset.act === 'open-apis') showOpen();
@@ -2731,7 +2915,7 @@ function load(K){
   resize(); fitAll(true);
   const nm = UNITS.reduce((a,u) => a+u.m.length, 0);
   $('#stats').innerHTML = `<b>${SYSL.length}</b> SYSTEMS · <b>${MODS.length.toLocaleString()}</b> MODULES · <b>${UNITS.length.toLocaleString()}</b> UNITS<br><b>${nm.toLocaleString()}</b> METHODS · <b>${EDGES.length.toLocaleString()}</b> EDGES${K > 1 ? ' · 가상 복제 ×' + K : ''}${(META.sources || []).length ? `<br>기준 ${META.sources.map(x => esc(x.name) + (x.commit ? ' ' + esc(x.branch) + '@' + esc(x.commit) + (x.dirty ? '+수정' : '') : '')).join(' · ')} · ${esc(META.analyzed || '')}` : ''}<span id="manline"></span>`;
-  renderManifest(); showRuntime(); renderWalk();
+  renderManifest(); showRuntime(); applyTrend(TREND_RAW); renderWalk();
   document.querySelectorAll('#scale button').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.scale === K)));
   if (needPin && UNITS.length) savePositions(true);       // 새로 놓인 시스템의 자리를 기억해 둔다
   loadMs = performance.now() - t0; frameMs = 0; invalidate();
@@ -2753,7 +2937,7 @@ async function boot(){
   checkRuntime(); setInterval(checkRuntime, 10000);
 }
 /* 시험용 손잡이: 주소에 ?debug 를 붙여 열었을 때만 안쪽 상태를 내놓는다 (tests/ui-check.js 가 쓴다) */
-if (/[?&]debug\b/.test(location.search)) window.__T = {cam, API, CFG, AI, ERRS, checkRuntime, selectEdge, instRows, handoffText, handoffAll, get state(){ return state; }, get UNITS(){ return UNITS; }, get EDGES(){ return EDGES; }, get SYS(){ return SYS; }, get SYSL(){ return SYSL; }, get META(){ return META; }, get POS(){ return POS; }, get RT(){ return RT; }, get focus(){ return focus; }};
+if (/[?&]debug\b/.test(location.search)) window.__T = {cam, API, CFG, AI, ERRS, checkRuntime, selectEdge, instRows, handoffText, handoffAll, get state(){ return state; }, get UNITS(){ return UNITS; }, get EDGES(){ return EDGES; }, get SYS(){ return SYS; }, get SYSL(){ return SYSL; }, get META(){ return META; }, get POS(){ return POS; }, get RT(){ return RT; }, get TREND(){ return TREND; }, showTrend, trendPick, get focus(){ return focus; }};
 boot().catch(err => { $('#boot').textContent = '데이터를 불러오지 못했습니다: ' + err.message; noteError(err.name || 'BootError', err.message, err.stack, 'boot'); });
 })();
 </script>

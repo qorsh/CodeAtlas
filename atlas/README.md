@@ -16,6 +16,7 @@ python3 atlas/atlas.py -w <이름> site                   # 사내 웹 서버에
 python3 atlas/atlas.py -w <이름> ingest <접속 로그 | ->   # 실제 요청·응답을 지도에 얹는다 (--follow 로 계속 따라가기)
 python3 atlas/atlas.py -w <이름> ingest <캡처.har> --from <시스템>   # 앱 쪽에서 잡은 통신 기록: 요청의 순서까지 남긴다
 python3 atlas/atlas.py -w <이름> ingest <로그> --instance <주소>     # 주소가 없는 로그: 어느 인스턴스가 받았는지 알려 준다 ('파일 이름꼴=주소' 로 파일마다)
+python3 atlas/atlas.py -w <이름> ingest --clear-trend    # 쌓아 둔 추이 지우기 (--clear 는 지도에 얹은 실측만 지운다)
 python3 atlas/atlas.py doctor [--quick | --env]           # 자가 점검: 환경 확인 + 시험용 프로젝트로 전체 시험 (작업 공간 없이 돈다)
 python3 atlas/atlas.py -w <이름> report [--last N]         # 알릴 때 붙여 넣을 보고서 (분석 대상의 이름은 가린다)
 ```
@@ -222,6 +223,11 @@ SITTER_SPECS['go'] = dict(
 - 비정상 응답은 셋으로 나눠 센다(`error_kind`): 응답 없음(`0`), 서버 오류(500 이상), 요청 오류(400~499). 결과 파일에는 코드별 횟수만 있고, 종류는 `ingest` 의 출력과 화면이 그것으로 계산한다.
 - 화면에서 고른 파일은 로컬 서버의 `POST /api/ingest-file` 로 온다. 본문이 파일 내용이고 이름 · 보낸 쪽 · 받은 주소는 `X-Atlas-Name` · `X-Atlas-From` · `X-Atlas-Instance` 머리말(퍼센트 인코딩)로 온다. 작업 공간의 `atlas-store/upload-*/` 에 잠깐 두고 읽은 뒤 지운다.
 - 상태 코드 `0` 은 응답을 받지 못한 요청이다(HAR 의 실패한 요청). 기준과 상관없이 비정상으로 센다.
+- **추이**: 읽을 때마다 API 에 맞은 요청을 "시각(1시간 단위, 읽는 컴퓨터의 시간대) × API" 로 세어 작업 공간의 `atlas-store/trend.json` 에 쌓고(`trend_add` · `trend_save`), 화면이 읽는 `atlas-trend.json` 을 다시 만든다(`trend_doc`).
+  - 저장소는 `{"v": 1, "sources": {지문: {"read": 읽은 때, "routes": [[유닛 id, 메서드, 라우트]…], "h": {"2026-12-01T09": [[라우트 번호, 요청, 응답 없음, 서버 오류, 요청 오류]…]}, "undated": 시각이 없던 요청 수}}}` 다. 지문은 기록 앞머리 2KB 의 해시이고(`head_fingerprint`), 같은 지문을 다시 읽으면 더하지 않고 바꿔 넣는다. `--follow` 는 그 한 번이 기록 하나이고 30초마다 고쳐 쓴다. 가장 최근 묶음에서 90일(`TREND_DAYS`)보다 오래된 묶음은 버린다.
+  - 요약은 `hours`(최근 48시간) · `days`(최근 30일)마다 `{"start": 첫 자리의 시각, "n": 자리 수, "all": [[자리, 요청, 응답 없음, 서버 오류, 요청 오류]…]}`, 오류가 난 적이 있는 API 마다 같은 꼴의 `routes[].h` · `routes[].d`, 그리고 `changes` 다. 요청이 없는 자리는 적지 않는다.
+  - `changes` 는 API × 오류 종류마다 최근 24시간(`recent`: [오류, 요청])을 그 전(`before`)과 견준 것이다: `st` 는 `new`(최근에 처음 나타났고 그 전에 정상 요청이 있었다. `clean` 이 그 수) · `first`(견줄 이전 요청이 없다) · `up`(비율 두 배 이상, 3건 이상) · `same` · `down`(절반 이하) · `gone`(최근 요청은 모두 정상) · `idle`(최근 요청 없음), `first` · `last` 는 그 오류를 처음 · 마지막으로 본 시각이다.
+  - 시각이 없거나 읽는 때보다 하루 넘게 앞선 줄은 읽은 때의 것으로 넣고 `undated` 에 센다. 쌓는 것은 횟수뿐이다(주소, 부른 쪽, 파일 이름은 들어가지 않는다). 로컬 서버의 `POST /api/trend-clear` 와 `ingest --clear-trend` 가 둘 다 지운다. `site` 는 `atlas-trend.json` 이 있으면 함께 내보낸다.
 - 같은 경로가 여러 서버에 있을 때: 부른 쪽을 알면 그 시스템이 코드에서 부르는 서버의 것을, 모르면 같은 주소(주소가 없는 로그는 그 입력 전체)의 다른 요청이 닿은 서버의 것을 고른다. 서버 구성(`infra`)이나 시스템에 적은 주소로 온 요청은 그 뒤에 있는 서버의 API 에만 맞추고, `path`·`prefix` 는 떼고 맞춘다.
 - 형식을 자동으로 못 알아보면 설정 파일에 `"runtime": {"regex": "…", "strip_prefix": ["/v1"]}` 를 적어 두고 쓴다.
 - 다른 출처(APM, 게이트웨이 통계)의 숫자를 얹고 싶으면 위 모양의 파일을 직접 만들어 결과 파일 옆에 두면 된다.

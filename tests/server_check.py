@@ -377,6 +377,25 @@ with tempfile.TemporaryDirectory() as ws:
     check('너무 큰 파일은 읽지 않고 터미널 명령을 안내한다', (lambda c, o: c == 400 and '너무 큽니다' in o.get('error', '') and 'ingest' in o.get('error', ''))(*upload('big.har', b'x', length=atlas.UPLOAD_MAX + 1)))
     check('읽기에 실패해도 받은 파일은 남지 않는다', (upload('broken.har', b'{"log": {"entries": "x"')[0], finished()['rc'] is not None, glob.glob(os.path.join(ws, 'atlas-store', 'upload-*'))) == (200, True, []))
 
+    print('추이: 화면에서 올린 기록 쌓기와 지우기')
+    tp, sp = os.path.join(ws, 'atlas-trend.json'), os.path.join(ws, 'atlas-store', 'trend.json')
+
+    def status(path):
+        try:
+            with urllib.request.urlopen(url + path, timeout=10) as f:
+                return f.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    code, served = req('atlas-trend.json')
+    check('화면에서 올린 기록도 추이에 쌓이고, 화면 쪽 주소로 내준다', code == 200 and served.get('sources') == 2 and served == json.load(open(tp, encoding='utf-8')), (code, served.get('sources')))
+    raw = open(tp, encoding='utf-8').read() + open(sp, encoding='utf-8').read()
+    check('올린 파일의 이름 · 주소 · 값은 추이에 남지 않는다', not [w for w in ('capture-secret', '앱 캡처', 'was1', 'was-1.shop.example', '10.0.0.9', 'upload-') if w in raw])
+    check('쌓아 둔 것 자체(저장소)는 화면 쪽 주소로 내주지 않는다', status('atlas-store/trend.json') == 404 and status('trend.json') == 404)
+    check('토큰 없이는 추이를 지울 수 없다', req('api/trend-clear', {})[0] == 403 and os.path.exists(tp))
+    code, out = post('trend-clear')
+    check('추이 지우기: 쌓아 둔 것과 요약을 지우고, 지도에 얹은 실측은 그대로 둔다', code == 200 and out.get('ok') is True and not os.path.exists(tp) and not os.path.exists(sp) and os.path.exists(rtp) and status('atlas-trend.json') == 404, (code, out))
+
     mock.shutdown()
     httpd.shutdown()
 

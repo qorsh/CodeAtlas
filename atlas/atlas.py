@@ -1434,8 +1434,8 @@ def cmd_site(cfg, args):
             '<style>body{margin:0}[hidden]{display:none!important}</style></head><body>\n')
     write_atomic(os.path.join(args.out, 'index.html'), head + body + '\n</body></html>\n')
     src, made = os.path.join(cfg['_dir'], cfg.get('out', '.')), ['index.html']
-    for f in ('atlas-data.json', 'atlas-manifest.json', 'atlas-notes.json', 'atlas-runtime.json'):      # 메모(사람이 쓴 설명)와 실측 응답은 있을 때만
-        if f in ('atlas-notes.json', 'atlas-runtime.json') and not os.path.exists(os.path.join(src, f)):
+    for f in ('atlas-data.json', 'atlas-manifest.json', 'atlas-notes.json', 'atlas-runtime.json', TREND_FILE):      # 메모(사람이 쓴 설명)와 실측 응답 · 추이는 있을 때만
+        if f in ('atlas-notes.json', 'atlas-runtime.json', TREND_FILE) and not os.path.exists(os.path.join(src, f)):
             continue
         write_atomic(os.path.join(args.out, f), open(os.path.join(src, f), encoding='utf-8').read())
         made.append(f)
@@ -1763,6 +1763,219 @@ def runtime_summary(table_size, events, source, window, abnormal, steps=False, o
     return doc
 
 
+# ───────────────────────────── 추이: 읽은 기록을 시간대별로 쌓아 둔다 ─────────────────────────────
+# atlas-runtime.json 은 마지막에 읽은 기록 하나의 요약이다. 언제부터 오류가 났는지는 거기서 알 수 없다.
+# 그래서 읽을 때마다 '시각(1시간 단위) × API' 의 요청 수와 오류 수를 작업 공간에 쌓아 두고(atlas-store/trend.json),
+# 화면이 읽는 요약(atlas-trend.json)을 다시 만든다. 쌓는 것은 횟수뿐이다: 주소, 부른 쪽, 요청·응답의 값은 들어가지 않는다.
+#   · 기록 하나(파일 하나)는 앞머리 2KB 의 지문으로 가린다. 같은 지문을 다시 읽으면 더하지 않고 바꿔 넣는다.
+#     자라는 로그를 여러 번 읽거나 같은 파일을 다시 올려도 두 번 세지 않게 하려는 것이다.
+#   · 시각은 이 컴퓨터의 시간대로 맞춘다. 시각이 없는 줄은 읽은 때의 것으로 넣는다.
+TREND_FILE, TREND_STORE = 'atlas-trend.json', 'trend.json'
+TREND_DAYS = 90                         # 쌓아 두는 기간. 가장 최근 기록에서 거슬러 센다
+TREND_HOURS, TREND_SPAN = 48, 30        # 화면에 내보내는 창: 최근 48시간(시간별), 최근 30일(일별)
+TREND_RECENT = 24                       # '최근'으로 보는 시간. 그 전과 견줘 달라졌는지 가린다
+TREND_ROUTES = 200
+KIND_KEYS = ('none', 'srv', 'req')      # 응답 없음 · 서버 오류 · 요청 오류. 묶음의 값은 [요청, 응답 없음, 서버 오류, 요청 오류]
+KIND_NAMES = dict(none='응답 없음', srv='서버 오류', req='요청 오류')
+TREND_STATES = (('new', '새로 생김'), ('up', '늘어남'), ('first', '이전 기록 없음'), ('same', '평소 수준'), ('down', '줄어듦'), ('gone', '멎음'), ('idle', '최근 요청 없음'))
+
+
+def hour_key(t):
+    """epoch 초 → 이 컴퓨터 시간대의 '2026-12-01T09'."""
+    return time.strftime('%Y-%m-%dT%H', time.localtime(t))
+
+
+def hour_label(key):
+    """'2026-12-01T09' → '12/01 09시'"""
+    return f'{key[5:7]}/{key[8:10]} {key[11:13]}시'
+
+
+def head_fingerprint(head):
+    """기록의 앞머리(바이트) → 지문. 내용은 남기지 않는다."""
+    return hashlib.sha256(head[:2048]).hexdigest()[:20]
+
+
+def trend_source():
+    return dict(routes=[], h={}, undated=0, _i={})
+
+
+def trend_add(src, e, abnormal, now):
+    """사건 하나를 기록 하나의 시간별 횟수에 더한다. API 에 맞지 않은 요청은 세지 않는다(실측 요약의 '요청'과 같은 기준)."""
+    r, t = e['r'], e['t']
+    if r is None:
+        return
+    if t is None or t > now + 86400:                       # 시각이 없거나 시계가 어긋난 줄: 읽은 때의 것으로 넣는다
+        t, src['undated'] = now, src['undated'] + 1
+    key = (r['id'], r['m'], r['route'])
+    ri = src['_i'].get(key)
+    if ri is None:
+        ri = src['_i'][key] = len(src['routes'])
+        src['routes'].append(list(key))
+    row = src['h'].setdefault(hour_key(t), {}).setdefault(ri, [0, 0, 0, 0])
+    row[0] += 1
+    if is_bad(e['code'], abnormal):
+        row[1 if e['code'] == 0 else 2 if e['code'] >= 500 else 3] += 1
+
+
+class TrendLock:
+    """추이 저장소를 두 곳에서 한꺼번에 고쳐 쓰지 않게 한다(따라 읽는 중에 화면에서 파일을 올리는 경우). 잠깐 기다리고, 오래된 잠금은 넘겨받는다."""
+
+    def __init__(self, path):
+        self.path, self.mine = path + '.lock', False
+
+    def __enter__(self):
+        for _ in range(200):
+            try:
+                os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                self.mine = True
+                break
+            except FileExistsError:
+                try:
+                    if time.time() - os.path.getmtime(self.path) > 30:
+                        os.remove(self.path)
+                except OSError:
+                    pass
+                time.sleep(0.05)
+        return self
+
+    def __exit__(self, *exc):
+        if self.mine:
+            try:
+                os.remove(self.path)
+            except OSError:
+                pass
+
+
+def trend_doc(store, abnormal):
+    """쌓아 둔 것 → 화면이 읽는 atlas-trend.json 내용. 쌓인 것이 없으면 None.
+      hours · days   최근 48시간 · 30일의 묶음. all 은 [자리, 요청, 응답 없음, 서버 오류, 요청 오류] (요청이 있는 자리만)
+      routes         오류가 난 적이 있는 API 마다 같은 꼴의 h · d
+      changes        API × 오류 종류마다, 최근 24시간을 그 전과 견준 결과
+        new   최근 24시간 안에 처음 나타났고, 그 전에 정상 요청이 있었다      first  처음 나타났는데 견줄 이전 요청이 없다
+        up    전에도 났고 비율이 두 배 이상이 됐다(3건 이상)                same   전과 비슷하다        down  절반 이하로 줄었다
+        gone  전에는 났는데 최근 요청은 모두 정상이다                       idle   전에는 났는데 최근에는 요청이 없다"""
+    merged, undated = {}, 0
+    for src in store['sources'].values():
+        undated += src.get('undated', 0)
+        for hk, rows in src['h'].items():
+            b = merged.setdefault(hk, {})
+            for ri, *v in rows:
+                cur = b.setdefault(tuple(src['routes'][ri]), [0, 0, 0, 0])
+                for i in range(4):
+                    cur[i] += v[i]
+    if not merged:
+        return None
+    keys = sorted(merged)
+    T = datetime.datetime.strptime(keys[-1], '%Y-%m-%dT%H')
+    hkeys = [(T - datetime.timedelta(hours=TREND_HOURS - 1 - i)).strftime('%Y-%m-%dT%H') for i in range(TREND_HOURS)]
+    dkeys = [(T.date() - datetime.timedelta(days=TREND_SPAN - 1 - i)).isoformat() for i in range(TREND_SPAN)]
+    hpos, dpos = {k: i for i, k in enumerate(hkeys)}, {k: i for i, k in enumerate(dkeys)}
+    recent_from = (T - datetime.timedelta(hours=TREND_RECENT - 1)).strftime('%Y-%m-%dT%H')
+    per, allh, alld = {}, {}, {}
+    add = lambda box, i, v: box.__setitem__(i, [a + b for a, b in zip(box.get(i, [0, 0, 0, 0]), v)])
+    for hk in keys:
+        for rk, v in merged[hk].items():
+            p = per.setdefault(rk, dict(h={}, d={}, full=[]))
+            p['full'].append((hk, v))
+            if hk in hpos:
+                add(allh, hpos[hk], v)
+                add(p['h'], hpos[hk], v)
+            if hk[:10] in dpos:
+                add(alld, dpos[hk[:10]], v)
+                add(p['d'], dpos[hk[:10]], v)
+    sparse = lambda box: [[i] + box[i] for i in sorted(box)]
+    routes, changes = [], []
+    for rk, p in per.items():
+        errs = sum(sum(v[1:]) for _, v in p['full'])
+        if not errs:
+            continue
+        routes.append((errs, dict(id=rk[0], m=rk[1], route=rk[2], h=sparse(p['h']), d=sparse(p['d']))))
+        for ki, kind in enumerate(KIND_KEYS, 1):
+            hit = [hk for hk, v in p['full'] if v[ki]]
+            if not hit:
+                continue
+            er = sum(v[ki] for hk, v in p['full'] if hk >= recent_from)
+            nr = sum(v[0] for hk, v in p['full'] if hk >= recent_from)
+            eb = sum(v[ki] for hk, v in p['full'] if hk < recent_from)
+            nb = sum(v[0] for hk, v in p['full'] if hk < recent_from)
+            clean = sum(v[0] for hk, v in p['full'] if hk < hit[0])          # 처음 나타나기 전의 요청은 모두 이 종류의 오류 없이 지나갔다
+            if er and hit[0] >= recent_from:
+                st = 'new' if clean else 'first'
+            elif er:
+                ratio = (er / nr) / (eb / nb)
+                st = 'up' if ratio >= 2 and er >= 3 else 'down' if ratio <= 0.5 else 'same'
+            else:
+                st = 'gone' if nr else 'idle'
+            changes.append(dict(id=rk[0], m=rk[1], route=rk[2], k=kind, st=st, first=hit[0], last=hit[-1], recent=[er, nr], before=[eb, nb], clean=clean))
+    order = [s for s, _ in TREND_STATES]
+    changes.sort(key=lambda c: (order.index(c['st']), KIND_KEYS.index(c['k']), -c['recent'][0], -c['before'][0], c['route']))
+    routes.sort(key=lambda x: (-x[0], x[1]['route']))
+    return dict(generated=datetime.datetime.now().isoformat(timespec='milliseconds'), abnormal_from=abnormal, tz=time.strftime('%z'), sources=len(store['sources']), undated=undated,
+                first=keys[0], last=keys[-1], kept_days=TREND_DAYS, recent_hours=TREND_RECENT,
+                hours=dict(start=hkeys[0], n=TREND_HOURS, all=sparse(allh)), days=dict(start=dkeys[0], n=TREND_SPAN, all=sparse(alld)),
+                routes=[r for _, r in routes[:TREND_ROUTES]], changes=changes[:300])
+
+
+def trend_paths(cfg):
+    return os.path.join(store_dir(cfg), TREND_STORE), os.path.join(os.path.normpath(os.path.join(cfg['_dir'], cfg.get('out', '.'))), TREND_FILE)
+
+
+def trend_save(cfg, fresh, abnormal):
+    """이번에 읽은 기록들(fresh: {지문: 기록 하나의 시간별 횟수})을 쌓아 둔 것에 넣고 atlas-trend.json 을 다시 만든다. 만든 요약을 돌려준다."""
+    spath, dpath = trend_paths(cfg)
+    with TrendLock(spath):
+        try:
+            store = json.load(open(spath, encoding='utf-8'))
+            if store.get('v') != 1 or not isinstance(store.get('sources'), dict):
+                raise ValueError
+        except (OSError, ValueError):
+            store = dict(v=1, sources={})
+        for fp, src in fresh.items():
+            h = {hk: [[ri] + row for ri, row in sorted(rows.items())] for hk, rows in src['h'].items()}
+            if h:
+                store['sources'][fp] = dict(read=datetime.datetime.now().isoformat(timespec='seconds'), routes=src['routes'], h=h, undated=src['undated'])
+            else:
+                store['sources'].pop(fp, None)
+        newest = max((hk for s in store['sources'].values() for hk in s['h']), default=None)
+        if newest:                                         # 오래된 묶음은 버린다. 남은 것이 없는 기록은 통째로
+            cut = (datetime.datetime.strptime(newest, '%Y-%m-%dT%H') - datetime.timedelta(days=TREND_DAYS)).strftime('%Y-%m-%dT%H')
+            for fp in list(store['sources']):
+                s = store['sources'][fp]
+                s['h'] = {hk: rows for hk, rows in s['h'].items() if hk >= cut}
+                if not s['h']:
+                    del store['sources'][fp]
+        write_atomic(spath, json.dumps(store, ensure_ascii=False, separators=(',', ':')))
+        doc = trend_doc(store, abnormal)
+        if doc:
+            write_atomic(dpath, json.dumps(doc, ensure_ascii=False, separators=(',', ':')))
+        elif os.path.exists(dpath):
+            os.remove(dpath)
+    return doc
+
+
+def trend_clear(cfg):
+    spath, dpath = trend_paths(cfg)
+    for p in (spath, dpath):
+        if os.path.exists(p):
+            os.remove(p)
+
+
+def trend_lines(doc):
+    """읽은 뒤 터미널에 알려 주는 추이 줄들."""
+    if not doc:
+        return []
+    count = lambda st: len({(c['id'], c['m']) for c in doc['changes'] if c['st'] == st})
+    out = [f"  추이: {hour_label(doc['first'])} ~ {hour_label(doc['last'])} · 쌓은 기록 {doc['sources']}개"
+           + ''.join(f' · {label} {count(st)}곳' for st, label in (('new', '새로 생긴 오류'), ('up', '늘어난 오류'), ('gone', '멎은 오류')) if count(st))]
+    name = dict(TREND_STATES)
+    for c in [c for c in doc['changes'] if c['st'] in ('new', 'up')][:6]:
+        tail = f"그 전 요청 {c['clean']}건 정상" if c['st'] == 'new' else f"최근 {c['recent'][0]}/{c['recent'][1]}건 · 그 전 {c['before'][0]}/{c['before'][1]}건"
+        out.append(f"    {name[c['st']]}  {c['route']:<36} {KIND_NAMES[c['k']]} · {hour_label(c['first'])}부터 · {tail}")
+    if doc.get('undated'):
+        out.append(f"    시각이 없는 요청 {doc['undated']}건은 읽은 때의 것으로 넣었습니다.")
+    return out
+
+
 def cmd_ingest(cfg, args):
     """접속 로그나 앱 쪽 캡처(HAR · 앱이 남긴 기록)를 읽어 라우트별 응답 코드 횟수를 atlas-runtime.json 으로 만든다. 화면은 이것을 지도 위에 얹는다.
     누가 불렀는지 알 수 있으면(--from, User-Agent, 설정의 runtime.callers) 부르는 쪽별로 나눠 적고, 캡처라면 요청이 일어난 순서도 남긴다.
@@ -1770,10 +1983,14 @@ def cmd_ingest(cfg, args):
     import collections
     out_dir = os.path.normpath(os.path.join(cfg['_dir'], cfg.get('out', '.')))
     rpath = os.path.join(out_dir, 'atlas-runtime.json')
-    if args.clear:
-        if os.path.exists(rpath):
-            os.remove(rpath)
-        print('실측 응답을 지웠습니다.')
+    if args.clear or args.clear_trend:
+        if args.clear:
+            if os.path.exists(rpath):
+                os.remove(rpath)
+            print('실측 응답을 지웠습니다.' + ('' if args.clear_trend else ' 쌓아 둔 추이는 그대로입니다 (지우려면 ingest --clear-trend).' if os.path.exists(trend_paths(cfg)[1]) else ''))
+        if args.clear_trend:
+            trend_clear(cfg)
+            print('쌓아 둔 추이를 지웠습니다.')
         return
     dpath = os.path.join(out_dir, 'atlas-data.json')
     if not os.path.exists(dpath):
@@ -1833,6 +2050,7 @@ def cmd_ingest(cfg, args):
             told = next((h for pat, h in inst_rules if not pat), None)
         inst = told or rec['host']
         rec['inst'] = next((r for r in registered if host_match(inst, [r])), inst) if inst else ''
+        rec['src'] = p
         if not rec['host']:                                # 주소가 없던 줄은 알려 준 주소로 서버를 가린다
             rec['host'] = inst
         return rec
@@ -1905,15 +2123,34 @@ def cmd_ingest(cfg, args):
         if 'steps' in doc:
             print(f"  동작 순서 {len(doc['steps'])}단계를 남겼습니다" + (f" (전체 {doc['steps_total']}건 중 앞의 {STEP_MAX}건)" if doc['steps_total'] > len(doc['steps']) else '') + '. 화면의 "동작 따라가기"에서 차례로 볼 수 있습니다.')
 
+    def head_of(p):
+        try:
+            with open(p, 'rb') as fh:
+                return fh.read(2048)
+        except OSError:
+            return b''
+
+    def keep_trend(by_source):
+        """읽은 것을 추이에 쌓고 알려 줄 줄들을 돌려준다. 추이를 쌓다가 난 문제로 읽기 자체가 실패하지는 않게 한다."""
+        try:
+            return trend_lines(trend_save(cfg, by_source, args.abnormal))
+        except Exception as e:
+            log_error(cfg['_dir'], 'cli', 'ingest:trend', e)
+            return [f'  추이는 쌓지 못했습니다 ({type(e).__name__}). 실측 응답은 그대로 적었습니다.']
+
     if not args.follow:
-        recs, skipped, capture = [], 0, bool(args.capture)
+        recs, skipped, capture, heads = [], 0, bool(args.capture), {}
         for p in args.logs:
             if is_har(p):
                 capture = True
+                heads[p] = head_of(p)
                 recs += [stamp(rec, p) for rec in load_har(p, rt_cfg.get('client_header', ''))]
                 continue
+            heads[p] = b'' if p == '-' else head_of(p)
             fh = sys.stdin if p == '-' else open(p, encoding='utf-8', errors='replace')
             for line in fh:
+                if p == '-' and len(heads[p]) < 2048:
+                    heads[p] += line.encode('utf-8', 'replace')
                 rec = stamp(parse_log_record(line, custom), p)
                 if rec is None:
                     skipped += 1 if line.strip() else 0
@@ -1942,7 +2179,10 @@ def cmd_ingest(cfg, args):
         doc = runtime_summary(len(table), events, source, f'{len(events)}건' + (' (마지막)' if args.last else ''), args.abnormal, steps=capture, off_hosts=off)
         write_atomic(rpath, json.dumps(doc, ensure_ascii=False, indent=1))
         report(doc, skipped)
-        print(f'{rpath} 에 적었습니다. 열려 있는 화면은 10초 안에 반영합니다.')
+        now, by_source = time.time(), {head_fingerprint(heads[p]): trend_source() for p in args.logs}
+        for e in events:
+            trend_add(by_source[head_fingerprint(heads[e['rec']['src']])], e, args.abnormal, now)
+        print('\n'.join(keep_trend(by_source) + [f'{rpath} 에 적었습니다. 열려 있는 화면은 10초 안에 반영합니다.']))
         return
     # 따라가기: 새로 들어오는 줄을 읽으며 최근 N초 창을 몇 초마다 다시 적는다
     import threading
@@ -1966,6 +2206,7 @@ def cmd_ingest(cfg, args):
     for p in args.logs:
         threading.Thread(target=reader, args=(p,), daemon=True).start()
     recent, skipped = collections.deque(), 0
+    live, live_fp, saved, dirty = trend_source(), head_fingerprint(f'follow {os.getpid()} {time.time()}'.encode()), time.time(), False      # 따라 읽는 한 번이 기록 하나다
     print(f'{source} 를 따라가는 중입니다. 최근 {args.window}초를 {args.every}초마다 적습니다. 끝내려면 Ctrl+C.')
     try:
         while True:
@@ -1977,15 +2218,23 @@ def cmd_ingest(cfg, args):
                     skipped += 1
                 else:
                     recent.append((now, event(rec)))
+                    trend_add(live, recent[-1][1], args.abnormal, now)
+                    dirty = True
+            if dirty and now - saved >= 30:                # 추이는 30초에 한 번만 고쳐 쓴다
+                keep_trend({live_fp: live})
+                saved, dirty = now, False
             while recent and recent[0][0] < now - args.window:
                 recent.popleft()
             doc = runtime_summary(len(table), [e for _, e in recent], source, f'최근 {args.window}초', args.abnormal)
             write_atomic(rpath, json.dumps(doc, ensure_ascii=False, indent=1))
             if done.is_set() and not queue:
                 report(doc, skipped)
+                print('\n'.join(keep_trend({live_fp: live})))
                 return
             time.sleep(args.every)
     except KeyboardInterrupt:
+        if dirty:
+            keep_trend({live_fp: live})
         print('\n끝냈습니다. 마지막으로 적은 내용은 남아 있습니다 (지우려면 ingest --clear).')
 
 
@@ -2157,6 +2406,10 @@ def cmd_report(cfg, args):
     if isinstance(rt, dict):
         L += ['', '실측 (개수만)', f"  요청 {rt.get('total', 0)} · API 에 맞은 것 {rt.get('matched', 0)} · 맞지 않은 경로 {len(rt.get('unmatched') or [])}가지 · 부르는 쪽 {len(rt.get('callers') or {})}"
               f" · 인스턴스 {len(rt.get('instances') or {})} · 뺀 주소 {len(rt.get('off_hosts') or [])} · 동작 순서 {len(rt.get('steps') or [])}단계"]
+    tr = read(TREND_FILE)
+    if isinstance(tr, dict):
+        L += ['', '추이 (개수만)', f"  쌓은 기록 {tr.get('sources', 0)} · 시간별 묶음 {len((tr.get('hours') or {}).get('all') or [])} · 일별 묶음 {len((tr.get('days') or {}).get('all') or [])}"
+              f" · 오류가 난 API {len(tr.get('routes') or [])} · 견준 것 {len(tr.get('changes') or [])} · 시각 없는 요청 {tr.get('undated', 0)}"]
     try:
         ai = load_ai().public(load_ai().load(folder))
         L += ['', f"AI 연결    {ai.get('provider') or '정하지 않음'} · {'켜짐' if ai.get('on') else '꺼짐'}"]
@@ -2622,6 +2875,9 @@ def make_server(cfg, port=0):
             with open(os.path.join(box, fname), 'wb') as fh:
                 fh.write(raw)
             return run_job('ingest', ['ingest', os.path.join(box, fname)] + opts, after=lambda: shutil.rmtree(box, ignore_errors=True))
+        if name == 'trend-clear':             # 쌓아 둔 추이 지우기. 잘못 읽힌 기록이 섞였을 때 처음부터 다시 쌓는다. 지도에 얹힌 실측은 그대로 둔다
+            trend_clear(c)
+            return dict(ok=True)
         if name == 'client-error':            # 화면에서 난 오류. 같은 기록에 남겨 report 로 함께 볼 수 있게 한다
             if seen_errors[0] >= 40:              # 같은 오류가 되풀이돼도 기록이 넘치지 않게
                 return dict(ok=True, kept=False)
@@ -2637,7 +2893,7 @@ def make_server(cfg, port=0):
 
         def translate_path(self, path):
             name = path.split('?')[0].split('#')[0].lstrip('/')
-            if name in ('atlas-data.json', 'atlas-manifest.json', 'atlas-notes.json', 'atlas-runtime.json'):
+            if name in ('atlas-data.json', 'atlas-manifest.json', 'atlas-notes.json', 'atlas-runtime.json', TREND_FILE):
                 return os.path.join(live, name)
             return super().translate_path(path)
 
@@ -2732,7 +2988,7 @@ def main():
     p = sub.add_parser('ingest'); p.add_argument('logs', nargs='*'); p.add_argument('--follow', action='store_true'); p.add_argument('--window', type=int, default=300)
     p.add_argument('--from', dest='from_'); p.add_argument('--caller', action='append'); p.add_argument('--capture', action='store_true'); p.add_argument('--instance', action='append')
     p.add_argument('--every', type=float, default=3); p.add_argument('--last', type=int); p.add_argument('--abnormal', type=int, default=400); p.add_argument('--regex')
-    p.add_argument('--strip-prefix', action='append'); p.add_argument('--label'); p.add_argument('--clear', action='store_true')
+    p.add_argument('--strip-prefix', action='append'); p.add_argument('--label'); p.add_argument('--clear', action='store_true'); p.add_argument('--clear-trend', action='store_true')
     p = sub.add_parser('doctor'); p.add_argument('--quick', action='store_true'); p.add_argument('--env', action='store_true')
     p = sub.add_parser('report'); p.add_argument('--last', type=int, default=10)
     args = ap.parse_args()

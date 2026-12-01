@@ -724,5 +724,94 @@ with tempfile.TemporaryDirectory() as ws:
     out = atlas(cfg, 'ingest', prod, '--abnormal', '500')
     check('비정상 기준을 500 으로 올리면 요청 오류는 세지 않는다', '종류: 서버 오류 1건' in out and '요청 오류' not in out, out)
 
+# 15) 추이: 읽을 때마다 시간대별 횟수를 쌓아, 언제부터 오류가 났는지와 평소와 달라졌는지를 가린다
+#   · 첫날: 조회 404 는 늘 나고, 취소 500 은 오전에만 났다. 주문 조회는 한 번 실패하고 그 뒤로 요청이 없다.
+#   · 둘째 날: 11시부터 예약 등록이 500 을 낸다(그 전에는 정상). 셋째 날: 취소가 다시, 전보다 훨씬 자주 실패한다.
+#   · 시각은 읽는 컴퓨터의 시간대로 맞추므로, 시험에서는 시간대를 정해 두고 읽는다.
+print('추이: 언제부터 달라졌는지')
+with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as src:
+    cfg = os.path.join(ws, 'atlas.config.json')
+    atlas(cfg, 'init', 'link-check-trend')
+    atlas(cfg, 'add', os.path.join(REPO, 'fixtures', 'booking'))
+    atlas(cfg, 'sync', '--no-fetch')
+    run = lambda *a, **k: subprocess.run([sys.executable, os.path.join(REPO, 'atlas', 'atlas.py'), '--config', cfg, *a], capture_output=True, text=True, env={**os.environ, 'TZ': 'Asia/Seoul'}, **k)
+
+    def ingest(*a, **k):
+        r = run('ingest', *a, **k)
+        if r.returncode:
+            raise SystemExit(f"ingest {' '.join(a)} 실패\n{r.stdout}\n{r.stderr}")
+        return r.stdout
+    tpath, spath = os.path.join(ws, 'atlas-trend.json'), os.path.join(ws, 'atlas-store', 'trend.json')
+    tr = lambda: json.load(open(tpath, encoding='utf-8'))
+    states = lambda: {(c['route'], c['k']): c for c in tr()['changes']}
+    line = lambda day, hh, mm, req, code: f'192.0.2.9 - - [{day}/2026:{hh:02d}:{mm:02d}:00 +0900] "{req} HTTP/1.1" {code} 120 "-" "Mozilla/5.0 (Macintosh) Chrome/130.0 Safari/537.36"'
+    LIST, ONE, NEW, DEL = 'GET /api/bookings', 'GET /api/bookings/31?token=trend-secret', 'POST /api/bookings', 'DELETE /api/bookings/3'
+    R_ONE, R_DEL = 'GET /api/bookings/{booking_id}', 'DELETE /api/bookings/{booking_id}'
+    d1, d2, d3 = [], [], []
+    for hh in range(8, 20):
+        d1 += [line('29/Nov', hh, mm, LIST, 200) for mm in range(0, 60, 10)] + [line('29/Nov', hh, 5, ONE, 404), line('29/Nov', hh, 7, NEW, 201), line('29/Nov', hh, 9, DEL, 500 if hh < 12 else 200)]
+    d1.append(line('29/Nov', 9, 11, 'GET /api/orders/9', 502))
+    for hh in range(8, 15):
+        d2 += [line('30/Nov', hh, mm, LIST, 200) for mm in range(0, 60, 10)] + [line('30/Nov', hh, 5, ONE, 404), line('30/Nov', hh, 9, DEL, 200)] + [line('30/Nov', hh, mm, NEW, 500 if hh >= 11 else 201) for mm in (7, 27, 47)]
+    for hh in range(8, 11):
+        d3 += [line('01/Dec', hh, mm, LIST, 200) for mm in range(0, 60, 10)] + [line('01/Dec', hh, 5, ONE, 404), line('01/Dec', hh, 7, NEW, 201)] + [line('01/Dec', hh, mm, DEL, 500) for mm in (9, 29, 49)]
+    logs = [os.path.join(src, f'day{i}.log') for i in (1, 2, 3)]
+    for path, lines in zip(logs, (d1, d2, d3)):
+        open(path, 'w', encoding='utf-8').write('\n'.join(lines) + '\n')
+
+    out = ingest(logs[0])
+    t = tr()
+    check('읽으면 시간대별 횟수가 쌓이고, 읽은 결과에 쌓인 기간이 나온다', t['sources'] == 1 and (t['first'], t['last']) == ('2026-11-29T08', '2026-11-29T19') and t['days']['all'] == [[29, 109, 0, 5, 12]]
+          and '추이: 11/29 08시 ~ 11/29 19시 · 쌓은 기록 1개' in out, (t['first'], t['last'], t['days'], out))
+    check('처음 읽은 기록만으로는 견줄 것이 없어 이전 기록 없음으로 적는다', {c['st'] for c in t['changes']} == {'first'} and len(t['changes']) == 3, t['changes'])
+
+    out = ingest(logs[1])
+    t, st = tr(), states()
+    rt = json.load(open(os.path.join(ws, 'atlas-runtime.json'), encoding='utf-8'))
+    check('지도에 얹는 실측은 마지막에 읽은 기록, 추이는 그동안 읽은 것 전부다', rt['total'] == 77 and t['sources'] == 2 and t['days'] == dict(start='2026-11-01', n=30, all=[[28, 109, 0, 5, 12], [29, 77, 0, 12, 7]])
+          and t['hours']['start'] == '2026-11-28T15' and t['hours']['all'][-1] == [47, 11, 0, 3, 1], (rt['total'], t['days'], t['hours']['all'][-2:]))
+    check('새로 생긴 오류: 언제부터인지와, 그 전에 정상으로 지나간 요청 수를 적는다', st[(NEW, 'srv')] == dict(id=st[(NEW, 'srv')]['id'], m='create_booking', route=NEW, k='srv', st='new', first='2026-11-30T11', last='2026-11-30T14',
+          recent=[12, 26], before=[0, 7], clean=21) and '새로 생긴 오류 1곳' in out and '서버 오류 · 11/30 11시부터 · 그 전 요청 21건 정상' in out, (st.get((NEW, 'srv')), out))
+    check('늘 나던 오류는 평소 수준으로 가린다 (건수가 아니라 비율로 견준다)', st[(R_ONE, 'req')]['st'] == 'same' and st[(R_ONE, 'req')]['recent'] == [12, 12] and st[(R_ONE, 'req')]['before'] == [7, 7], st.get((R_ONE, 'req')))
+    check('전에는 났는데 최근 요청이 모두 정상이면 멎음, 최근에 요청이 없으면 최근 요청 없음으로 적는다', st[(R_DEL, 'srv')]['st'] == 'gone' and st[(R_DEL, 'srv')]['last'] == '2026-11-29T11' and st[(R_DEL, 'srv')]['recent'] == [0, 12]
+          and [c['st'] for c in t['changes']] == ['new', 'same', 'gone', 'idle'] and t['changes'][-1]['recent'] == [0, 0], [(c['route'], c['st'], c['recent']) for c in t['changes']])
+    check('오류가 난 적이 있는 API 마다 시간별 · 일별 횟수를 적는다', {r['route']: r['d'] for r in t['routes']}[NEW] == [[28, 12, 0, 0, 0], [29, 21, 0, 12, 0]] and LIST not in {r['route'] for r in t['routes']}, t['routes'])
+
+    ingest(logs[1])
+    check('같은 기록을 다시 읽어도 두 번 세지 않는다', tr()['sources'] == 2 and tr()['days']['all'] == t['days']['all'], tr()['days'])
+    ingest('-', input=open(logs[1], encoding='utf-8').read())
+    check('표준 입력으로 읽어도 같은 기록이면 같은 것으로 본다', tr()['sources'] == 2 and tr()['days']['all'] == t['days']['all'], tr()['days'])
+    open(logs[1], 'a', encoding='utf-8').write('\n'.join(line('30/Nov', 15, mm, LIST, 200) for mm in range(0, 60, 10)) + '\n')
+    ingest(logs[1])
+    check('자라는 로그를 다시 읽으면 늘어난 만큼만 더해진다', tr()['sources'] == 2 and tr()['days']['all'] == [[28, 109, 0, 5, 12], [29, 83, 0, 12, 7]] and tr()['last'] == '2026-11-30T15', (tr()['sources'], tr()['days']['all']))
+
+    out = ingest(logs[2])
+    st = states()
+    check('전에도 나던 오류의 비율이 두 배 이상이 되면 늘어남으로 적는다', st[(R_DEL, 'srv')]['st'] == 'up' and st[(R_DEL, 'srv')]['recent'] == [9, 13] and st[(R_DEL, 'srv')]['before'] == [4, 15] and '늘어난 오류 1곳' in out
+          and st[(NEW, 'srv')]['st'] == 'new' and st[(R_ONE, 'req')]['st'] == 'same', ([(c['route'], c['k'], c['st'], c['recent'], c['before']) for c in tr()['changes']], out))
+    raw = open(tpath, encoding='utf-8').read() + open(spath, encoding='utf-8').read()
+    check('쌓는 것은 시각과 횟수뿐이다: 보낸 쪽 주소(IP) · 쿼리 문자열 · User-Agent · 파일 이름은 남기지 않는다', not [w for w in ('192.0.2', 'trend-secret', 'token', 'Mozilla', 'day1', 'day2', '.log') if w in raw])
+    rep = run('report').stdout
+    check('보고서에는 추이의 개수만 들어간다', '추이 (개수만)' in rep and '쌓은 기록 3' in rep and '/api/bookings' not in rep and 'create_booking' not in rep, rep[-600:])
+    site = os.path.join(src, 'site')
+    atlas(cfg, 'site', os.path.join(REPO, 'code-atlas.html'), site)
+    check('공유용 폴더를 만들 때 추이도 함께 내보낸다', os.path.exists(os.path.join(site, 'atlas-trend.json')))
+
+    out = ingest('--clear')
+    check('지도에 얹은 실측을 지워도 쌓아 둔 추이는 남고, 지우는 방법을 알려 준다', os.path.exists(tpath) and not os.path.exists(os.path.join(ws, 'atlas-runtime.json')) and '--clear-trend' in out, out)
+    out = ingest('--clear-trend')
+    check('--clear-trend: 쌓아 둔 추이를 지운다', not os.path.exists(tpath) and not os.path.exists(spath) and '추이를 지웠습니다' in out, out)
+    loose = os.path.join(src, 'no-time.jsonl')
+    open(loose, 'w', encoding='utf-8').write('\n'.join(json.dumps(x) for x in [
+        dict(method='GET', path='/api/bookings', status=200), dict(method='GET', path='/api/bookings/31', status=404),
+        dict(ts='2031-01-01T00:00:00+09:00', method='GET', path='/api/bookings', status=200)]) + '\n')
+    out = ingest(loose)
+    t = tr()
+    check('시각이 없거나 시계가 어긋난 줄은 읽은 때의 것으로 넣고, 그렇게 했다고 알려 준다', t['undated'] == 3 and t['first'] == t['last'] and not t['last'].startswith('2031') and t['days']['all'][0][1:] == [3, 0, 0, 1]
+          and '시각이 없는 요청 3건' in out, (t['undated'], t['first'], t['last'], t['days']['all'], out))
+    out = ingest('-', '--follow', '--every', '0.2', input='\n'.join(d3[:22]) + '\n')
+    t = tr()
+    check('따라 읽는 동안 들어온 줄도 쌓인다 (따라 읽은 한 번이 기록 하나)', t['sources'] == 2 and [r[1:] for r in t['days']['all'] if r[1] == 22] == [[22, 0, 6, 2]] and '쌓은 기록 2개' in out, (t['sources'], t['days']['all'], out))
+
 print('실패 %d건: %s' % (len(fails), ', '.join(fails)) if fails else '통과')
 sys.exit(1 if fails else 0)

@@ -7,7 +7,7 @@
      · 시스템 목록에서 눌러 이동 · 배치 편집으로 시스템을 끌어 옮기고 저장 · 확인이 필요한 호출 목록
      · 설정 패널에서 레거시 등록, 부르는 서버 지정, 다시 분석, 폴더 추가
      · 서버 구성: 웹서버를 적어 넣고 주소를 한 서버로 묶기 · AI 연결(이 컴퓨터에 띄운 모의 엔드포인트로)과 TRACE 추적
-     · 실측: 앱 쪽 캡처로 동작 따라가기 · 인스턴스별로 보기(주소 하나만 골라 보기)
+     · 실측: 앱 쪽 캡처로 동작 따라가기 · 인스턴스별로 보기(주소 하나만 골라 보기) · 오류 현황과 전달용 글 · 추이(언제부터 달라졌는지)
    가짜 DOM 시험(viewer-smoke.js)이 못 보는 것(실제 클릭, 서버와 주고받기, 다시 그리기)을 여기서 확인한다.
    tree-sitter 가 없는 환경에서는 Go 서버를 건너뛰므로, 시스템·유닛 수는 그 경우에도 맞는 값으로 본다.
    분석에 쓸 파이썬은 ATLAS_PYTHON 으로 바꿀 수 있다. */
@@ -298,7 +298,7 @@ setTimeout(() => { console.log(out.join('\n')); console.log('시간 초과'); do
   await ev(`document.querySelector('#trace [data-act="clear"]').click()`); await sleep(300);
   ok('닫으면 따라가기가 끝난다', await ev(`!__T.state.cap && !__T.focus`));
   atlas('ingest', '--clear'); await ev('__T.checkRuntime()'); await sleep(300);
-  ok('기록을 지우면 요약도 사라진다', await ev(`document.querySelector('#rtbox').hidden && !__T.RT`));
+  ok('기록을 지우면 지도에 얹은 실측이 사라진다 (그동안 쌓인 추이는 남는다)', await ev(`!__T.RT && !!__T.TREND`) && (t => t.includes('지도에 얹은 실측 응답 없음') && !t.includes('비정상'))(await text('#rtbox')), await text('#rtbox'));
   if (await ev('__T.state.nav')){ await tap('#level .lvnav'); await sleep(300); }
 
   // 7f) 화면에서 오류가 나면 알리고 작업 공간의 오류 기록에 남긴다. 보고서는 분석 대상의 이름을 가린다 (오류는 지어낸 것을 흘려 넣는다)
@@ -378,6 +378,67 @@ setTimeout(() => { console.log(out.join('\n')); console.log('시간 초과'); do
   ok('전체 오류를 종류별로 묶은 한 글로 만든다', allNote.startsWith('[오류 현황] access-prod.jsonl') && allNote.includes('■ 서버 오류') && allNote.indexOf('■ 서버 오류') < allNote.indexOf('■ 요청 오류') && allNote.includes('오류 2건'), allNote.slice(0, 400));
   await ev(`document.querySelector('#trace [data-act="clear"]').click()`); await sleep(300);
   atlas('ingest', '--clear'); await ev('__T.checkRuntime()'); await sleep(300);
+  if (await ev('__T.state.nav')){ await tap('#level .lvnav'); await sleep(300); }
+
+  // 7i) 추이: 읽을 때마다 시간대별로 쌓아, 언제부터 오류가 났는지와 평소와 달라졌는지를 본다
+  //   첫날: 요청은 정상, 조회 404 는 늘 나고, 취소 500 은 오전에만 났다. 둘째 날: 11시부터 예약 등록이 500 을 낸다(그 전에는 정상).
+  ok('지도에 얹은 실측을 지워도 그동안 쌓인 추이는 남는다', (t => t.includes('지도에 얹은 실측 응답 없음') && t.includes('추이 보기'))(await text('#rtbox')), await text('#rtbox'));
+  await tap('#level .lvnav'); await sleep(300); await tap('#trace [data-act="cfg"]'); await sleep(600);
+  await ev('window.confirm = () => true');
+  await tap('#cfg [data-c="trend-clear"]'); await sleep(900);
+  ok('설정 패널에서 쌓아 둔 추이를 지운다', await ev(`!__T.TREND && document.querySelector('#rtbox').hidden && !document.querySelector('#cfg [data-c="trend-clear"]')`) && !fs.existsSync(path.join(ws, 'atlas-trend.json')), await text('#rtbox'));
+  await tap('#cfg [data-c="close"]'); await sleep(300);
+  if (await ev('__T.state.nav')){ await tap('#level .lvnav'); await sleep(300); }
+  const kst = (...a) => execFileSync(PY, [path.join(REPO, 'atlas', 'atlas.py'), '--config', cfg, ...a], {encoding:'utf8', env:{...process.env, TZ:'Asia/Seoul'}});
+  const tline = (day, hh, mm, req, code) => `192.0.2.9 - - [${day}/2026:${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:00 +0900] "${req} HTTP/1.1" ${code} 120 "-" "Mozilla/5.0 (Macintosh) Chrome/130.0 Safari/537.36"`;
+  const day1 = [], day2 = [];
+  for (let hh = 8; hh < 20; hh++){ for (let mm = 0; mm < 60; mm += 10) day1.push(tline('29/Nov', hh, mm, 'GET /api/bookings', 200)); day1.push(tline('29/Nov', hh, 5, 'GET /api/bookings/31', 404), tline('29/Nov', hh, 7, 'POST /api/bookings', 201)); if (hh < 12) day1.push(tline('29/Nov', hh, 9, 'DELETE /api/bookings/3', 500)); }
+  for (let hh = 8; hh < 15; hh++){ for (let mm = 0; mm < 60; mm += 10) day2.push(tline('30/Nov', hh, mm, 'GET /api/bookings', 200)); day2.push(tline('30/Nov', hh, 5, 'GET /api/bookings/31', 404), tline('30/Nov', hh, 9, 'DELETE /api/bookings/3', 200)); for (const mm of [7, 27, 47]) day2.push(tline('30/Nov', hh, mm, 'POST /api/bookings', hh >= 11 ? 500 : 201)); }
+  const tlog = path.join(tmp, 'trend'); fs.mkdirSync(tlog);
+  fs.writeFileSync(path.join(tlog, 'day1.log'), day1.join('\n') + '\n'); fs.writeFileSync(path.join(tlog, 'day2.log'), day2.join('\n') + '\n');
+  kst('ingest', path.join(tlog, 'day1.log')); kst('ingest', path.join(tlog, 'day2.log'));
+  await ev('__T.checkRuntime()'); await sleep(500);
+  const rb = await text('#rtbox');
+  ok('요약에 쌓인 기간과 새로 생긴 오류가 나온다 (지도에 얹은 것은 마지막에 읽은 기록)', rb.includes('day2.log') && rb.includes('추이 · 11/29 08시 ~ 11/30 14시') && rb.includes('새로 생긴 오류 1곳') && await ev('__T.RT.matched === 77'), rb);
+  await tap('#rtbox [data-act="trend"]'); await sleep(600);
+  const tp = await text('#trace');
+  ok('추이를 열면 시간별 차트와 범례, 달라진 곳이 나온다', await ev(`document.querySelectorAll('#trace .tchart .tb').length === 19 && document.querySelectorAll('#trace .tlegend span').length === 4 && __T.state.trend.g === 'h'`)
+     && ['언제부터 달라졌나', '새로 생긴 오류 1곳', '응답 없음', '서버 오류', '요청 오류', '달라진 곳', '쌓은 기록 2개'].every(w => tp.includes(w)), tp.slice(0, 400));
+  ok('새로 생긴 오류가 맨 위에, 언제부터인지와 그 전의 정상 요청 수와 함께 나온다', tp.indexOf('새로 생김') >= 0 && tp.indexOf('새로 생김') < tp.indexOf('평소 수준') && tp.indexOf('평소 수준') < tp.indexOf('멎음')
+     && tp.includes('POST /api/bookings · 서버 오류 · 11/30 11시부터 · 최근 12/26건 · 그 전 요청 21건 정상'), tp.slice(0, 900));
+  ok('늘 나던 오류는 평소 수준으로, 그친 오류는 멎음으로 가린다', tp.includes('GET /api/bookings/{booking_id} · 요청 오류 · 최근 12/12건 · 그 전 7/7건') && tp.includes('DELETE /api/bookings/{booking_id} · 서버 오류 · 마지막 11/29 11시 · 최근 요청 7건 정상'), tp.slice(0, 1400));
+  ok('지도에서는 달라진 곳이 강조된다', await ev(`(() => { const f = __T.focus; return !!f && f.units.size === 1 && __T.UNITS[[...f.units][0]].m.some(m => m.route === 'POST /api/bookings'); })()`));
+  await snap('13a-trend-hours');
+  const bar = await at('#trace .tb[data-tb="44"]');
+  await mouse('mouseMoved', bar[0], bar[1]); await sleep(250);
+  const tipText = await ev(`(() => { const e = document.querySelector('#trace .ttip'); return e && !e.hidden ? e.innerText.replace(/\\s+/g, ' ') : ''; })()`);
+  ok('막대에 올리면 그 시각의 요청과 종류별 오류가 모두 나온다', tipText.startsWith('11/30 11시') && /요청\s*11/.test(tipText) && /서버 오류\s*3/.test(tipText) && /요청 오류\s*1/.test(tipText) && /응답 없음\s*0/.test(tipText), tipText);
+  await click(bar[0], bar[1]); await sleep(500);
+  const picked = await text('#trace');
+  ok('막대를 고르면 그 시각에 오류가 난 곳만 나오고 지도에서 강조된다', picked.includes('11/30 11시 에 오류가 난 곳') && picked.includes('POST /api/bookings · 서버 오류 3 · 요청 3건') && picked.includes('GET /api/bookings/{booking_id} · 요청 오류 1 · 요청 1건')
+     && await ev(`__T.state.trend.pick === 44 && !!__T.focus && __T.focus.units.size >= 1`), picked.slice(0, 500));
+  await snap('13b-trend-picked');
+  await tap('#trace [data-act="trend-unpick"]'); await sleep(300);
+  await tap('#trace [data-act="trend-d"]'); await sleep(400);
+  await ev(`document.querySelector('#trace details.tview').open = true`);
+  const days = await ev(`[...document.querySelectorAll('#trace .ttable tbody tr')].map(r => [...r.children].map(c => c.textContent).join(' '))`);
+  ok('일별로 바꾸면 날마다 한 막대가 되고, 같은 값을 표로도 볼 수 있다', await ev(`document.querySelectorAll('#trace .tchart .tb').length === 2 && __T.state.trend.pick == null`) && JSON.stringify(days) === JSON.stringify(['11/29 100 0 4 12', '11/30 77 0 12 7']), JSON.stringify(days));
+  await snap('13c-trend-days');
+  await ev(`document.querySelector('#trace .side-body').scrollTop = 150`); await snap('13d-trend-list');
+  await tap('#trace .step[data-u]'); await sleep(600);
+  const ti = await text('#insp');
+  ok('달라진 곳을 고르면 그 API 설명에 추이가 나온다', await ev(`(() => { const s = __T.state.sel; return !!s && s.m != null && __T.UNITS[s.u].m[s.m].route === 'POST /api/bookings'; })()`) && ti.includes('추이') && ti.includes('새로 생김') && ti.includes('11/30 11시부터')
+     && await ev(`!!document.querySelector('#insp svg.spark')`), ti.slice(0, 500));
+  await ev(`(() => { const h = [...document.querySelectorAll('#insp h3')].find(e => e.textContent.startsWith('추이')); if (h) h.scrollIntoView({block:'center'}); })()`); await snap('13e-trend-inspector');
+  await tap('#insp [data-act="handoff"]'); await sleep(300);
+  const tnote = await ev(`(document.querySelector('#insp pre.copyable') || {}).textContent || ''`);
+  ok('전달용 글에 언제부터인지가 들어간다', tnote.includes('추이 (쌓아 둔 기록 11/29 08시 ~ 11/30 14시') && tnote.includes('서버 오류 · 새로 생김 · 11/30 11시부터') && !/192\.0\.2\.|Mozilla/.test(tnote), tnote);
+  await ev(`document.querySelector('#trace [data-act="clear"]').click()`); await sleep(300);
+  ok('닫으면 추이 보기가 끝나고 요약에 다시 들어가는 단추가 나온다', await ev(`!__T.state.trend && !__T.focus`) && (await text('#rtbox')).includes('추이 보기'));
+  await tap('#rtbox [data-act="rt-list"]'); await sleep(500);
+  ok('오류 현황의 줄마다 언제부터인지가 붙는다', (t => t.includes('추이 서버 오류 새로 생김(11/30 11시부터)') && t.includes('추이 요청 오류 평소 수준(11/29 08시부터)'))(await text('#trace')), (await text('#trace')).slice(0, 600));
+  await ev(`document.querySelector('#trace [data-act="clear"]').click()`); await sleep(300);
+  kst('ingest', '--clear'); kst('ingest', '--clear-trend'); await ev('__T.checkRuntime()'); await sleep(300);
   if (await ev('__T.state.nav')){ await tap('#level .lvnav'); await sleep(300); }
 
   // 8) 자동 정렬로 되돌리기
