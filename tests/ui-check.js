@@ -7,6 +7,7 @@
      · 시스템 목록에서 눌러 이동 · 배치 편집으로 시스템을 끌어 옮기고 저장 · 확인이 필요한 호출 목록
      · 설정 패널에서 레거시 등록, 부르는 서버 지정, 다시 분석, 폴더 추가
      · 서버 구성: 웹서버를 적어 넣고 주소를 한 서버로 묶기 · AI 연결(이 컴퓨터에 띄운 모의 엔드포인트로)과 TRACE 추적
+     · 실측: 앱 쪽 캡처로 동작 따라가기 · 인스턴스별로 보기(주소 하나만 골라 보기)
    가짜 DOM 시험(viewer-smoke.js)이 못 보는 것(실제 클릭, 서버와 주고받기, 다시 그리기)을 여기서 확인한다.
    tree-sitter 가 없는 환경에서는 Go 서버를 건너뛰므로, 시스템·유닛 수는 그 경우에도 맞는 값으로 본다.
    분석에 쓸 파이썬은 ATLAS_PYTHON 으로 바꿀 수 있다. */
@@ -312,6 +313,43 @@ setTimeout(() => { console.log(out.join('\n')); console.log('시간 초과'); do
      && !/order-service|OrderController|booking|backoffice|mobile|api\.booking/.test(report) && /시스템 1 \(/.test(report), report.slice(0, 900));
   await tap('#errbar [data-err="close"]'); await sleep(200);
   ok('알림은 닫을 수 있다', await ev(`document.querySelector('#errbar').hidden`));
+
+  // 7g) 인스턴스별로 보기: 한 서버에 묶은 주소마다 붙는 쪽과 받은 요청을 나누고, 주소 하나만 골라 본다 (7c 에서 적어 둔 예약 웹서버의 운영 · 개발 주소를 쓴다)
+  const blog = n => path.join(REPO, 'fixtures', 'booking', 'logs', n);
+  atlas('ingest', blog('access-prod.jsonl'), blog('access-dev.txt'), '--instance', 'access-dev*=10.9.0.5:8443');
+  await ev('__T.checkRuntime()'); await sleep(400);
+  ok('받은 주소가 적힌 기록을 읽으면 요약에 인스턴스별 보기가 나온다', (await text('#rtbox')).includes('인스턴스별로 보기 2곳'), await text('#rtbox'));
+  await tap('#rtbox [data-act="inst"]'); await sleep(500);
+  const ip = await text('#trace');
+  ok('주소마다 코드에 적은 곳과 받은 요청이 나뉘어 나온다', ['인스턴스별로 보기', '예약 웹서버', 'api.booking.example', '10.9.0.5:8443', '요청 10', '요청 4', '코드에 적은 곳'].every(w => ip.includes(w)) && !ip.includes('log-secret'), ip.slice(0, 600));
+  const irow = key => ev(`(__T.instRows().find(r => r.key === ${JSON.stringify(key)}) || {}).i`);
+  const prodI = await irow('api.booking.example'), devI = await irow('10.9.0.5:8443');
+  const said = await ev(`[__T.instRows()[${prodI}].said, __T.instRows()[${devI}].said]`);
+  ok('운영 주소에는 그 주소를 코드에 적은 앱이 붙고, 코드에 없는 주소에는 붙지 않는다', said[0].includes('booking_app') && said[1].length === 0, JSON.stringify(said));
+  const lensOf = () => ev(`(() => { const T = __T, f = T.focus; return {narrow:T.state.inst.narrow, matched:T.RT.matched, sys:f ? [...new Set([...f.units].map(i => T.UNITS[i].sys))] : [],
+    app:T.EDGES.filter(e => e.g === 'http' && T.UNITS[e.s].sys === 'booking_app').reduce((a,e) => a + (e.rt ? e.rt.n : 0), 0)}; })()`);
+  await tap(`#trace [data-inst="${prodI}"]`); await sleep(900);
+  const lens = await lensOf();
+  ok('주소를 고르면 실측이 그 주소가 받은 것만으로 좁혀지고, 그 주소에 붙는 쪽만 강조된다', lens.narrow && lens.matched === 10 && lens.sys.includes('booking_app') && lens.sys.includes('booking-server') && lens.app === 6
+     && (await text('#rtbox')).includes('api.booking.example 만 보는 중'), JSON.stringify(lens));
+  await snap('11a-instance-prod');
+  await tap(`#trace [data-inst="${devI}"]`); await sleep(900);
+  const lens2 = await lensOf();
+  ok('다른 주소를 고르면 그 주소의 것으로 바뀐다 (운영 주소로만 붙는 앱은 빠진다)', lens2.matched === 4 && !lens2.sys.includes('booking_app') && lens2.app === 0 && (await text('#trace')).includes('코드에 적은 시스템은 찾지 못했습니다'), JSON.stringify(lens2));
+  await snap('11b-instance-dev');
+  await tap('#trace .xrow[data-u]'); await sleep(700);
+  ok('고른 주소에서 비정상이 나온 API 로 바로 간다', await ev(`(() => { const s = __T.state.sel; return !!s && s.m != null && __T.UNITS[s.u].m[s.m].route === 'POST /api/bookings'; })()`) && (await text('#insp')).includes('500'), (await text('#insp')).slice(0, 200));
+  await tap('#rtbox [data-act="inst-all"]'); await sleep(600);
+  ok('전체 보기를 누르면 좁힌 것이 풀린다', await ev(`!!__T.state.inst && !__T.state.inst.row && __T.RT.matched === 14`) && !(await text('#rtbox')).includes('만 보는 중'), await text('#rtbox'));
+  await tap('#rtbox [data-act="rt-list"]'); await sleep(400); await tap('#trace .step[data-u]'); await sleep(600);
+  ok('API 설명에 받은 주소별 응답이 나온다', (t => t.includes('받은 주소') && t.includes('10.9.0.5:8443') && t.includes('api.booking.example'))(await text('#insp')), (await text('#insp')).slice(0, 500));
+  await ev(`document.querySelector('#trace [data-act="clear"]').click()`); await sleep(300);
+  ok('닫으면 인스턴스별 보기가 끝난다', await ev(`!__T.state.inst && !__T.focus && __T.RT.matched === 14`));
+  await tap('#level .lvnav'); await sleep(300);
+  await tap('#trace [data-act="inst"]'); await sleep(400);
+  ok('설정 메뉴에서도 인스턴스별 보기로 들어간다', await ev(`!!__T.state.inst && !__T.state.nav`) && (await text('#trace')).includes('예약 웹서버'), (await text('#trace')).slice(0, 200));
+  await ev(`document.querySelector('#trace [data-act="clear"]').click()`); await sleep(300);
+  atlas('ingest', '--clear'); await ev('__T.checkRuntime()'); await sleep(300);
 
   // 8) 자동 정렬로 되돌리기
   await tap('#level .lvnav'); await sleep(300);

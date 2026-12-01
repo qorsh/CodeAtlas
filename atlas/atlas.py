@@ -625,7 +625,7 @@ def resolve_calls(cfg, units, routes, http, hosts):
     sets = {sid: frozenset((r['method'], tuple(':' if g.startswith(':') else g for g in r['segs'])) for r in rs if not r.get('pfx')) for sid, rs in by_sys.items()}
     ids = sorted(sid for sid, v in sets.items() if len(v) >= 3)
     twins = [[a, b] for i, a in enumerate(ids) for b in ids[i + 1:] if sets[a] == sets[b]]
-    return dict(resolved=resolved, pending=pending, external=external, how=how_n, twins=twins, diag=dict(systems=diag, prefixes=prefixes),
+    return dict(resolved=resolved, pending=pending, external=external, how=how_n, twins=twins, diag=dict(systems=diag, prefixes=prefixes), learned=learned,
                 offmap=sorted(offmap.values(), key=lambda o: -o['n']), hosts_seen=sorted(seen_hosts.values(), key=lambda e: (not e['owner'], e['host'])))
 
 
@@ -913,6 +913,21 @@ def link(cfg, results, sources, rules):
         if pick:
             via.append([cs, ts, pick])
 
+    # 인스턴스: 한 서버(또는 웹서버·WAS·레거시)에 묶어 둔 주소 하나하나. 코드가 같아도 주소가 다르면 붙는 앱이 다를 수 있으므로,
+    # 주소마다 그 주소를 코드에 적어 둔 시스템(said)을 함께 적는다. to 는 그 주소로 온 요청이 닿는 곳(웹서버·WAS 면 그 뒤에 있는 것들)이다.
+    # 등록하지 않은 주소라도, 그 주소를 적은 호출이 한 서버로만 갔으면 그 서버의 주소로 보고 '등록 전'(loose)으로 적는다.
+    instances = []
+    for oid, to, o in ([(s['id'], [s['id']], s) for s in cfg['systems']] + [(x['id'], [x['id']], x) for x in ext_cfg]
+                       + [(nid, sorted(iv['reach'][nid]), n) for nid, n in iv['nodes'].items()]):
+        for h in o.get('hosts', []):
+            hi = o.get('host_info', {}).get(h, {})
+            who = sorted(cs for cs, hs in said.items() if cs != oid and cs not in to and any(host_match(x, [h]) for x in hs))
+            instances.append(dict(host=norm_host(h), sys=oid, to=to, said=who, **{k: str(hi[k]) for k in ('env', 'note') if hi.get(k)}))
+    claimed = [i['host'] for i in instances]
+    for h, sid in sorted(api.get('learned', {}).items()):
+        if not host_match(h, claimed) and not _NOISE_HOST.match(h):
+            instances.append(dict(host=h, sys=sid, to=[sid], said=sorted(cs for cs, hs in said.items() if cs != sid and h in hs), loose=1))
+
     used = set(u['sys'] for u in units)
     sub_of = lambda n: ' · '.join(v for v in (INFRA_KINDS.get(n.get('kind'), '서버 구성'), n.get('product'), f"주소 {len(n['hosts'])}" if n.get('hosts') else '') if v)
     systems = ([dict(id=s['id'], name=s['name'], sub=s.get('sub', ''), source=s['source']) for s in cfg['systems']]
@@ -930,6 +945,8 @@ def link(cfg, results, sources, rules):
         meta['offmap'] = api['offmap'][:60]      # 지도에 없는 주소로 가는 호출. 레거시로 등록할 후보
     if api['hosts_seen']:
         meta['hosts_seen'] = api['hosts_seen'][:120]
+    if instances:
+        meta['instances'] = instances[:240]      # 주소(인스턴스)별: 어느 서버의 것이고, 어느 시스템의 코드에 적혀 있는가
     if iv['chains']:
         meta['chains'] = iv['chains']            # 서버 구성: 맨 앞 항목에서 서버까지의 길 [웹서버, WAS, …, 서버]
     if via:
@@ -1438,6 +1455,7 @@ LOG_LOOSE = re.compile(r'\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+((?:https?
 LOG_UA = re.compile(r'"\s+\d{3}\s+\S+\s+"[^"]*"\s+"([^"]*)"')                    # … 200 712 "리퍼러" "User-Agent"
 LOG_TIME = re.compile(r'\[(\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})\]')
 STEP_MAX = 300
+INST_MAX = 40                # 실측을 나눠 적는 주소(인스턴스) 수. 주소마다 다른 값을 쓰는 서비스에서 결과가 한없이 커지지 않게 한다
 # User-Agent 로 어림하는 부르는 쪽의 종류. 브라우저(웹뷰 포함)는 Mozilla/ 로 시작하므로 먼저 본다.
 UA_CLASSES = (('web', re.compile(r'^Mozilla/')), ('flutter', re.compile(r'\bDart/')), ('android', re.compile(r'okhttp|Dalvik', re.I)),
               ('ios', re.compile(r'CFNetwork|Darwin/|Alamofire')),
@@ -1663,31 +1681,46 @@ def is_bad(code, abnormal):
 
 def runtime_summary(table_size, events, source, window, abnormal, steps=False, off_hosts=None):
     """사건 목록 → atlas-runtime.json 내용. 값(쿼리, 본문, 사용자 정보, User-Agent)은 담지 않고 횟수만 담는다.
-    사건은 dict(r=맞은 라우트|None, shape, code, ms, by=부른 시스템 id|None, t=시각|None).
+    사건은 dict(r=맞은 라우트|None, shape, code, ms, by=부른 시스템 id|None, t=시각|None, at=받은 주소(인스턴스)|None).
+    받은 주소를 아는 요청이 하나라도 있으면 라우트마다 주소별로도 나눠 적는다(at). 받은 쪽 서버의 주소일 뿐, 보낸 쪽의 주소(IP)는 읽지 않는다.
     steps 를 켜면 요청이 일어난 순서도 남긴다(한 기기의 동작 기록일 때). 순서에도 라우트와 상태 코드, 걸린 시간만 들어간다."""
-    agg, unmatched, matched, callers = {}, {}, 0, {}
+    agg, unmatched, matched, callers, places = {}, {}, 0, {}, {}
+    seen = {}
+    for e in events:
+        if e['r'] is not None and e.get('at'):
+            seen[e['at']] = seen.get(e['at'], 0) + 1
+    keep = set(sorted(seen, key=lambda k: (-seen[k], k))[:INST_MAX])
+    place = lambda e: '?' if not e.get('at') else e['at'] if e['at'] in keep else '*'      # ? 는 주소를 모르는 요청, * 는 요청이 적어 따로 적지 않은 주소들
+    p95 = lambda ms: round(sorted(ms)[min(len(ms) - 1, int(len(ms) * 0.95))], 1)
     for e in events:
         r = e['r']
         if r is None:
             unmatched[e['shape']] = unmatched.get(e['shape'], 0) + 1
             continue
         matched += 1
-        a = agg.setdefault((r['id'], r['m'], r['route']), dict(codes={}, ms=[], by={}))
+        a = agg.setdefault((r['id'], r['m'], r['route']), dict(codes={}, ms=[], by={}, at={}))
         a['codes'][e['code']] = a['codes'].get(e['code'], 0) + 1
-        who = e['by'] or '?'
+        who, where = e['by'] or '?', place(e)
         a['by'].setdefault(who, {})
         a['by'][who][e['code']] = a['by'][who].get(e['code'], 0) + 1
         callers[who] = callers.get(who, 0) + 1
+        w = a['at'].setdefault(where, dict(by={}, ms=[]))
+        w['by'].setdefault(who, {})
+        w['by'][who][e['code']] = w['by'][who].get(e['code'], 0) + 1
+        places[where] = places.get(where, 0) + 1
         if e['ms'] is not None:
             a['ms'].append(e['ms'])
+            w['ms'].append(e['ms'])
+    split = lambda by: {who: {str(c): n for c, n in sorted(cs.items())} for who, cs in sorted(by.items())}
     routes = []
     for (uid, mn, route), a in agg.items():
         rec = dict(id=uid, m=mn, route=route, n=sum(a['codes'].values()), codes={str(c): n for c, n in sorted(a['codes'].items())})
         if set(a['by']) != {'?'}:                          # 부르는 쪽을 하나라도 가려냈을 때만 나눠 적는다
-            rec['by'] = {who: {str(c): n for c, n in sorted(cs.items())} for who, cs in sorted(a['by'].items())}
+            rec['by'] = split(a['by'])
+        if set(places) != {'?'}:                           # 받은 주소를 하나라도 알 때만 나눠 적는다. 주소 안에서는 다시 부르는 쪽별로 나눈다
+            rec['at'] = {k: dict(by=split(w['by']), **({'p95': p95(w['ms'])} if w['ms'] else {})) for k, w in sorted(a['at'].items())}
         if a['ms']:
-            ms = sorted(a['ms'])
-            rec['p95'] = round(ms[min(len(ms) - 1, int(len(ms) * 0.95))], 1)
+            rec['p95'] = p95(a['ms'])
         routes.append(rec)
     routes.sort(key=lambda r: (-sum(n for c, n in r['codes'].items() if is_bad(int(c), abnormal)), -r['n']))
     doc = dict(generated=datetime.datetime.now().isoformat(timespec='milliseconds'), source=source, window=window, total=len(events), matched=matched,
@@ -1695,6 +1728,8 @@ def runtime_summary(table_size, events, source, window, abnormal, steps=False, o
                unmatched=sorted(unmatched.items(), key=lambda kv: -kv[1])[:15])
     if set(callers) - {'?'}:
         doc['callers'] = dict(sorted(callers.items(), key=lambda kv: -kv[1]))
+    if set(places) - {'?'}:
+        doc['instances'] = dict(sorted(places.items(), key=lambda kv: (kv[0] in '?*', -kv[1], kv[0])))
     if off_hosts:
         doc['off_hosts'] = off_hosts[:8]
     if steps:
@@ -1710,6 +1745,8 @@ def runtime_summary(table_size, events, source, window, abnormal, steps=False, o
                 st['ms'] = round(e['ms'], 1)
             if e['by']:
                 st['by'] = e['by']
+            if e.get('at'):
+                st['at'] = place(e)
             st.update(dict(id=r['id'], m=r['m'], route=r['route']) if r else dict(shape=e['shape']))
             doc['steps'].append(st)
         doc['steps_total'] = len(events)
@@ -1718,7 +1755,8 @@ def runtime_summary(table_size, events, source, window, abnormal, steps=False, o
 
 def cmd_ingest(cfg, args):
     """접속 로그나 앱 쪽 캡처(HAR · 앱이 남긴 기록)를 읽어 라우트별 응답 코드 횟수를 atlas-runtime.json 으로 만든다. 화면은 이것을 지도 위에 얹는다.
-    누가 불렀는지 알 수 있으면(--from, User-Agent, 설정의 runtime.callers) 부르는 쪽별로 나눠 적고, 캡처라면 요청이 일어난 순서도 남긴다."""
+    누가 불렀는지 알 수 있으면(--from, User-Agent, 설정의 runtime.callers) 부르는 쪽별로 나눠 적고, 캡처라면 요청이 일어난 순서도 남긴다.
+    어느 주소(인스턴스)가 받았는지 알 수 있으면(기록에 적힌 주소, --instance) 주소별로도 나눠 적는다."""
     import collections
     out_dir = os.path.normpath(os.path.join(cfg['_dir'], cfg.get('out', '.')))
     rpath = os.path.join(out_dir, 'atlas-runtime.json')
@@ -1762,6 +1800,32 @@ def cmd_ingest(cfg, args):
             raise SystemExit(f"부르는 쪽 규칙의 글자꼴 '{pat}' 을(를) 읽지 못했습니다: {e}")
     iv = infra_view(cfg)
     scope_of, tables = host_scopes(cfg, iv), {}
+    # 인스턴스: 요청을 받은 주소. 캡처와 주소를 남기는 로그에서는 기록에 적혀 있고, 서버가 남긴 접속 로그처럼 주소가 없으면 사람이 알려 준다.
+    #   --instance 주소              주소가 없는 줄은 모두 그 주소가 받은 것으로 본다
+    #   --instance '파일 이름꼴=주소'   파일마다 다르게 (was1*.log=10.0.0.5:8080). 서버 한 대가 남긴 파일이면 주소가 적힌 줄에도 이것을 쓴다
+    owners = cfg['systems'] + cfg.get('external', []) + list(iv['nodes'].values())
+    registered = [norm_host(h) for o in owners for h in o.get('hosts', [])]
+    inst_rules = []
+    for word in args.instance or []:
+        pat, _, host = word.rpartition('=')
+        host = re.sub(r'^https?://', '', host.strip()).split('/')[0]
+        if not host:
+            raise SystemExit("인스턴스는 '주소' 또는 '파일 이름꼴=주소' 로 적습니다 (예: --instance 'was1*.log=10.0.0.5:8080').")
+        inst_rules.append((pat.strip(), norm_host(host)))
+
+    def stamp(rec, p):
+        """이 줄을 받은 인스턴스(rec['inst'])를 정한다. 묶어 둔 주소 꼴(*.example.com)에 맞으면 그 꼴 하나로 모은다."""
+        if rec is None:
+            return None
+        name = os.path.basename(p)
+        told = next((h for pat, h in inst_rules if pat and (fnmatch.fnmatchcase(name, pat) or fnmatch.fnmatchcase(p, pat))), None)
+        if told is None and not rec['host']:
+            told = next((h for pat, h in inst_rules if not pat), None)
+        inst = told or rec['host']
+        rec['inst'] = next((r for r in registered if host_match(inst, [r])), inst) if inst else ''
+        if not rec['host']:                                # 주소가 없던 줄은 알려 준 주소로 서버를 가린다
+            rec['host'] = inst
+        return rec
     prefixes = sorted({p for s in cfg['systems'] for p in s.get('prefix', [])} | {p for ps in iv['prefix'].values() for p in ps}, key=len, reverse=True)
     prefixes = [[x for x in p.strip('/').split('/') if x] for p in prefixes]
 
@@ -1799,7 +1863,7 @@ def cmd_ingest(cfg, args):
             cands = [r for r in cands if who in code_callers.get((r['id'], r['m']), ())] or cands
         r = cands[0] if cands else None
         return dict(r=r, shape=None if r else shape_of(rec['method'], segs), code=rec['code'], ms=rec['ms'], by=who or guess(rec, r), t=rec['t'], host=rec['host'],
-                    rec=rec, cands=cands if len(cands) > 1 else None)
+                    at=rec.get('inst') or '', rec=rec, cands=cands if len(cands) > 1 else None)
 
     def report(doc, skipped):
         bad = sum(n for r in doc['routes'] for c, n in r['codes'].items() if is_bad(int(c), args.abnormal))
@@ -1810,6 +1874,11 @@ def cmd_ingest(cfg, args):
             print('  부르는 쪽: ' + ' · '.join(f"{name_of.get(k, '가리지 못함')} {n}건" for k, n in doc['callers'].items()))
         elif doc['matched']:
             print("  부르는 쪽은 가리지 못했습니다. 한 앱의 기록이면 --from <시스템>, 로그의 User-Agent 로 가리려면 --caller '글자꼴=시스템' 을 주세요.")
+        label = lambda k: '주소 모름' if k == '?' else '그 밖의 주소' if k == '*' else k
+        if doc.get('instances'):
+            print('  인스턴스: ' + ' · '.join(f'{label(k)} {n}건' for k, n in list(doc['instances'].items())[:6]) + (' …' if len(doc['instances']) > 6 else ''))
+        elif doc['matched'] and any(len(o.get('hosts', [])) > 1 for o in owners):
+            print("  기록에 받은 주소가 없어 인스턴스별로 나누지 못했습니다. 어느 인스턴스의 기록인지 알면 --instance <주소> (파일이 여럿이면 '파일 이름꼴=주소')를 주세요.")
         if doc.get('off_hosts'):
             print(f"  지도에 없는 주소로 간 요청 {sum(n for _, n in doc['off_hosts'])}건은 뺐습니다: " + ', '.join(f'{h} ×{n}' for h, n in doc['off_hosts'][:5]))
             print("  우리 서버의 주소라면 화면의 '서버 주소 묶기'로 그 서버에 붙이세요.")
@@ -1824,11 +1893,11 @@ def cmd_ingest(cfg, args):
         for p in args.logs:
             if is_har(p):
                 capture = True
-                recs += load_har(p, rt_cfg.get('client_header', ''))
+                recs += [stamp(rec, p) for rec in load_har(p, rt_cfg.get('client_header', ''))]
                 continue
             fh = sys.stdin if p == '-' else open(p, encoding='utf-8', errors='replace')
             for line in fh:
-                rec = parse_log_record(line, custom)
+                rec = stamp(parse_log_record(line, custom), p)
                 if rec is None:
                     skipped += 1 if line.strip() else 0
                 else:
@@ -1865,7 +1934,7 @@ def cmd_ingest(cfg, args):
     def reader(p):
         if p == '-':
             for line in sys.stdin:
-                queue.append(line)
+                queue.append((p, line))
             done.set()
             return
         with open(p, encoding='utf-8', errors='replace') as fh:
@@ -1873,7 +1942,7 @@ def cmd_ingest(cfg, args):
             while True:
                 line = fh.readline()
                 if line:
-                    queue.append(line)
+                    queue.append((p, line))
                 else:
                     time.sleep(0.4)
 
@@ -1885,7 +1954,8 @@ def cmd_ingest(cfg, args):
         while True:
             now = time.time()
             while queue:
-                rec = parse_log_record(queue.popleft(), custom)
+                p, line = queue.popleft()
+                rec = stamp(parse_log_record(line, custom), p)
                 if rec is None:
                     skipped += 1
                 else:
@@ -2069,7 +2139,7 @@ def cmd_report(cfg, args):
     rt = read('atlas-runtime.json')
     if isinstance(rt, dict):
         L += ['', '실측 (개수만)', f"  요청 {rt.get('total', 0)} · API 에 맞은 것 {rt.get('matched', 0)} · 맞지 않은 경로 {len(rt.get('unmatched') or [])}가지 · 부르는 쪽 {len(rt.get('callers') or {})}"
-              f" · 뺀 주소 {len(rt.get('off_hosts') or [])} · 동작 순서 {len(rt.get('steps') or [])}단계"]
+              f" · 인스턴스 {len(rt.get('instances') or {})} · 뺀 주소 {len(rt.get('off_hosts') or [])} · 동작 순서 {len(rt.get('steps') or [])}단계"]
     try:
         ai = load_ai().public(load_ai().load(folder))
         L += ['', f"AI 연결    {ai.get('provider') or '정하지 않음'} · {'켜짐' if ai.get('on') else '꺼짐'}"]
@@ -2613,7 +2683,7 @@ def main():
     p = sub.add_parser('site'); p.add_argument('viewer', nargs='?'); p.add_argument('out', nargs='?')
     p = sub.add_parser('open'); p.add_argument('--port', type=int, default=0); p.add_argument('--no-browser', action='store_true')
     p = sub.add_parser('ingest'); p.add_argument('logs', nargs='*'); p.add_argument('--follow', action='store_true'); p.add_argument('--window', type=int, default=300)
-    p.add_argument('--from', dest='from_'); p.add_argument('--caller', action='append'); p.add_argument('--capture', action='store_true')
+    p.add_argument('--from', dest='from_'); p.add_argument('--caller', action='append'); p.add_argument('--capture', action='store_true'); p.add_argument('--instance', action='append')
     p.add_argument('--every', type=float, default=3); p.add_argument('--last', type=int); p.add_argument('--abnormal', type=int, default=400); p.add_argument('--regex')
     p.add_argument('--strip-prefix', action='append'); p.add_argument('--label'); p.add_argument('--clear', action='store_true')
     p = sub.add_parser('doctor'); p.add_argument('--quick', action='store_true'); p.add_argument('--env', action='store_true')

@@ -635,5 +635,78 @@ with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as src:
     atlas(cfg, 'ingest', '--clear')
     check('지우기', not os.path.exists(rpath))
 
+# 13) 인스턴스별: 코드가 같은 서버라도 주소(인스턴스)마다 붙는 앱이 다를 수 있다
+#   · 분석: 주소마다 그 주소를 코드에 적은 시스템을 적는다. 예약 앱은 운영 주소만, 예약 웹은 개발 · 운영 주소를 둘 다 코드에 들고 있다.
+#   · 실측: 받은 주소가 적힌 기록은 그대로, 주소가 없는 기록(서버 한 대가 남긴 접속 로그)은 --instance 로 알려 준 주소로 나눈다.
+print('인스턴스별: 주소마다 붙는 쪽과 받은 요청')
+with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as src:
+    cfg = os.path.join(ws, 'atlas.config.json')
+    atlas(cfg, 'init', 'link-check-instances')
+    atlas(cfg, 'add', os.path.join(REPO, 'fixtures', 'booking'))
+    atlas(cfg, 'sync', '--no-fetch')
+    inst = lambda: {i['host']: i for i in load(ws)[0].get('instances', [])}
+    rpath = os.path.join(ws, 'atlas-runtime.json')
+    rt = lambda: json.load(open(rpath, encoding='utf-8'))
+    prod, dev = (os.path.join(REPO, 'fixtures', 'booking', 'logs', n) for n in ('access-prod.jsonl', 'access-dev.txt'))
+    run = lambda *a: subprocess.run([sys.executable, os.path.join(REPO, 'atlas', 'atlas.py'), '--config', cfg, *a], capture_output=True, text=True)
+
+    i = inst()
+    check('등록하지 않은 주소도, 그 주소로 보낸 호출이 한 서버로만 갔으면 그 서버의 주소로 적는다(등록 전)',
+          list(i) == ['api.booking.example'] and i['api.booking.example'].get('loose') == 1 and i['api.booking.example']['sys'] == 'booking-server'
+          and i['api.booking.example']['said'] == ['booking-web', 'booking_app'], i)
+    edit(cfg, lambda c: [y.update(hosts=['api.booking.example', 'dev-api.booking.example'], host_info={'api.booking.example': {'env': '운영'}, 'dev-api.booking.example': {'env': '개발', 'note': '사내망'}})
+                         for y in c['systems'] if y['id'] == 'booking-server'])
+    atlas(cfg, 'sync', '--no-fetch')
+    i = inst()
+    check('주소마다 그 주소를 코드에 적은 시스템을 나눠 적는다', i['api.booking.example']['said'] == ['booking-web', 'booking_app'] and i['dev-api.booking.example']['said'] == ['booking-web']
+          and i['api.booking.example'].get('env') == '운영' and i['dev-api.booking.example'].get('note') == '사내망' and not any(x.get('loose') for x in i.values()), i)
+
+    out = atlas(cfg, 'ingest', dev)
+    check('받은 주소가 없는 기록은 나누지 않고, 알려 주는 방법을 안내한다', 'instances' not in rt() and not any('at' in r for r in rt()['routes']) and '--instance' in out, out)
+    out = atlas(cfg, 'ingest', prod, dev)
+    d = rt()
+    check('기록에 적힌 주소로 나눈다. 주소가 없는 줄은 따로 센다', d['instances'] == {'api.booking.example': 10, '?': 4} and '주소 모름 4건' in out, (d.get('instances'), out))
+    out = atlas(cfg, 'ingest', prod, dev, '--instance', 'access-dev*=dev-api.booking.example')
+    d = rt(); by = {r['route']: r for r in d['routes']}
+    check("--instance '파일 이름꼴=주소': 그 파일의 줄을 그 주소가 받은 것으로 적는다", d['instances'] == {'api.booking.example': 10, 'dev-api.booking.example': 4}
+          and 'dev-api.booking.example 4건' in out, (d.get('instances'), out))
+    check('API 마다 주소별로, 그 안에서 다시 부르는 쪽별로 나눠 적는다',
+          by['DELETE /api/bookings/{booking_id}']['at'] == {'api.booking.example': {'by': {'booking-web': {'500': 1}, 'booking_app': {'200': 1}}, 'p95': 240.0}, 'dev-api.booking.example': {'by': {'booking-web': {'200': 1}}}}
+          and by['POST /api/bookings']['at'] == {'dev-api.booking.example': {'by': {'booking-web': {'201': 1, '500': 1}}}}
+          and by['DELETE /api/bookings/{booking_id}']['codes'] == {'200': 2, '500': 1}, by['DELETE /api/bookings/{booking_id}'])
+    raw = open(rpath, encoding='utf-8').read()
+    check('받은 쪽 주소만 남긴다: 보낸 쪽 주소(IP) · 쿼리 문자열 · User-Agent 는 남기지 않는다', not [w for w in ('10.0.', 'log-secret', 'token', 'Mozilla', 'Dart/', 'remote_addr') if w in raw])
+    atlas(cfg, 'ingest', dev, '--instance', 'https://dev-api.booking.example/')
+    check('--instance 주소: 주소가 없는 줄을 모두 그 주소가 받은 것으로 본다', rt()['instances'] == {'dev-api.booking.example': 4}, rt().get('instances'))
+    bad = run('ingest', dev, '--instance', 'access-dev*=')
+    check('--instance 를 잘못 적으면 적는 법을 알려 준다', bad.returncode != 0 and '파일 이름꼴=주소' in bad.stderr, bad.stderr)
+
+    # 묶어 둔 주소 꼴(dev-*.…)에 맞는 주소는 그 꼴 하나로 모은다. 포트가 붙어도 같다. 캡처에서는 단계마다 받은 주소가 남는다.
+    edit(cfg, lambda c: [y.update(hosts=['api.booking.example', 'dev-*.booking.example'], host_info={}) for y in c['systems'] if y['id'] == 'booking-server'])
+    atlas(cfg, 'sync', '--no-fetch')
+    rec = os.path.join(src, 'app-records.jsonl')
+    open(rec, 'w', encoding='utf-8').write('\n'.join(json.dumps(x) for x in [
+        dict(ts=1764550800.0, method='GET', url='https://dev-api.booking.example:8443/api/bookings', status=200, duration_ms=20),
+        dict(ts=1764550801.0, method='GET', url='https://dev-qa.booking.example/api/bookings/3', status=500, duration_ms=30),
+        dict(ts=1764550802.0, method='GET', url='https://api.booking.example/api/bookings', status=200, duration_ms=25)]) + '\n')
+    atlas(cfg, 'ingest', rec, '--capture', '--from', '예약')
+    d = rt()
+    check('묶어 둔 주소 꼴에 맞는 주소는 한 인스턴스로 모으고, 캡처의 단계마다 받은 주소를 남긴다', d['instances'] == {'dev-*.booking.example': 2, 'api.booking.example': 1}
+          and [s.get('at') for s in d['steps']] == ['dev-*.booking.example', 'dev-*.booking.example', 'api.booking.example'], (d.get('instances'), d.get('steps')))
+    check('주소 꼴로 묶은 인스턴스에도 그 꼴에 맞는 주소를 코드에 적은 시스템이 붙는다', inst()['dev-*.booking.example']['said'] == ['booking-web'], inst())
+
+    # 웹서버의 주소는 그 뒤에 있는 서버로 이어지는 인스턴스다
+    edit(cfg, lambda c: c.update(infra=[dict(id='web-front', kind='web', name='예약 웹서버', hosts=['m.booking.example'], host_info={'m.booking.example': {'env': '운영'}}, to=['booking-server'])]))
+    atlas(cfg, 'sync', '--no-fetch')
+    check('웹서버 · WAS 의 주소는 그 뒤에 있는 서버로 닿는 것으로 적는다', (lambda x: x and x['sys'] == 'web-front' and x['to'] == ['booking-server'] and x.get('env') == '운영')(inst().get('m.booking.example')), inst())
+
+    # 주소마다 다른 값을 쓰는 서비스: 요청이 많은 주소 몇 곳만 따로 적고 나머지는 한데 모은다
+    many = os.path.join(src, 'tenants.jsonl')
+    open(many, 'w', encoding='utf-8').write('\n'.join(json.dumps(dict(host=f't{n}.tenant.example', method='GET', path='/api/bookings', status=200)) for n in list(range(45)) + [7, 7]) + '\n')
+    atlas(cfg, 'ingest', many)
+    d = rt()
+    check('주소가 아주 많으면 요청이 많은 곳만 따로 적고 나머지는 모은다', len(d['instances']) == 41 and d['instances'].get('*') == 5 and list(d['instances'])[0] == 't7.tenant.example'
+          and list(d['instances'])[-1] == '*' and sum(d['instances'].values()) == 47, (len(d['instances']), d['instances'].get('*')))
+
 print('실패 %d건: %s' % (len(fails), ', '.join(fails)) if fails else '통과')
 sys.exit(1 if fails else 0)

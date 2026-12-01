@@ -106,6 +106,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--holo);outline-o
 .xlink{display:grid;gap:6px}
 .xrow{display:flex;gap:8px;align-items:baseline;width:100%;padding:6px 8px;border:1px solid var(--line-soft)}
 .xrow:hover{border-color:var(--holo);background:var(--panel-2)}
+.xrow.on{border-color:var(--trace);background:var(--panel-2)}
 .xrow .k{font:600 9.5px var(--font-mono);letter-spacing:.06em;flex:none;color:var(--c)}
 .xrow .n{font:500 12px var(--font-mono);min-width:0;overflow-wrap:anywhere}
 .xrow .r{display:block;font:400 10.5px var(--font-mono);color:var(--ink-dim)}
@@ -172,6 +173,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--holo);outline-o
 .rtbox{margin-top:2px;padding-top:6px;border-top:1px solid var(--line-soft);font:400 10.5px/1.5 var(--font-mono);color:var(--ink-dim);font-variant-numeric:tabular-nums}
 .rtbox b{color:#FF5A6A;font-weight:600} .rtbox .ok{color:#6CF0C6}
 .rtbox .mini-act{display:inline-block;margin:4px 6px 0 0}
+.rtbox .lens{color:var(--trace)}
 .pendbox b{color:#FFB454}
 /* 시스템 목록 · 배치 편집 */
 .level .lvnav{flex:0 0 auto;flex-direction:row;align-items:center;gap:7px;padding:0 13px;margin-left:8px;border-left:1px solid var(--line);background:rgba(90,215,255,.07)}
@@ -353,7 +355,7 @@ let META, UNITS = [], EDGES = [], SYS = {}, SYSL = [], MODS = [], MODE = [], SYS
 let WORLD = {x0:0,y0:0,x1:1,y1:1};
 const byId = new Map();
 const show = {use:true, http:true, db:true, svc:true, mirror:true, msg:true, rt:true};
-const state = {sel:null, trace:null, hits:null, impact:null, cap:null, hover:null, edge:null, hoverEdge:null, walk:null, min:false, nav:false, arrange:false, resetArm:false};
+const state = {sel:null, trace:null, hits:null, impact:null, cap:null, inst:null, hover:null, edge:null, hoverEdge:null, walk:null, min:false, nav:false, arrange:false, resetArm:false};
 let focus = null, dirty = true, anim = null, inertia = null, zoomTarget = null, drawMs = 0, vis = [];
 const AI = {fn:null, state:'wait', ctl:null, timer:null, notes:{}, hist:[], noteBusy:null, noteErr:null, index:null, local:false, max:Infinity};
 const bySlug = new Map(); let selfHash = null;
@@ -1068,7 +1070,8 @@ function computeFocus(){
     const units = new Set(), edges = new Set();
     for (const s of RT.steps) if (s.u != null){ units.add(s.u); for (const e of capEdges(s)){ units.add(e.s); edges.add(e.i); } }
     focus = units.size ? {units, edges} : null;
-  } else focus = null;
+  } else if (state.inst && state.inst.focus) focus = state.inst.focus;          // 인스턴스 하나만 보기: 그 주소에 붙는 쪽과 받은 API
+  else focus = null;
   if (focus) for (const i of focus.units) UNITS[i].module.hot = true;
   renderWalk(); invalidate();
 }
@@ -1187,7 +1190,9 @@ function fitUnits(list, maxZ){
 }
 function clearAll(){
   cancelAI(); capStop(true);
+  const lens = state.inst && state.inst.narrow; state.inst = null;
   state.trace = null; state.hits = null; state.impact = null; state.sel = null; state.edge = null;
+  if (lens) showRuntime();          // 한 인스턴스로 좁혀 둔 실측을 전체로 되돌린다
   $('#q').value = ''; $('#qclear').hidden = true; computeFocus(); renderTrace(); renderInspector();
 }
 
@@ -1521,12 +1526,13 @@ function renderTrace(){
     <div class="side-body">
       <section><h3>요청이 일어난 순서 <em>${RT.steps.length}단계${RT.stepsTotal > RT.steps.length ? ` · 전체 ${RT.stepsTotal.toLocaleString()}건 중 앞부분` : ''}</em></h3><div class="steps">${RT.steps.map((s,i) => {
         const u = s.u != null ? UNITS[s.u] : null, bad = isBad(s.code, RT.from);
-        return `<button class="step${u ? '' : ' br'}${c.cur === i ? ' on' : ''}" data-cap="${i}"><span class="no"${bad ? ` style="color:${RED};border-color:${RED}"` : ''}>${i+1}</span><span><span class="who">${u ? sysTag(u) + esc(u.name) + '.' + esc(u.m[s.mi].n) : '지도에 없는 요청'}</span><span class="what">${at(s.t)}${esc(s.label)} → <b${bad ? ` style="color:${RED}"` : ''}>${esc(String(codeName(s.code)))}</b>${s.ms != null ? ` · ${Math.round(s.ms).toLocaleString()}ms` : ''}${s.by ? ` · ${esc(SYS[s.by].name)}에서` : ''}</span></span></button>`; }).join('')}</div></section>
+        return `<button class="step${u ? '' : ' br'}${c.cur === i ? ' on' : ''}" data-cap="${i}"><span class="no"${bad ? ` style="color:${RED};border-color:${RED}"` : ''}>${i+1}</span><span><span class="who">${u ? sysTag(u) + esc(u.name) + '.' + esc(u.m[s.mi].n) : '지도에 없는 요청'}</span><span class="what">${at(s.t)}${esc(s.label)} → <b${bad ? ` style="color:${RED}"` : ''}>${esc(String(codeName(s.code)))}</b>${s.ms != null ? ` · ${Math.round(s.ms).toLocaleString()}ms` : ''}${s.by ? ` · ${esc(SYS[s.by].name)}에서` : ''}${s.at && RT.insts > 1 ? ` · ${esc(s.at)}` : ''}</span></span></button>`; }).join('')}</div></section>
       ${RT.off.length ? `<section><h3>뺀 요청 <em>지도에 없는 주소</em></h3><p class="path">${RT.off.map(([h,n]) => `${esc(String(h))} ×${+n || 0}`).join('<br>')}</p><p class="note">우리 서버의 주소라면 설정의 "서버 주소 묶기"로 그 서버에 붙이면 다음부터 함께 읽습니다.</p></section>` : ''}
       <p class="note">한 기기에서 잡은 기록을 일어난 순서대로 놓았습니다. 단계를 고르면 그 요청이 지나간 선과 받은 API 가 강조되고, 붉은 번호는 비정상 응답입니다. 기록에서 읽은 것은 시각, 메서드, 경로, 상태 코드, 걸린 시간뿐입니다.</p>
     </div>`;
     el.hidden = false;
-  } else if (state.nav){ renderNav(el); el.hidden = false; }
+  } else if (state.inst){ el.innerHTML = instPanel(); el.hidden = false; }
+  else if (state.nav){ renderNav(el); el.hidden = false; }
   else { el.hidden = true; el.innerHTML = ''; }
 }
 /* 설정 메뉴(오른쪽 위 톱니바퀴): 프로젝트 설정으로 들어가는 입구, 배치 편집, 시스템으로 바로 가기를 한곳에 둔다. */
@@ -1539,6 +1545,7 @@ function renderNav(el){
     <section><h3>서버 구성 <em>코드에 없는 것을 적어 둡니다</em></h3><div class="acts"><button class="act" data-act="cfg-web">웹서버 추가</button><button class="act" data-act="cfg-was">WAS 추가</button><button class="act" data-act="cfg-infra">서버 주소 묶기</button></div>
       <p class="note" style="margin-top:6px">앱이 부르는 주소(웹서버)와 서버 코드 사이를 이어 줍니다. 개발·운영처럼 주소만 다른 인스턴스는 한 서버로 묶습니다.</p></section>
     <section><h3>AI <em>${AI.state === 'on' ? '켜짐' : '꺼짐'}</em></h3><div class="acts"><button class="act" data-act="cfg-ai">AI 연결 설정</button></div></section>` : ''}
+    ${instRows().length ? `<section><h3>인스턴스 <em>주소 ${instRows().filter(r => !r.unknown).length}</em></h3><p class="note">코드가 같은 서버라도 주소마다 붙는 앱이 다를 수 있습니다.</p><div class="acts"><button class="act" data-act="inst">인스턴스별로 보기</button></div></section>` : ''}
     ${(() => { const sum = (SCALE === 1 && MAN && MAN.summary) || {}, none = (sum.findings || []).find(f => f.kind === 'no-routes'), un = sum.unread || [];
       return (none ? `<section><h3 style="color:#FFB454">서버 API</h3><p>${esc(none.text)}</p></section>` : '')
         + (un.length ? `<section><h3 style="color:#FFB454">읽지 못한 꼴 <em>${un.length}가지</em></h3><div class="xlink">${un.slice(0, 8).map(x => `<button class="xrow srow" data-sys="${esc(x.sys)}" style="--c:#FFB454"><span class="k">${x.kind === 'ann' ? '어노테이션' : '호출'}</span><span class="n">${x.kind === 'ann' ? '@' + esc(x.name) : esc(x.name) + '(…)'}<span class="r">${esc(SYS[x.sys] ? SYS[x.sys].name : x.sys)} · 경로 문자열 ${x.n}개 · 예: ${x.ex.map(esc).join(' · ')}</span></span></button>`).join('')}</div>
@@ -1672,7 +1679,7 @@ function memberDetail(u, m){
   const exits = ex.length ? `<div><h3>내려주는 응답 코드 <em>코드에서 찾은 자리 · 부르는 메서드 포함</em></h3><div class="xlink">${ex.slice(0,14).map(x => { const t = UNITS[x.u]; return `<button class="xrow" data-u="${x.u}" data-um="${x.mi}" style="--c:${x.code >= 400 ? RED : OKC}"><span class="k">${x.code}${x.guess ? '?' : ''}</span><span class="n">${esc(t.name)}.${esc(t.m[x.mi].n)} · L${x.line}${x.via ? ` · ${esc(x.via)} 경유` : ''}${x.msg ? `<span class="r">${esc(x.msg)}</span>` : ''}${x.guess ? `<span class="r">예외 이름으로 어림한 코드</span>` : ''}</span></button>`; }).join('')}</div></div>` : '';
   const rtm = m.rt && RT ? `<div><h3>실측 응답 <em>${esc(RT.window)} · 요청 ${m.rt.n.toLocaleString()}건</em></h3><div class="codes">${codeChips(m.rt.codes, RT.from)}${m.rt.p95 ? `<span class="code">p95 ${m.rt.p95}ms</span>` : ''}</div>${m.rt.by ? `<div class="xlink" style="margin-top:6px">${m.rt.by.map(b => {
       const s = b.who ? SYS[b.who] : null, inCode = !s || u.in.some(e => e.g === 'http' && e.routes && e.routes.includes(m.rt.route) && UNITS[e.s].sys === b.who);
-      return `<${s ? `button data-sys="${esc(s.id)}"` : 'div'} class="xrow srow" style="--c:${s ? s.color : '#A9B7C6'}"><span class="k">부른 쪽</span><span class="n">${s ? esc(s.name) : '가리지 못한 요청'}${inCode ? '' : `<span class="r">코드에서는 이 호출을 찾지 못했습니다</span>`}<span class="r codes">${codeChips(b.codes, RT.from)}</span></span></${s ? 'button' : 'div'}>`; }).join('')}</div>` : ''}</div>` : '';
+      return `<${s ? `button data-sys="${esc(s.id)}"` : 'div'} class="xrow srow" style="--c:${s ? s.color : '#A9B7C6'}"><span class="k">부른 쪽</span><span class="n">${s ? esc(s.name) : '가리지 못한 요청'}${inCode ? '' : `<span class="r">코드에서는 이 호출을 찾지 못했습니다</span>`}<span class="r codes">${codeChips(b.codes, RT.from)}</span></span></${s ? 'button' : 'div'}>`; }).join('')}</div>` : ''}${m.rt.at ? `<div class="xlink" style="margin-top:6px">${m.rt.at.map(a => `<div class="xrow" style="--c:${a.bad ? RED : OKC}"><span class="k">받은 주소</span><span class="n">${esc(instLabel(a))}<span class="r codes">${codeChips(a.codes, RT.from)}${a.p95 ? `<span class="code">p95 ${a.p95}ms</span>` : ''}</span></span></div>`).join('')}</div>` : ''}</div>` : '';
   return `<div class="mdetail"><code>${esc(m.s)}</code>${m.d ? `<p class="src">${esc(m.d)}</p>` : ''}
     ${m.lit ? `<div class="lits">${m.lit.map(t => `<span class="lit">${esc(t)}</span>`).join('')}</div>` : ''}
     ${m.open ? `<p class="note">분석 범위 안에는 이 API를 부르는 곳이 없습니다(열린 접점). 브라우저나 아직 분석하지 않은 다른 시스템이 호출자일 수 있고, 그 저장소를 분석하면 여기에 이어집니다.</p>` : ''}
@@ -2106,14 +2113,19 @@ function applyRuntime(d){
         const by = [...per].map(([who, cs]) => { const c = codesOf(cs); return {who:who || null, codes:c, ...tally(c)}; }).filter(b => b.n).sort((a,b) => (a.who == null) - (b.who == null) || b.n - a.n);
         if (by.some(b => b.who)) x.by = by;
       }
+      if (r.at && typeof r.at === 'object'){          // 받은 주소(인스턴스)별로 나눈 것
+        const at = Object.entries(r.at).map(([key, a]) => { const sum = {}; for (const cs of Object.values((a && a.by) || {})) for (const [c,k2] of codesOf(cs)) sum[c] = (sum[c] || 0) + k2; const c = codesOf(sum); return {key, codes:c, p95:+(a && a.p95) || 0, ...tally(c)}; }).filter(a => a.n).sort((a,b) => b.n - a.n);
+        if (at.some(a => a.key !== '?')) x.at = at;
+      }
       u.m[mi].rt = x; u.rt = u.rt || {n:0, bad:0, routes:[]}; u.rt.n += n; u.rt.bad += bad; u.rt.routes.push(x); list.push(x);
     }
     const se = new Map(SYSE.map(e => [e.a.id+'|'+e.b.id+'|'+e.g, e])), me = new Map(MODE.map(e => [e.a.idx+'|'+e.b.idx+'|'+e.g, e]));
+    const skip = d.lens_skip instanceof Set ? d.lens_skip : null;          // 인스턴스 하나만 볼 때: 코드에 이 서버의 다른 주소만 적어 둔 시스템. 가리지 못한 요청을 그 선에는 보이지 않는다
     for (const e of EDGES){          // 연결선의 통행량. 부르는 쪽을 가려 둔 API 는 그 시스템이 보낸 것만 센다. 가리지 못한 요청은 어느 선으로 왔는지 몰라, 따로 센 것이 없는 선에 보인다
       if (e.g !== 'http' || !e.routes) continue; const t = UNITS[e.t], a = UNITS[e.s]; if (!t.rt) continue;
-      let n = 0, bad = 0, split = false;
+      let n = 0, bad = 0, split = false; const loose = !(skip && skip.has(a.sys));
       for (const x of t.rt.routes) if (e.routes.includes(x.route)){
-        const own = x.by ? x.by.find(b => b.who === a.sys) : null, b = x.by ? own || x.by.find(b => b.who == null) : x;
+        const own = x.by ? x.by.find(b => b.who === a.sys) : null, b = x.by ? own || (loose ? x.by.find(b => b.who == null) : null) : loose ? x : null;
         if (b){ n += b.n; bad += b.bad; } if (own) split = true;
       }
       if (!n) continue; e.rt = {n, bad, split};
@@ -2124,12 +2136,13 @@ function applyRuntime(d){
     const steps = Array.isArray(d.steps) ? d.steps.map(s => {          // 한 기기의 동작 기록: 요청이 일어난 순서
       const u = s.id != null ? byId.get(s.id) : null; let mi = u ? u.m.findIndex(m => m.route === s.route) : -1; if (u && mi < 0) mi = u.m.findIndex(m => m.n === s.m);
       const ok = u && mi >= 0;
-      return {t:s.t != null && Number.isFinite(+s.t) ? +s.t : null, code:+s.code || 0, ms:s.ms != null && Number.isFinite(+s.ms) ? +s.ms : null, by:SYS[s.by] ? s.by : null,
+      return {t:s.t != null && Number.isFinite(+s.t) ? +s.t : null, code:+s.code || 0, ms:s.ms != null && Number.isFinite(+s.ms) ? +s.ms : null, by:SYS[s.by] ? s.by : null, at:s.at ? String(s.at) : null,
               u:ok ? u.i : null, mi:ok ? mi : null, label:String(ok ? (u.m[mi].route || s.route || u.m[mi].n) : (s.shape || s.route || ''))};
     }) : null;
     RT = {from, list:list.sort((a,b) => b.bad-a.bad || b.n-a.n), badUnits:badUnits.sort((a,b) => b.rt.bad-a.rt.bad), total:+d.total||0, matched:+d.matched||0,
           callers:d.callers && typeof d.callers === 'object' ? Object.entries(d.callers).map(([k,n]) => [SYS[k] ? SYS[k].name : '가리지 못함', +n || 0]) : null,
           steps:steps && steps.length ? steps : null, stepsTotal:+d.steps_total || 0, off:Array.isArray(d.off_hosts) ? d.off_hosts.filter(x => Array.isArray(x)).slice(0, 8) : [],
+          insts:RT_RAW && RT_RAW.instances && typeof RT_RAW.instances === 'object' ? Object.keys(RT_RAW.instances).filter(k => k !== '?' && k !== '*').length : 0,
           source:String(d.source||''), window:String(d.window||''), at:String(d.generated||'')};
   }
   if (state.cap){ capStop(); if (RT && RT.steps) state.cap.cur = null; else state.cap = null; computeFocus(); renderTrace(); }   // 기록이 바뀌면 따라가던 자리는 처음으로
@@ -2139,8 +2152,11 @@ function renderRuntime(){
   const el = $('#rtbox'); if (!el) return;
   if (!RT){ el.hidden = true; el.innerHTML = ''; return; }
   const bad = RT.list.reduce((a,x) => a + x.bad, 0), nb = RT.badUnits.length;
-  el.innerHTML = `실측 응답 · ${esc(RT.source)} · ${esc(RT.window)}<br>요청 ${RT.matched.toLocaleString()}건 · ${bad ? `<b>비정상 ${bad.toLocaleString()}건 · ${nb}곳</b>` : '<span class="ok">비정상 없음</span>'}<br>`
+  const lens = state.inst && state.inst.narrow && state.inst.row ? state.inst.row : null;
+  el.innerHTML = `실측 응답 · ${esc(RT.source)} · ${esc(RT.window)}<br>${lens ? `<span class="lens">인스턴스 · ${esc(instLabel(lens))} 만 보는 중</span><br>` : ''}요청 ${RT.matched.toLocaleString()}건 · ${bad ? `<b>비정상 ${bad.toLocaleString()}건 · ${nb}곳</b>` : '<span class="ok">비정상 없음</span>'}<br>`
     + (RT.callers ? `부르는 쪽 · ${RT.callers.slice(0,4).map(([k,n]) => `${esc(k)} ${n.toLocaleString()}`).join(' · ')}${RT.callers.length > 4 ? ' …' : ''}<br>` : '')
+    + (lens ? `<button class="mini-act" data-act="inst-all" style="color:var(--trace);border-color:var(--trace)">전체 보기</button>` : '')
+    + (RT.insts && !state.inst ? `<button class="mini-act" data-act="inst">인스턴스별로 보기 ${RT.insts}곳</button>` : '')
     + (RT.steps ? `<button class="mini-act" data-act="rt-steps">동작 따라가기 ${RT.steps.length}단계</button>` : '')
     + (nb ? `<button class="mini-act" data-act="rt-list" style="color:#FF5A6A;border-color:#FF3B4E">비정상 응답 위치 보기</button>` : '')
     + `<button class="mini-act" data-act="rt-toggle">${show.rt ? '지도에서 숨기기' : '지도에 표시'}</button>`;
@@ -2192,11 +2208,152 @@ function capPlay(){
   };
   c.timer = setInterval(next, reduceMotion ? 2400 : 1800); next();
 }
+/* 인스턴스별로 보기: 한 서버에 묶어 둔 주소(인스턴스)마다, 그 주소를 코드에 적은 시스템과 그 주소가 받은 요청을 나눠 보여 준다.
+   코드가 같은 서버라도 주소마다 붙는 앱이 다를 수 있다. 주소를 하나 고르면 실측을 그 주소가 받은 것만으로 좁혀 지도에 다시 얹는다. */
+function hostMatch(host, pat){          // 분석기의 host_match 와 같은 규칙: 포트를 안 적었으면 어느 포트든, *.example.com 같은 꼴도
+  const bare = host.split(':')[0]; if (host === pat || bare === pat) return true;
+  if (!/[*?]/.test(pat)) return false;
+  const re = new RegExp('^' + pat.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$');
+  return re.test(host) || re.test(bare);
+}
+const instLabel = r => r.key === '?' ? '주소를 모르는 요청' : r.key === '*' ? '그 밖의 주소' : r.key;
+let INST_MEMO = null;
+function instRows(){
+  if (INST_MEMO && INST_MEMO.meta === META && INST_MEMO.raw === RT_RAW) return INST_MEMO.rows;
+  const rows = [], d = SCALE === 1 ? RT_RAW : null, from = d ? +d.abnormal_from || 400 : 400, ids = a => (Array.isArray(a) ? a : []).filter(id => SYS[id]);
+  const blank = (key, o) => ({key, sys:null, to:[], said:[], env:'', note:'', loose:false, unknown:false, keys:new Set(), rt:null, ...o});
+  for (const x of (SCALE === 1 && Array.isArray(META.instances) ? META.instances : [])) if (x && x.host && SYS[x.sys])
+    rows.push(blank(String(x.host), {sys:x.sys, to:ids(x.to), said:ids(x.said), env:x.env ? String(x.env) : '', note:x.note ? String(x.note) : '', loose:!!x.loose}));
+  const per = new Map();          // 실측: 라우트마다 주소별로 나눠 적힌 것을 주소별로 모은다
+  for (const r of (d && Array.isArray(d.routes) ? d.routes : [])){
+    const u = byId.get(r.id); if (!u || !r.at || typeof r.at !== 'object') continue;
+    for (const [k, a] of Object.entries(r.at)){
+      if (!a || !a.by || typeof a.by !== 'object') continue;
+      const p = per.get(k) || {n:0, bad:0, by:new Map(), sys:new Set(), badRoutes:[]}; per.set(k, p); let rb = 0;
+      for (const [who, cs] of Object.entries(a.by)) for (const [c, n0] of Object.entries(cs || {})){
+        const n = +n0 || 0, w = SYS[who] ? who : ''; if (n <= 0) continue;
+        const b = p.by.get(w) || {n:0, bad:0}; p.by.set(w, b); b.n += n; p.n += n;
+        if (isBad(+c, from)){ b.bad += n; p.bad += n; rb += n; }
+      }
+      p.sys.add(u.sys); if (rb) p.badRoutes.push({u:u.i, route:String(r.route), n:rb});
+    }
+  }
+  const merge = (row, k, p) => {
+    row.keys.add(k); const t = row.rt || (row.rt = {n:0, bad:0, by:new Map(), badRoutes:[]}); t.n += p.n; t.bad += p.bad; t.badRoutes.push(...p.badRoutes);
+    for (const [w,b] of p.by){ const c = t.by.get(w) || {n:0, bad:0}; t.by.set(w, c); c.n += b.n; c.bad += b.bad; }
+  };
+  for (const [k, p] of per){
+    if (!p.n) continue;
+    let row = k === '?' || k === '*' ? null : rows.find(r => r.sys && r.key === k) || rows.find(r => r.sys && hostMatch(k, r.key));
+    if (!row){ row = blank(k, k === '?' || k === '*' ? {to:[...p.sys], unknown:true} : {to:[...p.sys], loose:true}); rows.push(row); }   // 분석한 뒤에 기록에서 처음 본 주소
+    merge(row, k, p);
+  }
+  rows.forEach((r, i) => { r.i = i; if (!r.keys.size) r.keys.add(r.key); });
+  INST_MEMO = {meta:META, raw:RT_RAW, rows};
+  return rows;
+}
+function narrowRuntime(d, keys, skip){          // 기록 전체에서 고른 주소가 받은 것만 남긴다. 화면의 나머지(통행량, 비정상 표시, 설명)는 그대로 이것을 읽는다
+  const add = (o, c, n) => { o[c] = (o[c] || 0) + n; }, routes = [], callers = {};
+  for (const r of Array.isArray(d.routes) ? d.routes : []){
+    if (!r.at || typeof r.at !== 'object') continue; const codes = {}, by = {}; let p95 = 0, hit = false;
+    for (const k of keys){
+      const a = r.at[k]; if (!a || !a.by || typeof a.by !== 'object') continue; hit = true; p95 = Math.max(p95, +a.p95 || 0);
+      for (const [who, cs] of Object.entries(a.by)) for (const [c, n] of Object.entries(cs || {})){ add(codes, c, +n || 0); add(by[who] = by[who] || {}, c, +n || 0); add(callers, who, +n || 0); }
+    }
+    if (hit) routes.push({id:r.id, m:r.m, route:r.route, codes, by, ...(p95 ? {p95} : {})});
+  }
+  const steps = Array.isArray(d.steps) ? d.steps.filter(s => keys.has(s.at)) : [], n = Object.values(callers).reduce((a,b) => a + b, 0);
+  const out = {...d, routes, total:n, matched:n, unmatched:[], off_hosts:[], steps_total:steps.length, lens_skip:skip};
+  delete out.callers; delete out.steps;
+  if (Object.keys(callers).some(k => k !== '?')) out.callers = callers;
+  if (steps.length) out.steps = steps;
+  return out;
+}
+function showRuntime(){          // 실측을 지도에 얹는다. 인스턴스를 하나 골라 두었으면 그 주소가 받은 것만
+  const I = state.inst;
+  if (I && I.row){ const r = instRows().find(x => x.key === I.row.key && x.sys === I.row.sys) || null; I.row = r; I.narrow = !!(r && RT_RAW && RT_RAW.instances); }
+  applyRuntime(I && I.row && I.narrow ? narrowRuntime(RT_RAW, I.row.keys, instElsewhere(I.row)) : RT_RAW);
+  if (I){ I.focus = I.row ? instFocus(I.row, I.narrow) : null; computeFocus(); if (!state.trace && !state.hits && !state.impact && !state.cap) renderTrace(); }
+}
+function instElsewhere(row){          // 같은 서버의 다른 주소만 코드에 적어 둔 시스템들. 이 주소로 붙는다는 근거가 없고, 다른 주소로 붙는다는 근거는 있다
+  const out = new Set(); if (row.unknown) return out;
+  const ends = r => new Set(r.sys && !SYS[r.sys].infra ? [r.sys, ...r.to] : r.to), mine = ends(row);
+  for (const r of instRows()) if (r !== row && !r.unknown && [...ends(r)].some(id => mine.has(id))) for (const id of r.said) out.add(id);
+  for (const id of row.said) out.delete(id);
+  return out;
+}
+function instFocus(row, narrowed){          // 그 주소에 붙는 쪽: 코드에 그 주소를 적은 시스템의 호출, 그리고 그 주소가 실제로 받은 요청이 지나간 선
+  const units = new Set(), edges = new Set(), to = new Set(row.to), said = new Set(row.said);
+  if (row.sys) to.add(row.sys);
+  for (const e of EDGES){
+    if (e.g !== 'http') continue; const a = UNITS[e.s], t = UNITS[e.t]; if (!to.has(t.sys) || a.sys === t.sys) continue;
+    if ((narrowed && e.rt) || said.has(a.sys)){ units.add(e.s); units.add(e.t); edges.add(e.i); }
+  }
+  if (narrowed) for (const u of UNITS) if (u.rt && to.has(u.sys)) units.add(u.i);
+  if (row.sys && SYS[row.sys].infra) for (const u of SYS[row.sys].units) units.add(u.i);          // 웹서버·WAS 의 주소면 그 항목도
+  return units.size ? {units, edges} : null;
+}
+function showInstances(){
+  cancelAI(); capStop(true); state.trace = null; state.hits = null; state.impact = null; state.sel = null; state.edge = null; state.nav = false;
+  if (!state.inst) state.inst = {row:null, narrow:false, focus:null};
+  computeFocus(); renderTrace(); renderInspector(); renderRuntime(); $('#qclear').hidden = false;
+}
+function instPick(i){          // 주소 하나만 보기. 고른 것을 다시 누르면 푼다
+  const I = state.inst; if (!I) return; const row = instRows()[i];
+  I.row = row && I.row !== row ? row : null; I.narrow = !!(I.row && RT_RAW && RT_RAW.instances);
+  state.sel = null; state.edge = null;
+  showRuntime(); renderInspector();
+  const on = document.querySelector('#trace .instrow.on'); if (on && on.scrollIntoView) on.scrollIntoView({block:'nearest'});
+  if (I.focus) fitUnits([...I.focus.units], 0.6);
+}
+function instPanel(){
+  const I = state.inst, rows = instRows(), cur = I.row, hasAt = !!(RT_RAW && RT_RAW.instances), nm = id => id && SYS[id] ? SYS[id].name : '가리지 못한 요청';
+  const kind = s => s.ext ? '레거시' : s.infra ? ({web:'웹서버', was:'WAS', gw:'게이트웨이'}[s.infra] || '서버 구성') : '서버';
+  const groups = new Map();
+  for (const r of rows){ const g = r.unknown ? '' : r.sys || r.to[0] || ''; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(r); }
+  const order = [...groups].sort((a,b) => (a[0] === '') - (b[0] === '') || b[1].some(r => r.rt) - a[1].some(r => r.rt) || b[1].length - a[1].length);          // 요청을 받은 서버를 위에
+  const sysRow = (id, lab, extra) => `<button class="xrow srow" data-sys="${esc(id)}" style="--c:${SYS[id].color}"><span class="k">${lab}</span><span class="n">${esc(SYS[id].name)}${extra ? `<span class="r">${extra}</span>` : ''}</span></button>`;
+  const rowHtml = r => {
+    const rt = r.rt, by = rt ? [...rt.by].sort((a,b) => b[1].n - a[1].n) : [];
+    return `<button class="xrow instrow${cur === r ? ' on' : ''}" data-inst="${r.i}" aria-pressed="${cur === r}" style="--c:${rt && rt.bad ? RED : r.loose ? CUTC : OKC}"><span class="k">${esc(r.unknown ? '모름' : r.env || (r.loose ? '등록 전' : '주소'))}</span><span class="n">${esc(instLabel(r))}${r.note ? ` <small style="color:var(--ink-dim)">${esc(r.note)}</small>` : ''}`
+      + (r.unknown ? '' : `<span class="r">코드에 적은 곳 · ${r.said.length ? r.said.map(id => esc(SYS[id].name)).join(', ') : '없음'}</span>`)
+      + (rt ? `<span class="r">실측 · 요청 ${rt.n.toLocaleString()}${rt.bad ? ` · <b style="color:${RED}">비정상 ${rt.bad.toLocaleString()}</b>` : ''}${by.some(b => b[0]) ? ' · ' + by.slice(0,3).map(([w,b]) => `${esc(nm(w))} ${b.n.toLocaleString()}`).join(' · ') + (by.length > 3 ? ' …' : '') : ''}</span>`
+        : hasAt && !r.unknown ? `<span class="r">실측 · 이 주소가 받은 요청 없음</span>` : '')
+      + `</span></button>`;
+  };
+  const detail = r => {
+    const by = r.rt ? [...r.rt.by].sort((a,b) => b[1].n - a[1].n) : [];
+    const bad = r.rt ? r.rt.badRoutes.slice().sort((a,b) => b.n - a.n).slice(0, 8) : [];
+    return `<section><h3>${esc(instLabel(r))} <em>고른 주소${r.env ? ' · ' + esc(r.env) : ''}</em></h3>`
+      + (r.unknown ? `<p class="note">${r.key === '?' ? '기록에 받은 주소가 없는 요청입니다. 서버 한 대가 남긴 접속 로그라면 읽을 때 --instance 로 주소를 알려 주면 나눠집니다.' : '요청이 적어 따로 적지 않은 주소들을 모은 것입니다.'}</p>`
+        : r.said.length ? `<div class="xlink">${r.said.map(id => sysRow(id, '코드', '코드에 이 주소가 적혀 있습니다')).join('')}</div>` : `<p class="note">이 주소를 코드에 적은 시스템은 찾지 못했습니다. 주소를 환경 변수나 배포 설정에서 읽는 앱은 코드에 주소가 없습니다.</p>`)
+      + (by.length ? `<div class="xlink" style="margin-top:6px">${by.map(([w,b]) => { const extra = `요청 ${b.n.toLocaleString()}${b.bad ? ` · 비정상 ${b.bad.toLocaleString()}` : ''}${w && !r.unknown && !r.said.includes(w) ? ' · 코드에는 이 주소가 없습니다' : ''}`;
+          return w ? sysRow(w, '실측', extra) : `<div class="xrow srow" style="--c:#A9B7C6"><span class="k">실측</span><span class="n">가리지 못한 요청<span class="r">${extra}</span></span></div>`; }).join('')}</div>` : '')
+      + (bad.length ? `<div class="xlink" style="margin-top:6px">${bad.map(x => { const u = UNITS[x.u], mi = u.m.findIndex(m => m.route === x.route); return `<button class="xrow" data-u="${u.i}"${mi >= 0 ? ` data-um="${mi}"` : ''} style="--c:${RED}"><span class="k">비정상</span><span class="n">${esc(x.route)}<span class="r">${esc(SYS[u.sys].name)} · ${esc(u.name)} · ${x.n.toLocaleString()}건</span></span></button>`; }).join('')}</div>` : '')
+      + (!r.rt && RT_RAW && !hasAt ? `<p class="note" style="margin-top:6px">지금 기록에는 받은 주소가 없어 실측은 나누지 못했습니다.</p>` : '')
+      + `</section>`;
+  };
+  const body = order.map(([g, list]) => {
+    const s = g ? SYS[g] : null, to = new Set(list.flatMap(r => r.to)), said = new Set(list.flatMap(r => r.said)), real = list.filter(r => r.rt).flatMap(r => [...r.rt.by.keys()]);
+    if (s) to.add(s.id);
+    const silent = s ? [...new Set(EDGES.filter(e => e.g === 'http' && to.has(UNITS[e.t].sys) && UNITS[e.s].sys !== UNITS[e.t].sys).map(e => UNITS[e.s].sys))].filter(id => !said.has(id) && !to.has(id) && !real.includes(id)) : [];
+    const behind = s && s.infra ? [...to].filter(id => id !== s.id && SYS[id]).map(id => SYS[id].name) : [];
+    return `<section><h3${s ? ` style="color:${s.color}"` : ''}>${s ? esc(s.name) : '주소를 가리지 못한 요청'} <em>${s ? `${kind(s)} · 주소 ${list.length}` : ''}</em></h3>`
+      + (behind.length ? `<p class="note" style="margin-bottom:6px">뒤에 있는 곳 · ${behind.map(esc).join(', ')}</p>` : '')
+      + `<div class="xlink">${list.map(rowHtml).join('')}</div>`
+      + (silent.length ? `<p class="note" style="margin-top:6px">어느 주소로 붙는지 코드에 없는 곳 · ${silent.map(id => esc(SYS[id].name)).join(', ')}</p>` : '')
+      + `</section>` + (cur && list.includes(cur) ? detail(cur) : '');
+  }).join('');
+  return `<div class="side-head"><div><span class="eyebrow">인스턴스별로 보기</span><h2>${cur ? esc(instLabel(cur)) : '주소마다 붙는 앱'}</h2></div><button class="x" data-act="clear" aria-label="인스턴스별 보기 닫기">닫기</button></div>
+  <div class="side-body">${rows.length ? body : `<p class="sum">서버에 묶어 둔 주소가 없습니다.</p>${API.ok ? `<div class="acts"><button class="act" data-act="cfg-infra">서버 주소 묶기</button></div>` : ''}`}
+    <p class="note">주소는 "서버 주소 묶기"로 서버에 붙인 것입니다. "등록 전"은 붙이지는 않았지만 그 주소로 보낸 호출이 한 서버로만 간 주소입니다. 주소를 고르면 ${hasAt ? '실측을 그 주소가 받은 요청만으로 좁혀 지도에 얹고, ' : ''}그 주소에 붙는 쪽만 강조합니다. 다시 누르면 풉니다.</p>
+  </div>`;
+}
 async function checkRuntime(){
   try {
     const r = await fetch('atlas-runtime.json', {cache:'no-store'});
-    if (!r.ok){ if (RT_RAW){ RT_RAW = null; applyRuntime(null); } return; }
-    const d = await r.json(); if (!RT_RAW || d.generated !== RT_RAW.generated){ RT_RAW = d; applyRuntime(d); }
+    if (!r.ok){ if (RT_RAW){ RT_RAW = null; showRuntime(); } return; }
+    const d = await r.json(); if (!RT_RAW || d.generated !== RT_RAW.generated){ RT_RAW = d; showRuntime(); }
   } catch (e){}
 }
 
@@ -2329,7 +2486,7 @@ function bindInput(){
   bindConfig();
   // 패널 클릭
   document.addEventListener('click', e => {
-    const t = e.target.closest('[data-act],[data-step],[data-cap],[data-ref],[data-m],[data-u],[data-sys]'); if (!t || t.closest('#drop') || t.closest('#cfg')) return;
+    const t = e.target.closest('[data-act],[data-step],[data-cap],[data-inst],[data-ref],[data-m],[data-u],[data-sys]'); if (!t || t.closest('#drop') || t.closest('#cfg')) return;
     if (t.dataset.act === 'clear') clearAll();
     else if (t.dataset.act === 'ai-stop') cancelAI(true);
     else if (t.dataset.act === 'changes') showChanges();
@@ -2339,13 +2496,16 @@ function bindInput(){
     else if (t.dataset.act === 'cap-play') capPlay();
     else if (t.dataset.act === 'cap-prev' || t.dataset.act === 'cap-next'){ const c = state.cap, f = t.dataset.act === 'cap-next'; if (c && RT && RT.steps) capGo(c.cur == null ? (f ? 0 : RT.steps.length-1) : c.cur + (f ? 1 : -1)); }
     else if (t.dataset.cap != null) capGo(+t.dataset.cap);
+    else if (t.dataset.act === 'inst') showInstances();
+    else if (t.dataset.act === 'inst-all'){ if (state.inst && state.inst.row) instPick(state.inst.row.i); }
+    else if (t.dataset.inst != null) instPick(+t.dataset.inst);
     else if (t.dataset.act === 'reload') location.reload();
     else if (t.dataset.act === 'ai-retry'){ const qq = state.hits ? state.hits.q : state.trace ? state.trace.sc.q : ''; if (qq) runAITrace(qq, !!state.trace); }
     else if (t.dataset.act === 'ai-explain'){ if (state.sel) explainUnit(UNITS[state.sel.u], !!t.dataset.refresh); }
     else if (t.dataset.act === 'min-insp'){ state.min = !state.min; renderInspector(); }
     else if (t.dataset.act === 'nav'){
-      state.nav = !state.nav || !!(state.trace || state.hits || state.impact);
-      if (state.nav && (state.trace || state.hits || state.impact || (innerWidth <= 860 && (state.sel || state.edge != null)))) clearAll(); else renderTrace();    // 좁은 화면에서는 설명 패널과 자리가 겹치므로 선택을 푼다
+      state.nav = !state.nav || !!(state.trace || state.hits || state.impact || state.inst);
+      if (state.nav && (state.trace || state.hits || state.impact || state.inst || (innerWidth <= 860 && (state.sel || state.edge != null)))) clearAll(); else renderTrace();    // 좁은 화면에서는 설명 패널과 자리가 겹치므로 선택을 푼다
     }
     else if (t.dataset.act === 'pending') showPending();
     else if (t.dataset.act === 'open-apis') showOpen();
@@ -2483,7 +2643,7 @@ function load(K){
   resize(); fitAll(true);
   const nm = UNITS.reduce((a,u) => a+u.m.length, 0);
   $('#stats').innerHTML = `<b>${SYSL.length}</b> SYSTEMS · <b>${MODS.length.toLocaleString()}</b> MODULES · <b>${UNITS.length.toLocaleString()}</b> UNITS<br><b>${nm.toLocaleString()}</b> METHODS · <b>${EDGES.length.toLocaleString()}</b> EDGES${K > 1 ? ' · 가상 복제 ×' + K : ''}${(META.sources || []).length ? `<br>기준 ${META.sources.map(x => esc(x.name) + (x.commit ? ' ' + esc(x.branch) + '@' + esc(x.commit) + (x.dirty ? '+수정' : '') : '')).join(' · ')} · ${esc(META.analyzed || '')}` : ''}<span id="manline"></span>`;
-  renderManifest(); applyRuntime(RT_RAW); renderWalk();
+  renderManifest(); showRuntime(); renderWalk();
   document.querySelectorAll('#scale button').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.scale === K)));
   if (needPin && UNITS.length) savePositions(true);       // 새로 놓인 시스템의 자리를 기억해 둔다
   loadMs = performance.now() - t0; frameMs = 0; invalidate();
@@ -2505,7 +2665,7 @@ async function boot(){
   checkRuntime(); setInterval(checkRuntime, 10000);
 }
 /* 시험용 손잡이: 주소에 ?debug 를 붙여 열었을 때만 안쪽 상태를 내놓는다 (tests/ui-check.js 가 쓴다) */
-if (/[?&]debug\b/.test(location.search)) window.__T = {cam, API, CFG, AI, ERRS, checkRuntime, selectEdge, get state(){ return state; }, get UNITS(){ return UNITS; }, get EDGES(){ return EDGES; }, get SYS(){ return SYS; }, get SYSL(){ return SYSL; }, get META(){ return META; }, get POS(){ return POS; }, get RT(){ return RT; }, get focus(){ return focus; }};
+if (/[?&]debug\b/.test(location.search)) window.__T = {cam, API, CFG, AI, ERRS, checkRuntime, selectEdge, instRows, get state(){ return state; }, get UNITS(){ return UNITS; }, get EDGES(){ return EDGES; }, get SYS(){ return SYS; }, get SYSL(){ return SYSL; }, get META(){ return META; }, get POS(){ return POS; }, get RT(){ return RT; }, get focus(){ return focus; }};
 boot().catch(err => { $('#boot').textContent = '데이터를 불러오지 못했습니다: ' + err.message; noteError(err.name || 'BootError', err.message, err.stack, 'boot'); });
 })();
 </script>
