@@ -9,6 +9,7 @@
   python3 atlas/atlas.py -w <이름> open                       이 컴퓨터에서 지도 열기 (로컬 서버 + 브라우저)
   python3 atlas/atlas.py -w <이름> site [뷰어 html] [출력 폴더]   사내 웹 서버에 올릴 정적 파일 묶음 만들기
   python3 atlas/atlas.py -w <이름> ingest <접속 로그 | -> [--follow]   실제 요청·응답을 지도에 얹기 (비정상 응답은 붉게 깜박인다)
+  python3 atlas/atlas.py -w <이름> ingest <폴더> [--watch]     기록 폴더: 새로 들어온 파일만 읽기 (접속 로그 · HAR · 건수만 센 표)
   python3 atlas/atlas.py doctor [--quick]                     자가 점검: 환경 확인 + 시험용 프로젝트로 전체 시험. 결과를 그대로 알려도 된다
   python3 atlas/atlas.py -w <이름> report                     알릴 때 붙여 넣을 보고서: 환경 · 지도의 크기 · 최근 오류 (분석 대상의 이름은 가린다)
 -w 대신 --config <설정 파일> 로 다른 위치의 작업 공간을 가리킬 수 있다.
@@ -990,6 +991,59 @@ def write_atomic(path, text):
 
 
 # ───────────────────────────── 명령 ─────────────────────────────
+# ───────────────────────────── 최근 변경: 소스의 커밋을 지도에 붙인다 ─────────────────────────────
+# 오류가 새로 생겼을 때 먼저 묻는 것은 "그 무렵 무엇이 바뀌었나"다. 분석할 때마다 소스의 최근 커밋이 건드린 파일을 모아 둔다(atlas-changes.json).
+# 커밋에서 가져오는 것은 시각, 짧은 해시, 제목 한 줄, 건드린 파일 경로뿐이다. 작성자와 바뀐 내용(diff)은 읽지 않는다.
+# 읽기만 한다(git log). 설정에 "changes": false 를 적으면 모으지 않는다.
+CHANGES_FILE = 'atlas-changes.json'
+CHANGE_DAYS = 30
+CHANGE_MAX = 3000
+
+
+def recent_changes(cfg, roots, records):
+    """소스마다 최근 CHANGE_DAYS 일의 커밋을 읽어 화면이 읽는 꼴로 만든다.
+      commits  [{t: 커밋 시각(epoch 초), h: 짧은 해시, s: 제목, src: 소스, sys: 건드린 시스템들, n: 건드린 파일 수}]  새것부터
+      files    {소스: {파일: [commits 의 자리…]}}  지도에 유닛으로 올라온 파일만
+    git 저장소가 아닌 소스는 sources 에 git=False 로 적는다(그 소스는 '바뀌지 않았다'고 말할 수 없다)."""
+    unit_files = {}
+    for r in records:
+        if r.get('rt') == 'unit' and r.get('file') and r.get('src'):
+            unit_files.setdefault(r['src'], set()).add(r['file'])
+    sys_roots = {}
+    for sy in cfg['systems']:
+        sys_roots.setdefault(sy['source'], []).append((sy['id'], [x.strip('/') for x in sy.get('roots', [])]))
+    inside = lambda f, r: r in ('', '.') or f == r or f.startswith(r + '/')
+    commits, files, srcs = [], {}, {}
+    for src in cfg['sources']:
+        name, root = src['name'], roots[src['name']]
+        if not git(root, 'rev-parse', '--git-dir'):
+            srcs[name] = dict(git=False, commits=0)
+            continue
+        out = git(root, '-c', 'core.quotepath=off', 'log', f'--since={CHANGE_DAYS}.days.ago', '--no-merges', '--relative', '--name-only',
+                  '--format=%x01%h%x02%ct%x02%s', '-n', str(CHANGE_MAX))
+        n = 0
+        for chunk in out.split('\x01')[1:]:
+            head, *paths = chunk.split('\n')
+            parts = head.split('\x02', 2)
+            if len(parts) != 3 or not parts[1].isdigit():
+                continue
+            paths = [x.strip() for x in paths if x.strip()]
+            if not paths:                                  # 이 소스의 폴더 밖만 건드린 커밋
+                continue
+            touched = sorted({sid for sid, rs in sys_roots.get(name, []) for f in paths if any(inside(f, r) for r in rs)})
+            ci = len(commits)
+            commits.append(dict(t=int(parts[1]), h=parts[0], s=parts[2].strip()[:120], src=name, sys=touched, n=len(paths)))
+            n += 1
+            for f in paths:
+                if f in unit_files.get(name, ()):
+                    files.setdefault(name, {}).setdefault(f, []).append(ci)
+        srcs[name] = dict(git=True, commits=n)
+    order = sorted(range(len(commits)), key=lambda i: -commits[i]['t'])       # 소스가 여럿이어도 새것부터 한 줄로
+    pos = {old: new for new, old in enumerate(order)}
+    return dict(generated=datetime.datetime.now().isoformat(timespec='seconds'), days=CHANGE_DAYS, tz=time.strftime('%z'), sources=srcs,
+                commits=[commits[i] for i in order], files={sn: {f: sorted(pos[i] for i in ix)[:12] for f, ix in fs.items()} for sn, fs in files.items()})
+
+
 def cmd_sync(cfg, args):
     store, version, rules = store_dir(cfg), engine_version(cfg), load_rules(cfg)
     out_dir = os.path.join(cfg['_dir'], cfg.get('out', '.'))
@@ -1052,6 +1106,16 @@ def cmd_sync(cfg, args):
         if not unchanged:
             write_atomic(os.path.join(out_dir, 'atlas-data.json'), body)
             write_atomic(fpath, json.dumps(fp))
+        chpath, chdoc = os.path.join(out_dir, CHANGES_FILE), None
+        if cfg.get('changes', True) is False:
+            if os.path.exists(chpath):
+                os.remove(chpath)
+        else:
+            try:                                           # 커밋을 읽다가 난 문제로 분석 자체가 실패하지는 않게 한다
+                chdoc = recent_changes(cfg, roots, records)
+                write_atomic(chpath, json.dumps(chdoc, ensure_ascii=False, separators=(',', ':')))
+            except Exception as e:
+                log_error(cfg['_dir'], 'cli', 'sync:changes', e)
         write_atomic(mpath, json.dumps(manifest, ensure_ascii=False, indent=1))     # 목록표는 마지막에 쓴다: 화면은 이것을 보고 새 버전을 안다
     for s in sources:
         moved = f"{s['prev_commit']} → " if s['prev_commit'] and s['prev_commit'] != s['commit'] else ''
@@ -1081,6 +1145,8 @@ def cmd_sync(cfg, args):
     for a, b in summary.get('twins', []):
         print(f"  주의: {a} 와 {b} 의 API 목록이 똑같습니다. 같은 서버를 두 번 넣었다면 하나를 빼세요.")
     print_diag(summary, {s['id']: s['name'] for s in cfg['systems']})
+    if chdoc and chdoc['commits']:
+        print(f"최근 변경: 지난 {CHANGE_DAYS}일의 커밋 {len(chdoc['commits'])}개 · 지도에 있는 파일을 건드린 것 {len({i for fs in chdoc['files'].values() for ix in fs.values() for i in ix})}개")
     if unchanged:
         print(f"변경 없음. 버전 {manifest['version']} 유지 · {time.time() - t0:.1f}초")
     else:
@@ -1434,8 +1500,8 @@ def cmd_site(cfg, args):
             '<style>body{margin:0}[hidden]{display:none!important}</style></head><body>\n')
     write_atomic(os.path.join(args.out, 'index.html'), head + body + '\n</body></html>\n')
     src, made = os.path.join(cfg['_dir'], cfg.get('out', '.')), ['index.html']
-    for f in ('atlas-data.json', 'atlas-manifest.json', 'atlas-notes.json', 'atlas-runtime.json', TREND_FILE):      # 메모(사람이 쓴 설명)와 실측 응답 · 추이는 있을 때만
-        if f in ('atlas-notes.json', 'atlas-runtime.json', TREND_FILE) and not os.path.exists(os.path.join(src, f)):
+    for f in ('atlas-data.json', 'atlas-manifest.json', 'atlas-notes.json', 'atlas-runtime.json', TREND_FILE, CHANGES_FILE):      # 메모(사람이 쓴 설명)와 실측 응답 · 추이는 있을 때만
+        if f in ('atlas-notes.json', 'atlas-runtime.json', TREND_FILE, CHANGES_FILE) and not os.path.exists(os.path.join(src, f)):
             continue
         write_atomic(os.path.join(args.out, f), open(os.path.join(src, f), encoding='utf-8').read())
         made.append(f)
@@ -1464,8 +1530,9 @@ UA_CLASSES = (('web', re.compile(r'^Mozilla/')), ('flutter', re.compile(r'\bDart
               ('server', re.compile(r'python-requests|python-httpx|aiohttp|Go-http-client|Java/|Apache-HttpClient|node-fetch|axios|undici|ReactorNetty', re.I)))
 
 
-def parse_time(v):
-    """시각 → epoch 초. 숫자(초·밀리초), ISO 8601, 접속 로그의 26/Nov/2026:10:04:20 +0900 꼴을 받는다. 모르는 꼴이면 None."""
+def parse_time(v, utc=False):
+    """시각 → epoch 초. 숫자(초·밀리초), ISO 8601, 접속 로그의 26/Nov/2026:10:04:20 +0900 꼴을 받는다. 모르는 꼴이면 None.
+    시간대가 적히지 않은 시각은 이 컴퓨터의 시간대로 본다. utc 를 켜면 UTC 로 본다(열 이름에 UTC 라고 적힌 표)."""
     if isinstance(v, (int, float)) and not isinstance(v, bool):
         return v / 1000 if v > 1e11 else float(v) if v > 1e8 else None
     s = str(v or '').strip().strip('[]')
@@ -1480,7 +1547,7 @@ def parse_time(v):
     m = re.match(r'(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)(\.\d+)?\s*(Z|[+-]\d\d:?\d\d)?$', s)
     if not m:
         return None
-    tz = m.group(4) or ''
+    tz = m.group(4) or ('Z' if utc else '')
     tz = '+00:00' if tz == 'Z' else tz[:3] + ':' + tz[-2:] if tz else ''
     try:
         return datetime.datetime.fromisoformat(f"{m.group(1)}T{m.group(2)}{(m.group(3) or '.0')[:7].ljust(7, '0')}{tz}").timestamp()
@@ -1533,6 +1600,91 @@ def parse_log_record(line, custom=None):
         ua, tm = LOG_UA.search(line), LOG_TIME.search(line)
         rec = dict(method=m.group(1), path=m.group(2), code=int(m.group(3)), ms=None, ua=ua.group(1) if ua else '', client='', host='',
                    t=parse_time(tm.group(1)) if tm else None)
+    url = re.match(r'https?://([^/\s?#]+)', rec['path'])
+    rec['host'] = norm_host(url.group(1) if url else rec['host']) if (url or rec['host']) else ''
+    rec['ua'] = '' if rec['ua'] == '-' else rec['ua']
+    return rec
+
+
+# 표(CSV): 첫 줄이 열 이름인 기록. 두 가지를 같은 방식으로 읽는다.
+#   낱줄   한 줄이 요청 하나다 (로그를 표로 내려받은 것)
+#   집계본  건수 열이 있다. 한 줄이 '그 시각 · 그 API · 그 상태 코드로 끝난 요청 수'다.
+#          인프라를 맡은 쪽이 낱줄 로그 대신 넘겨줄 수 있는 꼴이다: 주소(IP), 사용자, 쿼리 문자열이 처음부터 들어 있지 않다.
+# 열 이름은 글자와 숫자만 남겨 견준다(TimeGenerated [UTC] → timegenerated). 시각 열의 이름에 UTC 가 적혀 있으면 시간대 없는 시각을 UTC 로 읽는다.
+CSV_KEYS = dict(t=('time', 'timestamp', 'ts', 'timegenerated', 'hour', 'bin', 'bucket', 'date', 'datetime', 'starttime', 'eventtime', 'started', 'starteddatetime'),
+                method=('method', 'verb', 'httpmethod', 'requestmethod', 'csmethod'),
+                path=('path', 'uri', 'url', 'uristem', 'csuristem', 'requesturi', 'requestpath', 'requesturl', 'urlpath', 'endpoint', 'route'),
+                req=('request', 'name', 'operationname', 'operation'),                 # 'GET /x' 처럼 메서드와 경로가 한 칸에 든 열
+                status=('status', 'statuscode', 'code', 'resultcode', 'scstatus', 'responsecode', 'httpstatus', 'httpstatuscode', 'responsestatus'),
+                n=('count', 'requests', 'requestcount', 'hits', 'cnt'),
+                host=('host', 'cshost', 'httphost', 'servername', 'authority', 'hostname', 'target'),
+                ms=('durationms', 'duration', 'timetaken', 'latencyms', 'elapsedms', 'tookms', 'responsetimems'),
+                ua=('useragent', 'httpuseragent', 'csuseragent', 'agent'),
+                client=('client', 'caller', 'from', 'app', 'appname', 'clientname', 'xclient'))
+CSV_VERBS = ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS')
+
+
+def csv_columns(line):
+    """기록의 첫 줄이 표의 머리줄이면 열의 자리를 돌려준다: dict(delim, cols={무엇: 몇 번째 칸}, utc). 아니면 None.
+    상태 코드 열과 경로 열(또는 '메서드 경로'가 든 열)이 있어야 표로 본다."""
+    import csv
+    for delim in (',', '\t', ';'):
+        if delim not in line:
+            continue
+        try:
+            cells = next(csv.reader([line.strip()], delimiter=delim))
+        except (csv.Error, StopIteration):
+            continue
+        cols, utc = {}, False
+        for i, cell in enumerate(cells):
+            raw = re.sub(r'[^a-z0-9]', '', cell.lower())
+            name = re.sub(r'(utc|localtime)$', '', raw) or raw
+            for what, names in CSV_KEYS.items():
+                if what not in cols and name in names:
+                    cols[what] = i
+                    utc = utc or (what == 't' and raw.endswith('utc'))
+                    break
+        if 'status' in cols and ('path' in cols or 'req' in cols):
+            return dict(delim=delim, cols=cols, utc=utc)
+    return None
+
+
+def parse_csv_record(line, spec):
+    """표의 한 줄 → parse_log_record 와 같은 꼴. 건수 열이 있으면 n(그 줄이 나타내는 요청 수)이 붙는다. 알아볼 수 없으면 None.
+    상태 코드 0 은 응답을 받지 못한 요청이다. 시각 열이 있는데 읽지 못한 줄은 버린다(엉뚱한 시각에 쌓이지 않게)."""
+    import csv
+    line = line.strip()
+    if not line:
+        return None
+    try:
+        cells = next(csv.reader([line], delimiter=spec['delim']))
+    except (csv.Error, StopIteration):
+        return None
+    cols = spec['cols']
+    cell = lambda what: cells[cols[what]].strip() if what in cols and cols[what] < len(cells) else ''
+    method, path = cell('method').upper(), cell('path')
+    m = re.match(r'([A-Za-z]+)\s+(\S+)', cell('req'))
+    if m and m.group(1).upper() in CSV_VERBS:
+        method, path = method or m.group(1).upper(), path or m.group(2)
+    st = re.fullmatch(r'(0|[1-5]\d{2})(\.0+)?', cell('status'))
+    if not st or not path or method not in CSV_VERBS:
+        return None
+    t = parse_time(cell('t'), spec['utc']) if 't' in cols else None
+    if 't' in cols and t is None:
+        return None
+    rec = dict(method=method, path=path, code=int(st.group(1)), ms=None, ua=cell('ua'), client=cell('client'), host=cell('host').split('|')[0].strip(), t=t)
+    if 'n' in cols:
+        try:
+            rec['n'] = int(float(cell('n')))
+        except ValueError:
+            return None
+        if rec['n'] < 1:
+            return None
+    else:
+        try:
+            rec['ms'] = float(cell('ms')) if cell('ms') else None
+        except ValueError:
+            pass
     url = re.match(r'https?://([^/\s?#]+)', rec['path'])
     rec['host'] = norm_host(url.group(1) if url else rec['host']) if (url or rec['host']) else ''
     rec['ua'] = '' if rec['ua'] == '-' else rec['ua']
@@ -1698,26 +1850,26 @@ def runtime_summary(table_size, events, source, window, abnormal, steps=False, o
     seen = {}
     for e in events:
         if e['r'] is not None and e.get('at'):
-            seen[e['at']] = seen.get(e['at'], 0) + 1
+            seen[e['at']] = seen.get(e['at'], 0) + e.get('n', 1)
     keep = set(sorted(seen, key=lambda k: (-seen[k], k))[:INST_MAX])
     place = lambda e: '?' if not e.get('at') else e['at'] if e['at'] in keep else '*'      # ? 는 주소를 모르는 요청, * 는 요청이 적어 따로 적지 않은 주소들
     p95 = lambda ms: round(sorted(ms)[min(len(ms) - 1, int(len(ms) * 0.95))], 1)
     for e in events:
-        r = e['r']
+        r, k = e['r'], e.get('n', 1)                       # k: 이 줄이 나타내는 요청 수. 집계본이 아니면 1
         if r is None:
-            unmatched[e['shape']] = unmatched.get(e['shape'], 0) + 1
+            unmatched[e['shape']] = unmatched.get(e['shape'], 0) + k
             continue
-        matched += 1
+        matched += k
         a = agg.setdefault((r['id'], r['m'], r['route']), dict(codes={}, ms=[], by={}, at={}))
-        a['codes'][e['code']] = a['codes'].get(e['code'], 0) + 1
+        a['codes'][e['code']] = a['codes'].get(e['code'], 0) + k
         who, where = e['by'] or '?', place(e)
         a['by'].setdefault(who, {})
-        a['by'][who][e['code']] = a['by'][who].get(e['code'], 0) + 1
-        callers[who] = callers.get(who, 0) + 1
+        a['by'][who][e['code']] = a['by'][who].get(e['code'], 0) + k
+        callers[who] = callers.get(who, 0) + k
         w = a['at'].setdefault(where, dict(by={}, ms=[]))
         w['by'].setdefault(who, {})
-        w['by'][who][e['code']] = w['by'][who].get(e['code'], 0) + 1
-        places[where] = places.get(where, 0) + 1
+        w['by'][who][e['code']] = w['by'][who].get(e['code'], 0) + k
+        places[where] = places.get(where, 0) + k
         if e['ms'] is not None:
             a['ms'].append(e['ms'])
             w['ms'].append(e['ms'])
@@ -1733,7 +1885,7 @@ def runtime_summary(table_size, events, source, window, abnormal, steps=False, o
             rec['p95'] = p95(a['ms'])
         routes.append(rec)
     routes.sort(key=lambda r: (-sum(n for c, n in r['codes'].items() if is_bad(int(c), abnormal)), -r['n']))
-    doc = dict(generated=datetime.datetime.now().isoformat(timespec='milliseconds'), source=source, window=window, total=len(events), matched=matched,
+    doc = dict(generated=datetime.datetime.now().isoformat(timespec='milliseconds'), source=source, window=window, total=sum(e.get('n', 1) for e in events), matched=matched,
                abnormal_from=abnormal, known_routes=table_size, routes=routes,
                unmatched=sorted(unmatched.items(), key=lambda kv: -kv[1])[:15])
     if set(callers) - {'?'}:
@@ -1811,10 +1963,10 @@ def trend_add(src, e, abnormal, now):
     if ri is None:
         ri = src['_i'][key] = len(src['routes'])
         src['routes'].append(list(key))
-    row = src['h'].setdefault(hour_key(t), {}).setdefault(ri, [0, 0, 0, 0])
-    row[0] += 1
+    row, k = src['h'].setdefault(hour_key(t), {}).setdefault(ri, [0, 0, 0, 0]), e.get('n', 1)
+    row[0] += k
     if is_bad(e['code'], abnormal):
-        row[1 if e['code'] == 0 else 2 if e['code'] >= 500 else 3] += 1
+        row[1 if e['code'] == 0 else 2 if e['code'] >= 500 else 3] += k
 
 
 class TrendLock:
@@ -1932,8 +2084,17 @@ def trend_save(cfg, fresh, abnormal):
             store = dict(v=1, sources={})
         for fp, src in fresh.items():
             h = {hk: [[ri] + row for ri, row in sorted(rows.items())] for hk, rows in src['h'].items()}
+            if h and src.get('agg'):
+                # 집계본의 한 칸은 '그 시각 · 그 API 의 합계'다. 기간이 겹치게 뽑은 집계본을 이어 읽어도 두 번 세지 않게,
+                # 먼저 읽은 집계본에 있던 같은 칸은 빼고 새것만 남긴다. 낱줄 기록과는 견주지 않는다(같은 시간을 둘 다 읽히면 더해진다).
+                mine = {(hk, tuple(src['routes'][ri])) for hk, rows in src['h'].items() for ri in rows}
+                for ofp in [k for k, o in store['sources'].items() if k != fp and o.get('agg')]:
+                    o = store['sources'][ofp]
+                    o['h'] = {hk: left for hk, left in ((hk, [row for row in rows if (hk, tuple(o['routes'][row[0]])) not in mine]) for hk, rows in o['h'].items()) if left}
+                    if not o['h']:
+                        del store['sources'][ofp]
             if h:
-                store['sources'][fp] = dict(read=datetime.datetime.now().isoformat(timespec='seconds'), routes=src['routes'], h=h, undated=src['undated'])
+                store['sources'][fp] = dict(read=datetime.datetime.now().isoformat(timespec='seconds'), routes=src['routes'], h=h, undated=src['undated'], **({'agg': 1} if src.get('agg') else {}))
             else:
                 store['sources'].pop(fp, None)
         newest = max((hk for s in store['sources'].values() for hk in s['h']), default=None)
@@ -1976,7 +2137,85 @@ def trend_lines(doc):
     return out
 
 
+INBOX_FILE = 'inbox.json'
+INBOX_SKIP = ('.tmp', '.part', '.partial', '.crdownload', '.download', '.lock', '.swp')
+
+
 def cmd_ingest(cfg, args):
+    """기록 읽기의 들머리. 폴더를 주면 그 안의 파일을 기록 폴더로 읽고(ingest_folder), 아니면 준 파일들을 한 번에 읽는다(ingest_files)."""
+    if not (args.clear or args.clear_trend) and (getattr(args, 'watch', False) or any(os.path.isdir(p) for p in args.logs or [])):
+        return ingest_folder(cfg, args)
+    return ingest_files(cfg, args)
+
+
+def ingest_folder(cfg, args):
+    """기록 폴더: 폴더에 든 파일 가운데 아직 읽지 않았거나 읽은 뒤 바뀐 것만, 오래된 것부터 하나씩 읽는다.
+    지도에 얹는 실측은 가장 나중 파일의 것이 되고, 추이에는 모두 쌓인다. --watch 를 주면 끝내지 않고 새 파일을 기다린다.
+    날마다 손으로 읽히는 대신, 받은 기록을 한 폴더에 넣어 두기만 하면 되게 하려는 것이다(예약 작업으로 이 명령을 돌려도 된다).
+    읽은 파일은 '앞머리 + 이름'의 지문과 크기 · 고친 시각으로 기억한다(atlas-store/inbox.json). 파일 이름과 내용은 적지 않는다."""
+    import copy
+    if len(args.logs or []) != 1 or not os.path.isdir(args.logs[0]):
+        raise SystemExit('기록 폴더는 하나만 줍니다 (예: atlas.py -w <이름> ingest ~/기록폴더 --watch). --watch 는 폴더와 함께 씁니다.')
+    if args.follow:
+        raise SystemExit('--follow 는 파일 하나를 따라 읽을 때 씁니다. 폴더에 새로 들어오는 파일을 기다리려면 --watch 를 주세요.')
+    folder, spath = os.path.abspath(args.logs[0]), os.path.join(store_dir(cfg), INBOX_FILE)
+    try:
+        seen = json.load(open(spath, encoding='utf-8')).get('seen', {})
+    except (OSError, ValueError, AttributeError):
+        seen = {}
+
+    def one_pass(settle):
+        """새 파일을 읽고 (읽은 수, 건너뛴 수)를 돌려준다. settle 초 안에 고쳐진 파일은 아직 쓰는 중일 수 있어 다음에 본다."""
+        found, now = [], time.time()
+        for ent in os.scandir(folder):
+            if not ent.is_file() or ent.name.startswith(('.', '~')) or ent.name.lower().endswith(INBOX_SKIP):
+                continue
+            st = ent.stat()
+            if st.st_size and now - st.st_mtime >= settle:
+                found.append((st.st_mtime, ent.name, ent.path, st.st_size))
+        read, live = 0, {}
+        for mtime, name, path, size in sorted(found):
+            try:
+                with open(path, 'rb') as fh:
+                    key = hashlib.sha256(fh.read(2048) + b'\0' + name.encode('utf-8', 'replace')).hexdigest()[:20]
+            except OSError:
+                continue
+            mark = [size, int(mtime)]
+            live[key] = mark
+            if seen.get(key) == mark:
+                continue
+            one = copy.copy(args)
+            one.logs, one.label, one.watch = [path], None, False
+            print(f'── {name}')
+            try:
+                ingest_files(cfg, one)
+            except SystemExit as e:                        # 읽지 못한 파일 하나 때문에 나머지를 멈추지 않는다
+                print(f'  읽지 못했습니다: {e}')
+            except Exception as e:
+                log_error(cfg['_dir'], 'cli', 'ingest:folder', e)
+                print(f'  읽다가 문제가 났습니다 ({type(e).__name__}). 오류 기록에 남겼습니다.')
+            seen[key] = mark
+            read += 1
+        for key in [k for k in seen if k not in live]:     # 폴더에서 사라진 파일은 잊는다
+            del seen[key]
+        write_atomic(spath, json.dumps(dict(v=1, seen=seen), separators=(',', ':')))
+        return read, len(live) - read
+
+    read, old = one_pass(0)
+    print(f'새로 읽은 파일 {read}개 · 이미 읽은 파일 {old}개' if read else f'새로 읽을 파일이 없습니다 (이미 읽은 파일 {old}개).')
+    if not getattr(args, 'watch', False):
+        return
+    every = max(args.every, 2)
+    print(f'{folder} 에 새 파일이 들어오기를 기다립니다. {every:g}초마다 봅니다. 끝내려면 Ctrl+C.')
+    try:
+        while True:
+            time.sleep(every)
+            one_pass(2)
+    except KeyboardInterrupt:
+        print('\n끝냈습니다.')
+
+
+def ingest_files(cfg, args):
     """접속 로그나 앱 쪽 캡처(HAR · 앱이 남긴 기록)를 읽어 라우트별 응답 코드 횟수를 atlas-runtime.json 으로 만든다. 화면은 이것을 지도 위에 얹는다.
     누가 불렀는지 알 수 있으면(--from, User-Agent, 설정의 runtime.callers) 부르는 쪽별로 나눠 적고, 캡처라면 요청이 일어난 순서도 남긴다.
     어느 주소(인스턴스)가 받았는지 알 수 있으면(기록에 적힌 주소, --instance) 주소별로도 나눠 적는다."""
@@ -2057,12 +2296,18 @@ def cmd_ingest(cfg, args):
     prefixes = sorted({p for s in cfg['systems'] for p in s.get('prefix', [])} | {p for ps in iv['prefix'].values() for p in ps}, key=len, reverse=True)
     prefixes = [[x for x in p.strip('/').split('/') if x] for p in prefixes]
 
+    by_word = {}
+    for s_ in cfg['systems']:                              # 시스템의 id 나 이름 → id. 둘 이상이 같은 글자를 쓰면 가리지 않는다
+        for w in {s_['id'].casefold(), s_['name'].casefold()}:
+            by_word[w] = None if w in by_word else s_['id']
+
     def known(rec):
-        """이 요청을 누가 보냈는지 이미 아는 경우: 정해 준 것(--from), 적어 둔 규칙."""
+        """이 요청을 누가 보냈는지 이미 아는 경우: 정해 준 것(--from), 적어 둔 규칙, 기록에 적힌 이름이 시스템 이름과 같은 것."""
         if fixed:
             return fixed
         text = (rec['ua'] + ' ' + rec['client']).strip()
-        return next((sid for pat, sid in rules if pat.search(text)), None) if text else None
+        hit = next((sid for pat, sid in rules if pat.search(text)), None) if text else None
+        return hit or by_word.get(rec['client'].strip().casefold()) if rec['client'] else hit
 
     def guess(rec, r):
         """User-Agent 의 종류로 어림한다. 그런 종류의 시스템이 하나로 좁혀지지 않으면 None."""
@@ -2091,7 +2336,7 @@ def cmd_ingest(cfg, args):
             cands = [r for r in cands if who in code_callers.get((r['id'], r['m']), ())] or cands
         r = cands[0] if cands else None
         return dict(r=r, shape=None if r else shape_of(rec['method'], segs), code=rec['code'], ms=rec['ms'], by=who or guess(rec, r), t=rec['t'], host=rec['host'],
-                    at=rec.get('inst') or '', rec=rec, cands=cands if len(cands) > 1 else None)
+                    at=rec.get('inst') or '', rec=rec, cands=cands if len(cands) > 1 else None, n=rec.get('n', 1))
 
     def report(doc, skipped):
         bad = sum(n for r in doc['routes'] for c, n in r['codes'].items() if is_bad(int(c), args.abnormal))
@@ -2139,7 +2384,7 @@ def cmd_ingest(cfg, args):
             return [f'  추이는 쌓지 못했습니다 ({type(e).__name__}). 실측 응답은 그대로 적었습니다.']
 
     if not args.follow:
-        recs, skipped, capture, heads = [], 0, bool(args.capture), {}
+        recs, skipped, capture, heads, tables_ = [], 0, bool(args.capture), {}, {}
         for p in args.logs:
             if is_har(p):
                 capture = True
@@ -2147,11 +2392,17 @@ def cmd_ingest(cfg, args):
                 recs += [stamp(rec, p) for rec in load_har(p, rt_cfg.get('client_header', ''))]
                 continue
             heads[p] = b'' if p == '-' else head_of(p)
-            fh = sys.stdin if p == '-' else open(p, encoding='utf-8', errors='replace')
+            fh = sys.stdin if p == '-' else open(p, encoding='utf-8-sig', errors='replace')
+            spec, first = None, custom is None
             for line in fh:
                 if p == '-' and len(heads[p]) < 2048:
                     heads[p] += line.encode('utf-8', 'replace')
-                rec = stamp(parse_log_record(line, custom), p)
+                if first and line.strip():                 # 첫 줄이 열 이름이면 표(CSV)다. 건수 열이 있으면 집계본이다
+                    first, spec = False, csv_columns(line)
+                    if spec:
+                        tables_[p] = 'n' in spec['cols']
+                        continue
+                rec = stamp(parse_csv_record(line, spec) if spec else parse_log_record(line, custom), p)
                 if rec is None:
                     skipped += 1 if line.strip() else 0
                 else:
@@ -2159,7 +2410,7 @@ def cmd_ingest(cfg, args):
         events, off, votes = [event(rec) for rec in recs], [], {}
         for e in events:                                   # 같은 경로가 여러 서버에 있어 고르지 못한 요청은, 같은 주소로 간 다른 요청들이 닿은 서버의 것으로 본다
             if e['r'] and not e['cands']:                  # 주소가 없는 접속 로그는 파일 전체를 한 곳의 기록으로 보고 센다
-                votes.setdefault(e['host'], collections.Counter())[e['r']['sys']] += 1
+                votes.setdefault(e['host'], collections.Counter())[e['r']['sys']] += e['n']
         for e in events:
             v = votes.get(e['host']) if e['cands'] else None
             r = max(e['cands'], key=lambda c: v.get(c['sys'], 0)) if v else None
@@ -2176,10 +2427,15 @@ def cmd_ingest(cfg, args):
                 events = [e for e in events if e['host'] not in gone]
         if args.last:
             events = events[-args.last:]
-        doc = runtime_summary(len(table), events, source, f'{len(events)}건' + (' (마지막)' if args.last else ''), args.abnormal, steps=capture, off_hosts=off)
+        doc = runtime_summary(len(table), events, source, f"{sum(e['n'] for e in events)}건" + (' (마지막)' if args.last else ''), args.abnormal, steps=capture, off_hosts=off)
+        if any(tables_.values()):
+            doc['aggregated'] = True                       # 건수로 받은 기록이 들어 있다: 걸린 시간과 요청의 순서는 없다
         write_atomic(rpath, json.dumps(doc, ensure_ascii=False, indent=1))
+        if tables_:
+            rows = len([1 for rec in recs if rec['src'] in tables_])
+            print(f"표로 읽었습니다: {'집계본 (한 줄이 여러 요청)' if any(tables_.values()) else '한 줄이 요청 하나'} · {rows}줄")
         report(doc, skipped)
-        now, by_source = time.time(), {head_fingerprint(heads[p]): trend_source() for p in args.logs}
+        now, by_source = time.time(), {head_fingerprint(heads[p]): dict(trend_source(), agg=bool(tables_.get(p))) for p in args.logs}
         for e in events:
             trend_add(by_source[head_fingerprint(heads[e['rec']['src']])], e, args.abnormal, now)
         print('\n'.join(keep_trend(by_source) + [f'{rpath} 에 적었습니다. 열려 있는 화면은 10초 안에 반영합니다.']))
@@ -2410,6 +2666,13 @@ def cmd_report(cfg, args):
     if isinstance(tr, dict):
         L += ['', '추이 (개수만)', f"  쌓은 기록 {tr.get('sources', 0)} · 시간별 묶음 {len((tr.get('hours') or {}).get('all') or [])} · 일별 묶음 {len((tr.get('days') or {}).get('all') or [])}"
               f" · 오류가 난 API {len(tr.get('routes') or [])} · 견준 것 {len(tr.get('changes') or [])} · 시각 없는 요청 {tr.get('undated', 0)}"]
+    ch = read(CHANGES_FILE)
+    if isinstance(ch, dict):
+        srcs = [v for v in (ch.get('sources') or {}).values() if isinstance(v, dict)]
+        L += ['', '최근 변경 (개수만)', f"  커밋 {len(ch.get('commits') or [])} · 커밋이 건드린 지도 안 파일 {sum(len(v) for v in (ch.get('files') or {}).values() if isinstance(v, dict))}"
+              f" · git 저장소인 소스 {sum(1 for v in srcs if v.get('git'))}/{len(srcs)}"]
+    if isinstance(rt, dict) and rt.get('aggregated'):
+        L.append('  실측에 건수로 받은 기록(집계본)이 들어 있음')
     try:
         ai = load_ai().public(load_ai().load(folder))
         L += ['', f"AI 연결    {ai.get('provider') or '정하지 않음'} · {'켜짐' if ai.get('on') else '꺼짐'}"]
@@ -2893,7 +3156,7 @@ def make_server(cfg, port=0):
 
         def translate_path(self, path):
             name = path.split('?')[0].split('#')[0].lstrip('/')
-            if name in ('atlas-data.json', 'atlas-manifest.json', 'atlas-notes.json', 'atlas-runtime.json', TREND_FILE):
+            if name in ('atlas-data.json', 'atlas-manifest.json', 'atlas-notes.json', 'atlas-runtime.json', TREND_FILE, CHANGES_FILE):
                 return os.path.join(live, name)
             return super().translate_path(path)
 
@@ -2989,6 +3252,7 @@ def main():
     p.add_argument('--from', dest='from_'); p.add_argument('--caller', action='append'); p.add_argument('--capture', action='store_true'); p.add_argument('--instance', action='append')
     p.add_argument('--every', type=float, default=3); p.add_argument('--last', type=int); p.add_argument('--abnormal', type=int, default=400); p.add_argument('--regex')
     p.add_argument('--strip-prefix', action='append'); p.add_argument('--label'); p.add_argument('--clear', action='store_true'); p.add_argument('--clear-trend', action='store_true')
+    p.add_argument('--watch', action='store_true')
     p = sub.add_parser('doctor'); p.add_argument('--quick', action='store_true'); p.add_argument('--env', action='store_true')
     p = sub.add_parser('report'); p.add_argument('--last', type=int, default=10)
     args = ap.parse_args()

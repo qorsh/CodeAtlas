@@ -813,5 +813,174 @@ with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as src:
     t = tr()
     check('따라 읽는 동안 들어온 줄도 쌓인다 (따라 읽은 한 번이 기록 하나)', t['sources'] == 2 and [r[1:] for r in t['days']['all'] if r[1] == 22] == [[22, 0, 6, 2]] and '쌓은 기록 2개' in out, (t['sources'], t['days']['all'], out))
 
+# 16) 집계본과 표(CSV): 인프라를 맡은 쪽이 낱줄 로그 대신 '시각 × API × 상태 코드 × 건수' 표만 넘겨줄 때
+#   · 시각은 UTC 로 적혀 있다(열 이름에 UTC). 읽는 컴퓨터의 시간대로 옮겨 쌓아야 한다.
+#   · 기간을 겹쳐 뽑는 것이 보통이다. 겹친 시간은 두 번 세지 않아야 한다.
+# 17) 기록 폴더: 받은 기록을 한 폴더에 넣어 두면 새로 들어온 것만 알아서 읽는다
+print('집계본: 건수로 받은 기록')
+with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as src:
+    import shutil
+    import time
+    cfg = os.path.join(ws, 'atlas.config.json')
+    atlas(cfg, 'init', 'link-check-agg')
+    atlas(cfg, 'add', os.path.join(REPO, 'fixtures', 'booking'))
+    atlas(cfg, 'sync', '--no-fetch')
+    cmd = lambda *a: [sys.executable, os.path.join(REPO, 'atlas', 'atlas.py'), '--config', cfg, *a]
+    zone = {**os.environ, 'TZ': 'Asia/Seoul'}
+
+    def ingest(*a):
+        r = subprocess.run(cmd('ingest', *a), capture_output=True, text=True, env=zone)
+        if r.returncode:
+            raise SystemExit(f"ingest {' '.join(a)} 실패\n{r.stdout}\n{r.stderr}")
+        return r.stdout
+    rpath, tpath, spath = os.path.join(ws, 'atlas-runtime.json'), os.path.join(ws, 'atlas-trend.json'), os.path.join(ws, 'atlas-store', 'trend.json')
+    rt, tr = lambda: json.load(open(rpath, encoding='utf-8')), lambda: json.load(open(tpath, encoding='utf-8'))
+    codes = lambda: {r['route']: r['codes'] for r in rt()['routes']}
+    HEAD, LIST, ONE, NEW = 'HourUtc,Method,Path,Status,Host,Count', 'GET /api/bookings', 'GET /api/bookings/{booking_id}', 'POST /api/bookings'
+
+    def rows(day, hours, bad_from=None):
+        out = []
+        for hh in hours:
+            t = f'2026-11-{day:02d} {hh:02d}:00:00'
+            out += [f'{t},GET,/api/bookings,200,api.booking.example,60', f'{t},GET,/api/bookings/31?token=agg-secret,404,api.booking.example,2']
+            out += [f'{t},POST,/api/bookings,500,api.booking.example,9', f'{t},POST,/api/bookings,201,api.booking.example,3'] if bad_from is not None and hh >= bad_from else [f'{t},POST,/api/bookings,201,api.booking.example,12']
+        return out
+    a1, a2 = os.path.join(src, 'agg-1129.csv'), os.path.join(src, 'agg-1130.csv')
+    open(a1, 'w', encoding='utf-8').write('﻿' + '\n'.join([HEAD] + rows(29, range(0, 10))) + '\n')
+    open(a2, 'w', encoding='utf-8').write('\n'.join([HEAD] + rows(29, range(6, 10)) + rows(30, range(0, 6), bad_from=2)) + '\n')      # 첫째 날의 뒤쪽 4시간과 겹친다
+    out = ingest(a1)
+    d, t = rt(), tr()
+    check('건수 열이 있는 표는 한 줄을 그 건수만큼 센다', d['total'] == 740 and d['matched'] == 740 and codes() == {LIST: {'200': 600}, ONE: {'404': 20}, NEW: {'201': 120}}
+          and d.get('aggregated') is True and '집계본' in out, (d['total'], codes(), out))
+    check('열 이름에 UTC 라고 적힌 시각은 읽는 컴퓨터의 시간대로 옮겨 쌓는다', (t['first'], t['last']) == ('2026-11-29T09', '2026-11-29T18'), (t['first'], t['last']))
+    check('받은 주소 열이 있으면 주소별로 나뉜다', d.get('instances') == {'api.booking.example': 740}, d.get('instances'))
+    out = ingest(a2)
+    t = tr()
+    both = [[28, 740, 0, 0, 20], [29, 444, 0, 36, 12]]
+    check('기간이 겹치는 집계본을 이어 읽어도 겹친 시간을 두 번 세지 않는다', t['days']['all'] == both and t['sources'] == 2, t['days']['all'])
+    new = {(c['route'], c['k']): c for c in t['changes']}.get((NEW, 'srv')) or {}
+    check('집계본만으로도 언제부터 났는지를 가린다', new.get('st') == 'new' and new.get('first') == '2026-11-30T11' and new.get('clean') == 144 and '새로 생김' in out, (new, out))
+    ingest(a2)
+    check('같은 집계본을 다시 읽어도 그대로다', tr()['days']['all'] == both, tr()['days']['all'])
+    blob = open(rpath, encoding='utf-8').read() + open(tpath, encoding='utf-8').read() + open(spath, encoding='utf-8').read()
+    check('표에 적힌 쿼리 문자열은 결과에 남지 않는다', 'agg-secret' not in blob and 'token' not in blob)
+
+    one = os.path.join(src, 'rows.csv')
+    open(one, 'w', encoding='utf-8').write('\n'.join(['TimeGenerated [UTC];CsMethod;CsUriStem;ScStatus;TimeTaken', '2026-12-01 01:00:05;GET;/api/bookings;200;31', '2026-12-01 01:00:09;POST;/api/bookings;500;120',
+                                                      'not a row', '2026-12-01 01:00:11;GET;/api/bookings/7;404;12']) + '\n')
+    out = ingest(one)
+    d = rt()
+    check('건수 열이 없는 표는 한 줄을 요청 하나로 읽고 걸린 시간도 읽는다', d['total'] == 3 and not d.get('aggregated') and '한 줄이 요청 하나' in out and '알아보지 못한 줄 1' in out
+          and {r['route']: r.get('p95') for r in d['routes']} == {NEW: 120.0, ONE: 12.0, LIST: 31.0} and tr()['last'] == '2026-12-01T10', (d['total'], d['routes'], out))
+    dep = os.path.join(src, 'calls.csv')
+    T = '2026-12-01 03:00:00'
+    open(dep, 'w', encoding='utf-8').write('\n'.join(['HourUtc,Caller,Request,ResultCode,Count', f'{T},booking-web,GET /api/bookings,200,40', f'{T},booking-web,POST /api/bookings,0,4', f'{T},booking-web,TRACE /api/bookings,200,4',
+                                                      f'{T},booking-web,GET /api/bookings,abc,4', f'not-a-time,booking-web,GET /api/bookings,200,4', f'{T},booking-web,GET /api/bookings,200,0']) + '\n')
+    out = ingest(dep)
+    d = rt()
+    check("'메서드 경로'가 한 칸에 든 열을 읽고, 부른 쪽 열의 이름이 시스템 이름과 같으면 그 시스템으로 적는다", d.get('callers') == {'booking-web': 44} and codes().get(LIST) == {'200': 40}, (d.get('callers'), codes()))
+    check('상태 코드 0 은 응답 없음으로 센다', codes().get(NEW) == {'0': 4} and '응답 없음 4건' in out, (codes(), out))
+    check('메서드 · 상태 코드 · 시각 · 건수를 읽지 못한 줄은 버리고 몇 줄인지 알려 준다', d['total'] == 44 and '알아보지 못한 줄 4' in out, (d['total'], out))
+
+    print('기록 폴더: 새 파일만 알아서 읽기')
+    ingest('--clear-trend')
+    box, now = os.path.join(src, 'inbox'), time.time()
+    os.makedirs(box)
+
+    def drop(name, text, age):
+        """폴더에 파일을 넣는다. age 초 전에 들어온 것으로 해 둔다."""
+        p = os.path.join(box, name)
+        open(p, 'w', encoding='utf-8').write(text)
+        os.utime(p, (now - age, now - age))
+        return p
+    drop('agg-1129.csv', open(a1, encoding='utf-8').read(), 300)
+    drop('broken.har', '{"log": 읽을 수 없는 파일', 200)
+    late = drop('agg-1130.csv', open(a2, encoding='utf-8').read(), 100)
+    drop('.hidden', HEAD + '\n', 50)
+    drop('receiving.csv.part', open(a1, encoding='utf-8').read(), 50)
+    out = ingest(box)
+    check('폴더를 주면 안의 파일을 들어온 순서대로 하나씩 읽는다', 0 <= out.find('agg-1129.csv') < out.find('agg-1130.csv') and '새로 읽은 파일 3개' in out, out)
+    check('지도에 얹는 실측은 가장 나중 파일의 것이고, 추이에는 모두 쌓인다', rt()['source'] == 'agg-1130.csv' and tr()['days']['all'] == both, (rt()['source'], tr()['days']['all']))
+    check('읽지 못하는 파일이 섞여 있어도 나머지를 읽는다', '읽지 못했습니다' in out and 'broken.har' in out, out)
+    check('숨김 파일과 받는 중인 파일은 읽지 않는다', '.hidden' not in out and 'receiving' not in out, out)
+    out = ingest(box)
+    check('다시 돌리면 이미 읽은 파일은 건너뛴다', '새로 읽을 파일이 없습니다 (이미 읽은 파일 3개)' in out and 'agg-' not in out, out)
+    drop('rows.csv', open(one, encoding='utf-8').read(), 20)
+    out = ingest(box)
+    check('새로 들어온 파일만 읽는다', '새로 읽은 파일 1개 · 이미 읽은 파일 3개' in out and 'rows.csv' in out and 'agg-' not in out, out)
+    open(late, 'a', encoding='utf-8').write('2026-11-30 06:00:00,POST,/api/bookings,500,api.booking.example,5\n')      # 같은 파일이 자랐다
+    os.utime(late, (now - 10, now - 10))
+    out = ingest(box)
+    check('읽은 뒤 바뀐 파일은 다시 읽고, 추이에는 더하지 않고 바꿔 넣는다', '새로 읽은 파일 1개' in out and 'agg-1130.csv' in out and [449, 0, 41, 12] in [r[1:] for r in tr()['days']['all']] and [444, 0, 36, 12] not in [r[1:] for r in tr()['days']['all']], (tr()['days']['all'], out))
+    memo = open(os.path.join(ws, 'atlas-store', 'inbox.json'), encoding='utf-8').read()
+    check('읽은 파일은 지문으로만 기억한다 (파일 이름과 내용을 적지 않는다)', 'agg' not in memo and 'csv' not in memo and 'booking' not in memo and len(json.loads(memo)['seen']) == 4, memo)
+    bad = subprocess.run(cmd('ingest', box, a1), capture_output=True, text=True, env=zone)
+    check('폴더와 파일을 섞어 주면 받지 않는다', bad.returncode != 0 and '기록 폴더는 하나만' in bad.stdout + bad.stderr, bad.stdout + bad.stderr)
+    watch = subprocess.Popen(cmd('ingest', box, '--watch', '--every', '2'), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=zone)
+    try:
+        time.sleep(1.5)
+        open(os.path.join(box, 'agg-1202.csv'), 'w', encoding='utf-8').write(HEAD + '\n2026-12-02 05:00:00,POST,/api/bookings,500,api.booking.example,7\n')
+        seen = False
+        for _ in range(60):
+            time.sleep(0.5)
+            if tr()['last'] == '2026-12-02T14':
+                seen = True
+                break
+        check('--watch 는 끝내지 않고 기다리다가 새로 들어온 파일을 읽는다', seen and watch.poll() is None, (tr()['last'], watch.poll()))
+    finally:
+        watch.terminate()
+        watch.wait(10)
+
+# 18) 최근 변경: 오류가 새로 생겼을 때 "그 무렵 무엇이 바뀌었나"를 보려고, 분석할 때 소스의 최근 커밋을 모아 둔다
+#   · 시험용 프로젝트를 임시 폴더에 복사해 git 저장소로 만들고, 시각을 정해 커밋한다.
+#   · 가져오는 것은 시각 · 해시 · 제목 · 건드린 파일뿐이다. 작성자와 바뀐 내용은 담지 않는다.
+print('최근 변경: 그 무렵 바뀐 코드')
+with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as src:
+    import re
+    repo, now = os.path.join(src, 'booking'), int(time.time())
+    shutil.copytree(os.path.join(REPO, 'fixtures', 'booking'), repo)
+
+    def g(*a, when=None):
+        env = {**os.environ, **({'GIT_AUTHOR_DATE': f'{when} +0900', 'GIT_COMMITTER_DATE': f'{when} +0900'} if when else {})}
+        r = subprocess.run(['git', '-C', repo, '-c', 'user.name=Atlas Tester', '-c', 'user.email=tester@example.invalid', '-c', 'commit.gpgsign=false', *a], capture_output=True, text=True, env=env)
+        if r.returncode:
+            raise SystemExit(f"git {' '.join(a)} 실패\n{r.stdout}\n{r.stderr}")
+    g('init', '-q')
+    g('add', '-A')
+    g('commit', '-q', '-m', '처음 올림', when=now - 40 * 86400)
+    open(os.path.join(repo, 'booking-web', 'src', 'api.ts'), 'a', encoding='utf-8').write('\n// 목록 화면의 문구를 고쳤다\n')
+    open(os.path.join(repo, 'notes.txt'), 'w', encoding='utf-8').write('지도에 올라오지 않는 파일\n')
+    g('add', '-A')
+    g('commit', '-q', '-m', '웹: 목록 화면 문구', when=now - 26 * 3600)
+    open(os.path.join(repo, 'booking-server', 'app', 'routes.py'), 'a', encoding='utf-8').write('\n# 예약 금액 검증을 바꿨다\n')
+    g('commit', '-q', '-am', '예약 등록: 금액 검증 변경', when=now - 3 * 3600)
+    cfg = os.path.join(ws, 'atlas.config.json')
+    cpath = os.path.join(ws, 'atlas-changes.json')
+    atlas(cfg, 'init', 'link-check-changes')
+    atlas(cfg, 'add', repo)
+    out = atlas(cfg, 'sync', '--no-fetch')
+    ch = json.load(open(cpath, encoding='utf-8'))
+    subj = [c['s'] for c in ch['commits']]
+    check('분석할 때 소스의 최근 커밋을 모은다 (새것부터: 시각 · 해시 · 제목)', subj == ['예약 등록: 금액 검증 변경', '웹: 목록 화면 문구'] and ch['commits'][0]['t'] == now - 3 * 3600
+          and all(re.fullmatch(r'[0-9a-f]{7,12}', c['h']) for c in ch['commits']) and '최근 변경: 지난 30일의 커밋 2개' in out, (ch['commits'], out))
+    check('30일이 넘은 커밋은 담지 않는다', '처음 올림' not in subj and ch['days'] == 30, subj)
+    check('커밋이 건드린 파일 가운데 지도에 있는 것만 유닛에 붙인다', ch['files'] == {'booking': {'booking-server/app/routes.py': [0], 'booking-web/src/api.ts': [1]}}, ch['files'])
+    check('커밋이 어느 시스템을 건드렸는지와 파일 수를 적는다', [(c['sys'], c['n']) for c in ch['commits']] == [(['booking-server'], 1), (['booking-web'], 2)], ch['commits'])
+    blob = open(cpath, encoding='utf-8').read()
+    check('작성자와 바뀐 내용은 담지 않는다', 'Atlas Tester' not in blob and 'example.invalid' not in blob and '금액 검증을 바꿨다' not in blob and '문구를 고쳤다' not in blob)
+    plain = os.path.join(src, 'backoffice')
+    shutil.copytree(os.path.join(REPO, 'fixtures', 'backoffice'), plain)
+    atlas(cfg, 'add', plain)
+    atlas(cfg, 'sync', '--no-fetch')
+    ch = json.load(open(cpath, encoding='utf-8'))
+    check('git 저장소가 아닌 소스는 그렇다고 적어 둔다 (바뀌지 않았다고 말하지 않게)', ch['sources'].get('backoffice') == dict(git=False, commits=0) and ch['sources'].get('booking') == dict(git=True, commits=2), ch['sources'])
+    rep = subprocess.run([sys.executable, os.path.join(REPO, 'atlas', 'atlas.py'), '--config', cfg, 'report'], capture_output=True, text=True).stdout
+    check('보고서에는 커밋의 개수만 나온다', '최근 변경 (개수만)' in rep and '커밋 2' in rep and '금액 검증' not in rep and '목록 화면' not in rep, rep[-600:])
+    atlas(cfg, 'site')
+    check('사이트로 내보낼 때 최근 변경도 함께 나간다', os.path.exists(os.path.join(ws, 'site', 'atlas-changes.json')))
+    edit(cfg, lambda d: d.__setitem__('changes', False))
+    atlas(cfg, 'sync', '--no-fetch')
+    check('설정에서 끄면 모으지 않고, 모아 둔 것도 지운다', not os.path.exists(cpath))
+
 print('실패 %d건: %s' % (len(fails), ', '.join(fails)) if fails else '통과')
 sys.exit(1 if fails else 0)

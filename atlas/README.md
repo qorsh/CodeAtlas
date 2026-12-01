@@ -17,6 +17,8 @@ python3 atlas/atlas.py -w <이름> ingest <접속 로그 | ->   # 실제 요청�
 python3 atlas/atlas.py -w <이름> ingest <캡처.har> --from <시스템>   # 앱 쪽에서 잡은 통신 기록: 요청의 순서까지 남긴다
 python3 atlas/atlas.py -w <이름> ingest <로그> --instance <주소>     # 주소가 없는 로그: 어느 인스턴스가 받았는지 알려 준다 ('파일 이름꼴=주소' 로 파일마다)
 python3 atlas/atlas.py -w <이름> ingest --clear-trend    # 쌓아 둔 추이 지우기 (--clear 는 지도에 얹은 실측만 지운다)
+python3 atlas/atlas.py -w <이름> ingest <집계본.csv>     # 첫 줄이 열 이름인 표. 건수 열이 있으면 한 줄을 그 건수만큼 센다
+python3 atlas/atlas.py -w <이름> ingest <폴더> [--watch] # 기록 폴더: 아직 읽지 않았거나 바뀐 파일만 하나씩 읽는다 (--watch 는 새 파일을 기다린다)
 python3 atlas/atlas.py doctor [--quick | --env]           # 자가 점검: 환경 확인 + 시험용 프로젝트로 전체 시험 (작업 공간 없이 돈다)
 python3 atlas/atlas.py -w <이름> report [--last N]         # 알릴 때 붙여 넣을 보고서 (분석 대상의 이름은 가린다)
 ```
@@ -228,9 +230,31 @@ SITTER_SPECS['go'] = dict(
   - 요약은 `hours`(최근 48시간) · `days`(최근 30일)마다 `{"start": 첫 자리의 시각, "n": 자리 수, "all": [[자리, 요청, 응답 없음, 서버 오류, 요청 오류]…]}`, 오류가 난 적이 있는 API 마다 같은 꼴의 `routes[].h` · `routes[].d`, 그리고 `changes` 다. 요청이 없는 자리는 적지 않는다.
   - `changes` 는 API × 오류 종류마다 최근 24시간(`recent`: [오류, 요청])을 그 전(`before`)과 견준 것이다: `st` 는 `new`(최근에 처음 나타났고 그 전에 정상 요청이 있었다. `clean` 이 그 수) · `first`(견줄 이전 요청이 없다) · `up`(비율 두 배 이상, 3건 이상) · `same` · `down`(절반 이하) · `gone`(최근 요청은 모두 정상) · `idle`(최근 요청 없음), `first` · `last` 는 그 오류를 처음 · 마지막으로 본 시각이다.
   - 시각이 없거나 읽는 때보다 하루 넘게 앞선 줄은 읽은 때의 것으로 넣고 `undated` 에 센다. 쌓는 것은 횟수뿐이다(주소, 부른 쪽, 파일 이름은 들어가지 않는다). 로컬 서버의 `POST /api/trend-clear` 와 `ingest --clear-trend` 가 둘 다 지운다. `site` 는 `atlas-trend.json` 이 있으면 함께 내보낸다.
+- **표(CSV)**: 첫 줄이 열 이름이면 표로 읽는다(`csv_columns` · `parse_csv_record`). 구분 글자는 쉼표 · 탭 · 세미콜론이고, 열 이름은 소문자로 바꿔 글자와 숫자만 남긴 뒤 `CSV_KEYS` 와 견준다(끝의 `utc` · `localtime` 은 떼고 견준다).
+  - 상태 코드 열과, 경로 열 또는 `GET /x` 꼴이 든 열(`request` · `name` · `operationname`)이 있어야 표로 본다. 메서드가 HTTP 메서드가 아니거나, 상태 코드가 `0` · 세 자리 숫자가 아니거나, 시각 열이 있는데 읽지 못한 줄은 버린다.
+  - 건수 열(`count` · `requests` · `requestcount` · `hits` · `cnt`)이 있으면 집계본이다. 사건마다 `n` 이 붙어 실측 요약과 추이가 그만큼 세고, 요약에 `"aggregated": true` 가 붙는다. 걸린 시간 열은 건수 열이 없을 때만 읽는다(밀리초).
+  - 시각 열의 이름이 `utc` 로 끝나면 시간대 없는 시각을 UTC 로 읽는다(`parse_time(v, utc=True)`). 부른 쪽 열(`caller` · `client` · `from` · `app`)의 값은 규칙에 맞춰 보고, 맞는 규칙이 없으면 시스템의 id · 이름과 같은지 본다. 받은 주소 열(`host` · `cshost` · `target`)은 `|` 앞까지만 쓴다.
+  - 집계본은 추이 저장소에 `"agg": 1` 로 적힌다. 새 집계본을 넣을 때, 먼저 읽은 집계본에 있던 같은 "시각 · API" 칸은 뺀다(`trend_save`). 낱줄 기록과는 견주지 않는다.
+- **기록 폴더**(`ingest_folder`): 폴더의 파일을 고친 시각 순으로 하나씩 `ingest_files` 에 넘긴다. 읽은 파일은 `atlas-store/inbox.json` 에 `{"seen": {sha256(앞머리 2KB + 이름)의 앞 20자: [크기, 고친 시각]}}` 로 적고, 같은 값이면 건너뛴다. 폴더에서 사라진 파일은 잊는다. 이름이 `.` · `~` 로 시작하거나 `.part` · `.tmp` · `.crdownload` · `.download` · `.partial` · `.lock` · `.swp` 로 끝나는 파일과 빈 파일은 보지 않는다. `--watch` 는 `--every`(2초 이상)마다 다시 보고, 2초 안에 고쳐진 파일은 다음 차례로 미룬다. 파일 하나가 실패해도 나머지를 읽는다. 폴더는 하나만 받고 `--follow` 와 함께 쓰지 않는다.
 - 같은 경로가 여러 서버에 있을 때: 부른 쪽을 알면 그 시스템이 코드에서 부르는 서버의 것을, 모르면 같은 주소(주소가 없는 로그는 그 입력 전체)의 다른 요청이 닿은 서버의 것을 고른다. 서버 구성(`infra`)이나 시스템에 적은 주소로 온 요청은 그 뒤에 있는 서버의 API 에만 맞추고, `path`·`prefix` 는 떼고 맞춘다.
 - 형식을 자동으로 못 알아보면 설정 파일에 `"runtime": {"regex": "…", "strip_prefix": ["/v1"]}` 를 적어 두고 쓴다.
 - 다른 출처(APM, 게이트웨이 통계)의 숫자를 얹고 싶으면 위 모양의 파일을 직접 만들어 결과 파일 옆에 두면 된다.
+
+## 최근 변경: `atlas-changes.json`
+
+`sync` 는 분석을 마친 뒤 소스마다 `git log --since=30.days.ago --no-merges --relative --name-only` 를 한 번 돌려, 최근 커밋이 건드린 파일을 모은다(`recent_changes`). 읽기만 하고, 실패해도 분석은 끝까지 간다(오류 기록에 `sync:changes` 로 남는다).
+
+```json
+{"generated": "2026-12-01T09:00:00", "days": 30, "tz": "+0900", "sources": {"booking": {"git": true, "commits": 2}},
+ "commits": [{"t": 1796001600, "h": "a1b2c3d", "s": "커밋 제목 한 줄", "src": "booking", "sys": ["booking-server"], "n": 1}],
+ "files": {"booking": {"booking-server/app/routes.py": [0]}}}
+```
+
+- `commits` 는 새것부터다. `t` 는 커밋한 시각(epoch 초), `sys` 는 그 커밋이 건드린 시스템(시스템의 `roots` 아래 파일이 있을 때), `n` 은 그 소스 안에서 건드린 파일 수다. 작성자와 바뀐 내용은 읽지 않는다.
+- `files` 에는 지도에 유닛으로 올라온 파일만 담는다(소스 → 파일 → `commits` 의 자리, 파일마다 12개까지). 유닛의 `src` · `file` 로 찾는다.
+- git 저장소가 아닌 소스는 `"git": false` 로 적는다. 화면은 그런 소스의 코드를 두고 "바뀌지 않았다"고 말하지 않는다.
+- 화면은 추이의 `new` · `first` 마다, 처음 나타난 시각의 앞 48시간 ~ 뒤 1시간에 그 요청이 거치는 유닛(멤버의 `c` 를 4단계, `h` 를 2단계까지 따라간다)을 건드린 커밋을 찾는다. `generated` 가 그 시각보다 앞이면 모른다고 알린다.
+- 설정에 `"changes": false` 를 적으면 모으지 않고 있던 파일도 지운다. `site` 는 이 파일이 있으면 함께 내보내고, `report` 에는 개수만 나온다. AI 에는 보내지 않는다.
 
 ## 여럿이 함께 쓸 때
 

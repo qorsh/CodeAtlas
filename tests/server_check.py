@@ -396,6 +396,18 @@ with tempfile.TemporaryDirectory() as ws:
     code, out = post('trend-clear')
     check('추이 지우기: 쌓아 둔 것과 요약을 지우고, 지도에 얹은 실측은 그대로 둔다', code == 200 and out.get('ok') is True and not os.path.exists(tp) and not os.path.exists(sp) and os.path.exists(rtp) and status('atlas-trend.json') == 404, (code, out))
 
+    print('집계본: 화면에서 올린 표')
+    code, out = upload('집계본.csv', 'HourUtc,Method,Path,Status,Count\n2026-12-01 01:00:00,GET,/api/orders/7,200,30\n2026-12-01 01:00:00,GET,/api/orders/7,500,6\n'.encode())
+    job = finished()
+    rt = json.load(open(rtp, encoding='utf-8')) if os.path.exists(rtp) else {}
+    check('화면에서 올린 집계본도 한 줄을 그 건수만큼 센다', code == 200 and job['rc'] == 0 and rt.get('total') == 36 and rt.get('aggregated') is True and any(r['codes'] == {'200': 30, '500': 6} for r in rt.get('routes', []))
+          and os.path.exists(tp), (code, job['log'][-4:], rt.get('total')))
+
+    print('최근 변경: 화면에 내주기')
+    code, served = req('atlas-changes.json')
+    check('분석할 때 모은 최근 변경을 화면 쪽 주소로 내준다', code == 200 and isinstance(served.get('commits'), list) and set(served.get('sources', {})) == {s['name'] for s in json.load(open(cfg_path, encoding='utf-8'))['sources']}, (code, served.get('sources')))
+    check('기록 폴더에서 읽은 파일을 기억해 두는 곳은 내주지 않는다', status('atlas-store/inbox.json') == 404 and status('inbox.json') == 404)
+
     mock.shutdown()
     httpd.shutdown()
 

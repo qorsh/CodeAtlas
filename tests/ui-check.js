@@ -438,6 +438,42 @@ setTimeout(() => { console.log(out.join('\n')); console.log('시간 초과'); do
   await tap('#rtbox [data-act="rt-list"]'); await sleep(500);
   ok('오류 현황의 줄마다 언제부터인지가 붙는다', (t => t.includes('추이 서버 오류 새로 생김(11/30 11시부터)') && t.includes('추이 요청 오류 평소 수준(11/29 08시부터)'))(await text('#trace')), (await text('#trace')).slice(0, 600));
   await ev(`document.querySelector('#trace [data-act="clear"]').click()`); await sleep(300);
+  // 7j) 최근 변경: 새로 생긴 오류 옆에, 그 무렵 그 요청이 거치는 코드를 건드린 커밋이 붙는다
+  //   커밋 목록은 지어낸 것을 작업 공간에 적어 넣는다(분석이 git 에서 모으는 꼴은 link_check 가 본다). 예약 등록이 11/30 11시부터 실패한다(7i).
+  const sec = s => Math.floor(Date.parse(s) / 1000), chFile = path.join(ws, 'atlas-changes.json');
+  const chDoc = (when, made) => ({generated:made, days:30, tz:'+0900', sources:{booking:{git:true, commits:3}},
+    commits:[{t:sec(when), h:'a1b2c3d', s:'예약 등록: 금액 검증 변경', src:'booking', sys:['booking-server'], n:1},
+             {t:sec('2026-11-27T15:00:00+09:00'), h:'d4e5f6a', s:'웹: 목록 화면 문구', src:'booking', sys:['booking-web'], n:2},
+             {t:sec('2026-11-20T09:00:00+09:00'), h:'0a1b2c3', s:'예약 서버: 로그 정리', src:'booking', sys:['booking-server'], n:1}].sort((a, b) => b.t - a.t).map(c => c),
+    files:{}});
+  const putChanges = async (when, made) => { const d = chDoc(when, made), at = s => d.commits.findIndex(c => c.s === s);
+    d.files = {booking:{'booking-server/app/routes.py':[at('예약 등록: 금액 검증 변경'), at('예약 서버: 로그 정리')].sort((a, b) => a - b), 'booking-web/src/api.ts':[at('웹: 목록 화면 문구')]}};
+    fs.writeFileSync(chFile, JSON.stringify(d)); await ev('__T.checkChanges()'); await sleep(300); };
+  await putChanges('2026-11-30T10:20:00+09:00', '2026-12-01T09:00:00');
+  ok('커밋 목록을 읽어, 커밋이 건드린 파일의 유닛에 붙인다', await ev(`!!__T.CHG && __T.CHG.commits.length === 3 && __T.CHG.byUnit.size === 2`), await ev(`JSON.stringify(__T.CHG && [__T.CHG.commits.length, __T.CHG.byUnit.size])`));
+  await tap('#rtbox [data-act="trend"]'); await sleep(600);
+  const np = await text('#trace');
+  ok('새로 생긴 오류에 그 무렵 바뀐 코드가 붙는다 (처음 나타나기 앞 48시간의 커밋)', np.includes('그 무렵 바뀐 코드 1건 · 11/30 10:20 예약 등록: 금액 검증 변경'), np.slice(0, 900));
+  ok('늘 나던 오류와 멎은 오류에는 붙이지 않는다', (np.match(/그 무렵 바뀐 코드/g) || []).length === 1 && !np.includes('바뀌지 않았습니다'), np.slice(0, 1400));
+  await snap('14a-changes-trend');
+  await tap('#trace .step[data-u]'); await sleep(600);
+  const ci = await text('#insp');
+  ok('API 설명에 그 요청이 거치는 코드의 최근 변경이 나온다 (부르는 쪽의 커밋은 빼고)', ci.includes('거치는 코드의 최근 변경') && ci.includes('예약 등록: 금액 검증 변경') && ci.includes('예약 서버: 로그 정리') && !ci.includes('웹: 목록 화면 문구')
+     && ci.includes('배포된 시각은 아닙니다'), ci.slice(0, 900));
+  ok('유닛 설명에도 그 파일의 최근 변경이 나온다', await ev(`[...document.querySelectorAll('#insp h3')].some(h => /^최근 변경/.test(h.textContent) && /커밋 2건/.test(h.textContent))`), ci.slice(0, 400));
+  await ev(`(() => { const h = [...document.querySelectorAll('#insp h3')].find(e => e.textContent.startsWith('거치는 코드')); if (h) h.scrollIntoView({block:'center'}); })()`); await snap('14b-changes-inspector');
+  await tap('#insp [data-act="handoff"]'); await sleep(300);
+  const cn = await ev(`(document.querySelector('#insp pre.copyable') || {}).textContent || ''`);
+  ok('전달용 글에 그 무렵 바뀐 코드가 들어간다', cn.includes('그 무렵 바뀐 코드 (오류가 처음 나타나기 앞 48시간') && cn.includes('11/30 10:20  a1b2c3d  예약 등록: 금액 검증 변경') && !cn.includes('로그 정리'), cn);
+  const card = await ev(`(() => { const u = __T.UNITS.find(u => u.sys === 'booking-server' && u.m.some(m => m.route === 'POST /api/bookings')); return __T.unitCard(u, 40, []); })()`);
+  ok('AI 에 보내는 구조 정보에 언제부터인지가 들어가고, 커밋의 제목은 들어가지 않는다', card.includes('추이: 서버 오류 · 새로 생김 · 11/30 11시부터') && !card.includes('금액 검증') && !card.includes('a1b2c3d'), card);
+  await putChanges('2026-11-25T10:20:00+09:00', '2026-12-01T09:00:00');
+  ok('그 무렵의 커밋이 없으면 코드는 바뀌지 않았다고 알린다', (await text('#trace')).includes('그 앞 48시간 동안 이 길의 코드는 바뀌지 않았습니다(커밋 기준)'), (await text('#trace')).slice(0, 900));
+  await putChanges('2026-11-25T10:20:00+09:00', '2026-11-30T09:00:00');
+  ok('마지막 분석이 그 오류보다 앞이면 바뀌지 않았다고 하지 않고 모른다고 알린다', (t => t.includes('마지막 분석이 이 오류보다 앞이라') && !t.includes('바뀌지 않았습니다'))(await text('#trace')), (await text('#trace')).slice(0, 900));
+  fs.rmSync(chFile); await ev('__T.checkChanges()'); await sleep(300);
+  ok('커밋 목록이 없으면 붙이지 않는다', await ev('!__T.CHG') && !(await text('#trace')).includes('그 무렵') && !(await text('#insp')).includes('최근 변경'));
+  await ev(`document.querySelector('#trace [data-act="clear"]').click()`); await sleep(300);
   kst('ingest', '--clear'); kst('ingest', '--clear-trend'); await ev('__T.checkRuntime()'); await sleep(300);
   if (await ev('__T.state.nav')){ await tap('#level .lvnav'); await sleep(300); }
 

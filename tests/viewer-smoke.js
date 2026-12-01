@@ -6,7 +6,7 @@ const fs = require('fs'), path = require('path');
 const [htmlPath, dataDir] = process.argv.slice(2);
 if (!htmlPath || !dataDir){ console.error('사용법: node tests/viewer-smoke.js code-atlas.html <데이터 폴더>'); process.exit(2); }
 let js = fs.readFileSync(htmlPath, 'utf8').match(/<script>\n([\s\S]*)<\/script>/)[1];
-js = js.replace(/\n\}\)\(\);\s*$/, `\nglobalThis.__T = {cam, state, load, runScenario, runFreeSearch, selectUnit, runImpact, fitAll, search, draw, clearAll, showAbnormal, showTrend, trendPick, trendGrid, responseExits, show, get RT(){return RT}, get TREND(){return TREND},
+js = js.replace(/\n\}\)\(\);\s*$/, `\nglobalThis.__T = {cam, state, load, runScenario, runFreeSearch, selectUnit, runImpact, fitAll, search, draw, clearAll, showAbnormal, showTrend, trendPick, trendGrid, responseExits, show, checkChanges, get RT(){return RT}, get TREND(){return TREND}, get CHG(){return CHG},
   get SCENARIOS(){return SCENARIOS}, get NOTES(){return NOTES}, get UNITS(){return UNITS}, get EDGES(){return EDGES}, get SYSL(){return SYSL}, get MODS(){return MODS},
   get WORLD(){return WORLD}, get fitZ(){return fitZ}, get vis(){return vis}};\n})();`);
 const ctxStub = () => new Proxy({}, { get(t, k){ if (k in t) return t[k]; if (k === 'measureText') return s => ({width: String(s).length*6});
@@ -77,6 +77,12 @@ eval(js);
     for (const c of R.changes.slice(0, 20)){ T.selectUnit(c.u, c.mi, false); if (!/추이 <em>/.test(els['#insp'].innerHTML)) throw new Error('설명 패널에 추이가 없다: ' + c.route); }
     T.clearAll(); if (T.state.trend) throw new Error('추이 보기가 닫히지 않았다');
   } else console.log('추이 파일 없음 (atlas-trend.json)');
+  await T.checkChanges();
+  if (T.CHG && T.CHG.byUnit.size){          // 최근 변경: 커밋이 건드린 유닛의 설명에 그 커밋이 나온다
+    console.log(`최근 변경: 커밋 ${T.CHG.commits.length}개 · 커밋이 붙은 유닛 ${T.CHG.byUnit.size}개`);
+    for (const ui of [...T.CHG.byUnit.keys()].slice(0, 20)){ T.selectUnit(ui, null, false); if (!/최근 변경 <em>/.test(els['#insp'].innerHTML)) throw new Error('설명 패널에 최근 변경이 없다: ' + T.UNITS[ui].name); }
+    T.clearAll();
+  } else console.log('최근 변경 없음 (atlas-changes.json 이 없거나 지도 안 파일을 건드린 커밋이 없다)');
   const words = [...new Set(T.UNITS.filter(u => u.file).slice(0, 400).map(u => u.name))].filter((_, i) => i % 97 === 0).slice(0, 5);
   for (const w of words){ const h = T.search(w, 8); if (!h.some(x => T.UNITS[x.u].name === w)) throw new Error('이름으로 찾지 못했다: ' + w + ' → ' + h.map(x => T.UNITS[x.u].name).join(', ')); }
   T.runFreeSearch('로그인 오류'); step(40); T.draw(clock += 16); T.clearAll();
