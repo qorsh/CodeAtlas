@@ -31,7 +31,7 @@
 | `code-atlas.html` | 지도 화면. 파일 하나로 된 뷰어이고, 옆에 놓인 `atlas-data.json` 을 읽는다. 어떤 제품의 내용도 들어 있지 않다 |
 | `atlas/` | 분석기. `atlas.py`(명령줄), `langs/`(언어 어댑터), `engine/`(공통 엔진), `rules/`(프레임워크 규칙 팩). 자세한 설명은 [atlas/README.md](atlas/README.md) |
 | `fixtures/shop/` | 시험용 가짜 프로젝트(Java Spring, Python FastAPI, Go net/http, React, Kotlin Retrofit) |
-| `tests/` | 뷰어 연기 시험, 실제 브라우저 화면 찍기, 파서 비교, 반출 검사 |
+| `tests/` | 뷰어 연기 시험, 실제 브라우저 화면 찍기, 파서 비교, 반출 검사. 기능별 테스트케이스 목록은 [tests/TESTCASES.md](tests/TESTCASES.md) |
 | `requirements-parsers.txt` | 선택 설치(tree-sitter). 없어도 동작한다 |
 | `requirements-ai.txt` | 선택 설치(Claude 공식 SDK). AI 연결을 Claude 방식으로 쓸 때만 필요하다 |
 | `workspaces/` | 분석 대상별 작업 공간. **git 에서 제외된다** (아래 참고) |
@@ -343,7 +343,15 @@ python3 atlas/atlas.py -w myproduct report
 python3 atlas/atlas.py doctor
 ```
 
-아래 시험을 한 번에 돌리고 결과를 모아 준다(위 "문제가 생겼을 때" 참고). 하나씩 돌리려면 다음과 같다.
+아래 시험을 한 번에 돌리고 결과를 모아 준다(위 "문제가 생겼을 때" 참고).
+
+기능별로 무엇을 확인하는지는 [tests/TESTCASES.md](tests/TESTCASES.md) 에 목록으로 있다. 시험 파일에서 뽑아 만든 것이라, 기능을 더하면 시험을 더한 뒤 목록을 다시 만든다. `--check` 는 목록이 시험과 같은지만 본다.
+
+```bash
+python3 tests/list_cases.py
+```
+
+시험을 하나씩 돌리려면 다음과 같다.
 
 ```bash
 node tests/viewer-smoke.js code-atlas.html workspaces/shop
