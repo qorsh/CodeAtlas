@@ -337,6 +337,46 @@ with tempfile.TemporaryDirectory() as ws:
         code2, out2 = post('ai', dict(prompt='x'))
         check('Claude 방식인데 SDK 가 없으면 설치 방법을 알린다', code == 200 and not out['ai']['on'] and 'requirements-ai.txt' in out['ai']['why'] and code2 == 409 and out2.get('code') == 'no_sdk', (out, out2))
         print('  (anthropic 패키지가 없어 Claude 형식 요청 시험은 건너뜀)')
+    print('기록 올리기: 화면에서 고른 파일 읽기')
+    import glob
+    import urllib.parse
+
+    def upload(name, data, frm='', inst='', tok=None, length=None):
+        r = urllib.request.Request(url + 'api/ingest-file', data=data, method='POST')
+        for k, v in (('Content-Type', 'application/octet-stream'), ('X-Atlas-Token', token if tok is None else tok), ('X-Atlas-Name', urllib.parse.quote(name)),
+                     ('X-Atlas-From', urllib.parse.quote(frm)), ('X-Atlas-Instance', urllib.parse.quote(inst))):
+            r.add_header(k, v)
+        if length:
+            r.add_header('Content-Length', str(length))
+        try:
+            with urllib.request.urlopen(r, timeout=20) as f:
+                return f.status, json.loads(f.read() or b'{}')
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b'{}')
+
+    def finished():
+        for _ in range(200):
+            j = post('job')[1]
+            if not j['running']:
+                return j
+            time.sleep(0.1)
+        return j
+
+    rtp = os.path.join(ws, 'atlas-runtime.json')
+    code, out = upload('앱 캡처 (1).har', open(os.path.join(REPO, 'fixtures', 'shop', 'logs', 'capture-mobile.har'), 'rb').read(), frm='mobile')
+    job = finished()
+    rt = json.load(open(rtp, encoding='utf-8')) if os.path.exists(rtp) else {}
+    check('고른 파일의 내용을 받아 읽는다 (한글 · 공백이 든 이름도)', code == 200 and out.get('started') is True and job['rc'] == 0 and rt.get('matched') == 6 and rt.get('source') == '앱 캡처 (1).har', (code, out, job['log'][-4:]))
+    check('보낸 쪽을 함께 알려 주면 그 시스템의 것으로 적는다', rt.get('callers') == {'mobile': 6}, rt.get('callers'))
+    check('받은 파일은 읽고 나서 지운다 (캡처에는 헤더와 본문의 값이 들어 있다)', not glob.glob(os.path.join(ws, 'atlas-store', 'upload-*')) and 'capture-secret' not in open(rtp, encoding='utf-8').read())
+    code, out = upload('was1.log', b'10.0.0.9 - - [01/Dec/2026:10:00:00 +0900] "GET /api/orders/7 HTTP/1.1" 500 120 "-" "-"\n', inst='was-1.shop.example')
+    job = finished()
+    check('받은 주소를 함께 알려 주면 그 인스턴스의 것으로 적는다', code == 200 and job['rc'] == 0 and json.load(open(rtp, encoding='utf-8')).get('instances') == {'was-1.shop.example': 1}, (code, out, job['log'][-4:]))
+    check('토큰 없이는 올릴 수 없다', upload('x.log', b'GET /x 200\n', tok='')[0] == 403)
+    check('빈 파일은 받지 않는다', (lambda c, o: c == 400 and '비어' in o.get('error', ''))(*upload('x.log', b'')))
+    check('너무 큰 파일은 읽지 않고 터미널 명령을 안내한다', (lambda c, o: c == 400 and '너무 큽니다' in o.get('error', '') and 'ingest' in o.get('error', ''))(*upload('big.har', b'x', length=atlas.UPLOAD_MAX + 1)))
+    check('읽기에 실패해도 받은 파일은 남지 않는다', (upload('broken.har', b'{"log": {"entries": "x"')[0], finished()['rc'] is not None, glob.glob(os.path.join(ws, 'atlas-store', 'upload-*'))) == (200, True, []))
+
     mock.shutdown()
     httpd.shutdown()
 

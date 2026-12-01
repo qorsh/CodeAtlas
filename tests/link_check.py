@@ -708,5 +708,21 @@ with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as src:
     check('주소가 아주 많으면 요청이 많은 곳만 따로 적고 나머지는 모은다', len(d['instances']) == 41 and d['instances'].get('*') == 5 and list(d['instances'])[0] == 't7.tenant.example'
           and list(d['instances'])[-1] == '*' and sum(d['instances'].values()) == 47, (len(d['instances']), d['instances'].get('*')))
 
+# 14) 오류의 종류: 운영에서 대응이 갈리는 셋(응답 없음 · 서버 오류 · 요청 오류)으로 나눠 센다
+print('오류의 종류: 응답 없음 · 서버 오류 · 요청 오류')
+with tempfile.TemporaryDirectory() as ws:
+    cfg = os.path.join(ws, 'atlas.config.json')
+    atlas(cfg, 'init', 'link-check-kinds')
+    for name in ('booking', 'shop'):
+        atlas(cfg, 'add', os.path.join(REPO, 'fixtures', name))
+    atlas(cfg, 'sync', '--no-fetch')
+    out = atlas(cfg, 'ingest', os.path.join(REPO, 'fixtures', 'shop', 'logs', 'capture-mobile.har'))
+    check('읽은 결과에 오류를 종류별로 센 줄이 나온다 (급한 것부터)', '종류: 응답 없음 1건 · 서버 오류 1건 · 요청 오류 1건' in out, out)
+    prod = os.path.join(REPO, 'fixtures', 'booking', 'logs', 'access-prod.jsonl')
+    out = atlas(cfg, 'ingest', prod)
+    check('5xx 는 서버 오류, 4xx 는 요청 오류로 센다', '종류: 서버 오류 1건 · 요청 오류 1건' in out, out)
+    out = atlas(cfg, 'ingest', prod, '--abnormal', '500')
+    check('비정상 기준을 500 으로 올리면 요청 오류는 세지 않는다', '종류: 서버 오류 1건' in out and '요청 오류' not in out, out)
+
 print('실패 %d건: %s' % (len(fails), ', '.join(fails)) if fails else '통과')
 sys.exit(1 if fails else 0)

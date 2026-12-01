@@ -63,7 +63,7 @@ eval(js);
     console.log(`실측 응답: ${T.RT.source} · 요청 ${T.RT.matched} · 비정상 ${bad}건 ${T.RT.badUnits.length}곳 (${T.RT.badUnits.map(u => u.name).join(', ')}) · 흐름이 얹힌 연결 ${T.EDGES.filter(e => e.rt).length}개`);
     if (!/비정상|없음/.test(els['#rtbox'].innerHTML)) throw new Error('실측 요약이 그려지지 않았다');
     for (const u of T.RT.badUnits) for (const z of [T.fitZ, 0.12, 0.33, 0.85, 1.6]){ T.cam.z = z; T.cam.x = u.x + u.w/2; T.cam.y = u.y + u.h/2; T.draw(clock += 16); }
-    T.showAbnormal(); step(40); if (T.RT.badUnits.length && (!T.state.hits || T.state.hits.list.length !== T.RT.badUnits.length)) throw new Error('비정상 응답 목록이 맞지 않는다');
+    T.showAbnormal(); step(40); if (T.RT.badUnits.length && (!T.state.hits || T.state.hits.list.length !== Math.min(60, T.RT.list.filter(x => x.bad).length))) throw new Error('비정상 응답 목록이 맞지 않는다');
     for (const u of T.RT.badUnits){ T.selectUnit(u.i, u.rt.routes[0].mi, false); if (!/실측 응답/.test(els['#insp'].innerHTML)) throw new Error('설명 패널에 실측 응답이 없다: ' + u.name); }
     T.show.rt = false; T.draw(clock += 16); T.show.rt = true; T.clearAll();
   } else console.log('실측 응답 파일 없음 (atlas-runtime.json)');

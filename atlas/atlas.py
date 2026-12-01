@@ -34,6 +34,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENGINE_PRE = ['engine/prelude.py', 'engine/text.py', 'engine/store.py']
@@ -1455,6 +1456,7 @@ LOG_LOOSE = re.compile(r'\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+((?:https?
 LOG_UA = re.compile(r'"\s+\d{3}\s+\S+\s+"[^"]*"\s+"([^"]*)"')                    # … 200 712 "리퍼러" "User-Agent"
 LOG_TIME = re.compile(r'\[(\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})\]')
 STEP_MAX = 300
+UPLOAD_MAX = 80_000_000      # 화면에서 올릴 수 있는 기록 파일의 크기
 INST_MAX = 40                # 실측을 나눠 적는 주소(인스턴스) 수. 주소마다 다른 값을 쓰는 서비스에서 결과가 한없이 커지지 않게 한다
 # User-Agent 로 어림하는 부르는 쪽의 종류. 브라우저(웹뷰 포함)는 Mozilla/ 로 시작하므로 먼저 본다.
 UA_CLASSES = (('web', re.compile(r'^Mozilla/')), ('flutter', re.compile(r'\bDart/')), ('android', re.compile(r'okhttp|Dalvik', re.I)),
@@ -1679,6 +1681,14 @@ def is_bad(code, abnormal):
     return code == 0 or code >= abnormal
 
 
+def error_kind(code):
+    """비정상 응답의 종류. 운영에서 대응이 갈리는 셋으로 나눈다.
+      응답 없음  연결 실패 · 시간 초과. 서버나 그 앞단(인프라 · 네트워크)이 받지 못했다
+      서버 오류  5xx. 요청은 닿았고 서버 쪽에서 실패했다
+      요청 오류  4xx. 서버는 멀쩡히 거절했다. 보낸 쪽(입력값 · 권한 · 앱 버전)을 먼저 본다"""
+    return '응답 없음' if code == 0 else '서버 오류' if code >= 500 else '요청 오류'
+
+
 def runtime_summary(table_size, events, source, window, abnormal, steps=False, off_hosts=None):
     """사건 목록 → atlas-runtime.json 내용. 값(쿼리, 본문, 사용자 정보, User-Agent)은 담지 않고 횟수만 담는다.
     사건은 dict(r=맞은 라우트|None, shape, code, ms, by=부른 시스템 id|None, t=시각|None, at=받은 주소(인스턴스)|None).
@@ -1868,6 +1878,13 @@ def cmd_ingest(cfg, args):
     def report(doc, skipped):
         bad = sum(n for r in doc['routes'] for c, n in r['codes'].items() if is_bad(int(c), args.abnormal))
         print(f"요청 {doc['total']}건 · 라우트에 맞은 것 {doc['matched']}건 · 비정상({args.abnormal} 이상 · 응답 없음) {bad}건 · 알아보지 못한 줄 {skipped}")
+        kinds = {}
+        for r in doc['routes']:
+            for c, n in r['codes'].items():
+                if is_bad(int(c), args.abnormal):
+                    kinds[error_kind(int(c))] = kinds.get(error_kind(int(c)), 0) + n
+        if kinds:
+            print('  종류: ' + ' · '.join(f'{k} {kinds[k]}건' for k in ('응답 없음', '서버 오류', '요청 오류') if kinds.get(k)))
         for r in [r for r in doc['routes'] if any(is_bad(int(c), args.abnormal) for c in r['codes'])][:8]:
             print(f"  비정상 {r['route']:<40} " + ' '.join(f"{'응답 없음' if c == '0' else c}×{n}" for c, n in r['codes'].items() if is_bad(int(c), args.abnormal)) + f"  ({r['id']}.{r['m']})")
         if doc.get('callers'):
@@ -2247,9 +2264,11 @@ def make_server(cfg, port=0):
     job = dict(running=False, kind='', log=[], rc=None)
     AI, ai_gate = load_ai(), threading.BoundedSemaphore(3)      # AI 요청은 한꺼번에 셋까지만: 화면이 잘못 돌아도 호출이 쏟아지지 않게
 
-    def run_job(kind, argv):
+    def run_job(kind, argv, after=None):
         with lock:
             if job['running']:
+                if after:
+                    after()
                 raise SystemExit('이미 실행 중인 작업이 있습니다.')
             job.update(running=True, kind=kind, log=[], rc=None)
 
@@ -2263,6 +2282,11 @@ def make_server(cfg, port=0):
             except Exception as e:           # 실행 자체가 안 된 경우도 화면에 보이게 남긴다
                 job['log'].append(str(e))
                 job['rc'] = 1
+            if after:                        # 올려 받은 기록은 읽고 나면 지운다
+                try:
+                    after()
+                except OSError:
+                    pass
             job['running'] = False
         threading.Thread(target=work, daemon=True).start()
         return dict(started=True)
@@ -2576,11 +2600,28 @@ def make_server(cfg, port=0):
                 ai_gate.release()
         if name == 'sync':
             return run_job('sync', ['sync'] + ([] if any(x.get('git') for x in c['sources']) else ['--no-fetch']))
-        if name == 'ingest':
-            path = os.path.abspath(os.path.expanduser(str(body.get('path') or '')))
-            if not os.path.isfile(path):
-                raise SystemExit(f'파일이 아닙니다: {path}')
-            return run_job('ingest', ['ingest', path])
+        if name in ('ingest', 'ingest-file'):      # 접속 로그 · 캡처 읽기. 경로를 받거나(ingest), 화면에서 고른 파일의 내용을 받는다(ingest-file)
+            opts = []
+            if str(body.get('from') or '').strip():            # 이 기록을 보낸 시스템
+                opts += ['--from', str(body['from']).strip()[:120]]
+            if str(body.get('instance') or '').strip():        # 이 기록을 받은 주소(인스턴스)
+                opts += ['--instance', str(body['instance']).strip().replace('=', '')[:200]]
+            if name == 'ingest':
+                path = os.path.abspath(os.path.expanduser(str(body.get('path') or '')))
+                if not os.path.isfile(path):
+                    raise SystemExit(f'파일이 아닙니다: {path}')
+                return run_job('ingest', ['ingest', path] + opts)
+            raw = body.get('_raw') or b''
+            if not raw:
+                raise SystemExit('파일 내용이 비어 있습니다.')
+            fname = re.sub(r'[^\w.\- ()가-힣]', '_', os.path.basename(str(body.get('name') or '기록').replace('\\', '/')))[:120] or '기록'
+            import shutil
+            import tempfile
+            os.makedirs(store_dir(cfg), exist_ok=True)
+            box = tempfile.mkdtemp(prefix='upload-', dir=store_dir(cfg))      # 캡처에는 헤더와 본문의 값이 들어 있다. 읽는 동안만 두고 곧바로 지운다
+            with open(os.path.join(box, fname), 'wb') as fh:
+                fh.write(raw)
+            return run_job('ingest', ['ingest', os.path.join(box, fname)] + opts, after=lambda: shutil.rmtree(box, ignore_errors=True))
         if name == 'client-error':            # 화면에서 난 오류. 같은 기록에 남겨 report 로 함께 볼 수 있게 한다
             if seen_errors[0] >= 40:              # 같은 오류가 되풀이돼도 기록이 넘치지 않게
                 return dict(ok=True, kept=False)
@@ -2634,7 +2675,13 @@ def make_server(cfg, port=0):
                 return self.reply(403, dict(error='허용되지 않은 요청입니다.'))
             try:
                 n = int(self.headers.get('Content-Length') or 0)
-                body = json.loads(self.rfile.read(n) or b'{}') if 0 < n <= 2_000_000 else {}
+                if path == '/api/ingest-file':                # 파일 내용은 본문 그대로, 이름과 고른 값은 머리말로 온다(퍼센트 인코딩)
+                    if n > UPLOAD_MAX:
+                        raise SystemExit(f'파일이 너무 큽니다({n // 1_000_000}MB). {UPLOAD_MAX // 1_000_000}MB 까지 올릴 수 있습니다. 더 크면 터미널의 ingest 명령으로 읽으세요.')
+                    head = lambda k: urllib.parse.unquote(self.headers.get(k) or '')
+                    body = dict(_raw=self.rfile.read(n) if n > 0 else b'', name=head('X-Atlas-Name'), **{'from': head('X-Atlas-From'), 'instance': head('X-Atlas-Instance')})
+                else:
+                    body = json.loads(self.rfile.read(n) or b'{}') if 0 < n <= 2_000_000 else {}
                 self.reply(200, api(path[5:], body if isinstance(body, dict) else {}))
             except SystemExit as e:
                 self.reply(400, dict(error=str(e)))

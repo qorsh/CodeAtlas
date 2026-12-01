@@ -227,7 +227,7 @@ setTimeout(() => { console.log(out.join('\n')); console.log('시간 초과'); do
     const reply = prompt.includes('연결 시험') ? 'OK'
       : prompt.includes('모듈(폴더·패키지) 목록') ? JSON.stringify({modules:nums(/^(\d+)\|/gm).slice(0, 60)})
       : prompt.includes('코드 유닛 목록') ? '후보입니다.\n```json\n' + JSON.stringify({type:'q', units:nums(/^(\d+)\|/gm).slice(0, 14), keywords:['booking']}) + '\n```'
-      : prompt.includes('분석가다') ? JSON.stringify({type:'q', summary:'모의 엔드포인트가 만든 요약입니다.', causes:[{title:'먼저 볼 곳', detail:'모의 응답', unit:nums(/^#(\d+) \[/gm)[0], member:null}], steps:nums(/^#(\d+) \[/gm).slice(0, 5).map(i => ({unit:i, member:null, note:'모의 단계'}))})
+      : prompt.includes('분석가다') ? JSON.stringify({type:'q', summary:'모의 엔드포인트가 만든 요약입니다.', reply:'모의 답변 초안입니다. 확인 중입니다.', causes:[{title:'먼저 볼 곳', detail:'모의 응답', unit:nums(/^#(\d+) \[/gm)[0], member:null}], steps:nums(/^#(\d+) \[/gm).slice(0, 5).map(i => ({unit:i, member:null, note:'모의 단계'}))})
       : '{}';
     rs.writeHead(200, {'Content-Type':'application/json'}); rs.end(JSON.stringify({model:body.model, choices:[{message:{role:'assistant', content:reply}, finish_reason:'stop'}], usage:{prompt_tokens:1, completion_tokens:1}}));
   }); });
@@ -257,6 +257,7 @@ setTimeout(() => { console.log(out.join('\n')); console.log('시간 초과'); do
   await snap('10b-ai-trace');
   await ev(`__T.AI.max = 1500`);          // 지도가 한 번에 보낼 크기보다 큰 경우를 흉내 낸다
   p0 = prompts.length;
+  ok('AI 가 문의한 사람에게 보낼 답변 초안을 함께 준다 (요청에는 그 형식이 들어 있다)', (t => t.includes('답변 초안') && t.includes('모의 답변 초안입니다. 확인 중입니다.') && t.includes('보내기 전에 확인'))(await text('#trace')) && prompts[prompts.length - 1].includes('"reply"'), (await text('#trace')).slice(0, 400));
   await ask('결제가 두 번 됐다는 문의');
   ok('지도가 크면 모듈 단계로 먼저 좁혀 나눠 보낸다', prompts.length === p0 + 3 && prompts[p0].includes('모듈(폴더·패키지) 목록') && prompts[p0 + 1].includes('코드 유닛 목록') && prompts.slice(p0).every(p => p.length < 6000) && await ev(`!!(__T.state.trace && __T.state.trace.sc.ai)`),
      prompts.slice(p0).map(p => p.length).join(',') + ' / ' + (await text('#trace')).slice(0, 200));
@@ -350,6 +351,34 @@ setTimeout(() => { console.log(out.join('\n')); console.log('시간 초과'); do
   ok('설정 메뉴에서도 인스턴스별 보기로 들어간다', await ev(`!!__T.state.inst && !__T.state.nav`) && (await text('#trace')).includes('예약 웹서버'), (await text('#trace')).slice(0, 200));
   await ev(`document.querySelector('#trace [data-act="clear"]').click()`); await sleep(300);
   atlas('ingest', '--clear'); await ev('__T.checkRuntime()'); await sleep(300);
+
+  // 7h) 운영: 기록 파일을 화면에서 골라 읽히고, 오류를 종류별로 나눠 보고, 담당자에게 넘길 전달용 글을 만든다
+  await tap('#level .lvnav'); await sleep(300); await tap('#trace [data-act="cfg"]'); await sleep(600);
+  ok('설정 패널에 기록 파일을 고르는 칸과 보낸 쪽 · 받은 주소가 있다', await ev(`!!document.querySelector('#log-file') && document.querySelectorAll('#log-from option').length > 3 && document.querySelectorAll('#log-inst-list option').length >= 2`));
+  const dom = await send('DOM.getDocument'), fileNode = await send('DOM.querySelector', {nodeId:dom.result.root.nodeId, selector:'#log-file'});
+  await send('DOM.setFileInputFiles', {nodeId:fileNode.result.nodeId, files:[blog('access-prod.jsonl')]});
+  await tap('#cfg [data-c="ingest"]');
+  let up = false; for (let i = 0; i < 60 && !up; i++){ await sleep(250); await ev('__T.checkRuntime()'); up = await ev(`!!__T.RT && __T.RT.source === 'access-prod.jsonl'`); }
+  ok('고른 파일을 읽어 지도에 얹고, 받은 파일은 남기지 않는다', up && await ev(`__T.RT.matched === 10`) && !fs.readdirSync(path.join(ws, 'atlas-store')).some(n => n.startsWith('upload-')), (await text('#cfg')).slice(0, 300));
+  await tap('#cfg [data-c="close"]'); await sleep(300);
+  ok('요약에 오류가 종류별로 나온다', (await text('#rtbox')).includes('서버 오류 1 · 요청 오류 1'), await text('#rtbox'));
+  await tap('#rtbox [data-act="rt-list"]'); await sleep(500);
+  const board = await text('#trace');
+  ok('오류 현황은 API 마다 한 줄이고, 서버 오류가 요청 오류보다 먼저 나온다', await ev(`__T.state.hits.list.length === 2`) && board.indexOf('서버 오류') >= 0 && board.indexOf('서버 오류') < board.indexOf('요청 오류')
+     && board.includes('DELETE /api/bookings/{booking_id} → 500×1') && board.includes('GET /api/bookings/{booking_id} → 404×1'), board.slice(0, 600));
+  await snap('12a-error-board');
+  await tap('#trace .step[data-u]'); await sleep(600);
+  await tap('#insp [data-act="handoff"]'); await sleep(300);
+  const note = await ev(`(document.querySelector('#insp pre.copyable') || {}).textContent || ''`);
+  ok('전달용 글에 무엇이 · 어디서 · 누가 · 어느 주소인지가 담긴다', note.startsWith('[오류 전달] DELETE /api/bookings/{booking_id}') && note.includes('booking-server/app/routes.py:') && note.includes('서버 오류 1')
+     && note.includes('받은 주소: api.booking.example') && note.includes('이 API 를 부르는 곳(코드)') && note.includes('요청 · 응답의 내용은 들어 있지 않습니다') && !/log-secret|Mozilla|10\.0\.0\./.test(note), note);
+  await snap('12b-handoff');
+  await tap('#trace [data-act="handoff-all"]'); await sleep(300);
+  const allNote = await ev(`(document.querySelector('#trace pre.copyable') || {}).textContent || ''`);
+  ok('전체 오류를 종류별로 묶은 한 글로 만든다', allNote.startsWith('[오류 현황] access-prod.jsonl') && allNote.includes('■ 서버 오류') && allNote.indexOf('■ 서버 오류') < allNote.indexOf('■ 요청 오류') && allNote.includes('오류 2건'), allNote.slice(0, 400));
+  await ev(`document.querySelector('#trace [data-act="clear"]').click()`); await sleep(300);
+  atlas('ingest', '--clear'); await ev('__T.checkRuntime()'); await sleep(300);
+  if (await ev('__T.state.nav')){ await tap('#level .lvnav'); await sleep(300); }
 
   // 8) 자동 정렬로 되돌리기
   await tap('#level .lvnav'); await sleep(300);
