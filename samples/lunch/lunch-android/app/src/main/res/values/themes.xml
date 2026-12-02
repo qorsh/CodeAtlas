@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 화면은 모두 Compose 로 그린다. 여기서는 창의 바탕만 정한다. -->
+    <style name="Theme.Lunch" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>

@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">런치</string>
+
+    <!-- 공통 -->
+    <string name="action_back">뒤로</string>
+    <string name="action_close">닫기</string>
+    <string name="action_logout">로그아웃</string>
+    <string name="action_refresh">새로 고침</string>
+    <string name="action_retry">다시 시도</string>
+    <string name="price_won">%1$s원</string>
+
+    <!-- 아래쪽 탭 -->
+    <string name="tab_stores">매장</string>
+    <string name="tab_orders">주문 내역</string>
+    <string name="tab_coupons">쿠폰</string>
+    <string name="tab_notifications">알림</string>
+
+    <!-- 로그인 -->
+    <string name="login_subtitle">사내 점심 사전주문</string>
+    <string name="login_employee_no">사번</string>
+    <string name="login_employee_no_hint">예: E1001</string>
+    <string name="login_pin">PIN 번호</string>
+    <string name="login_submit">로그인</string>
+
+    <!-- 매장 -->
+    <string name="stores_title">오늘의 매장</string>
+    <string name="stores_greeting">%1$s 님, 맛있는 점심 되세요</string>
+    <string name="stores_member_info">%1$s · 사번 %2$s</string>
+    <string name="stores_points">포인트 %1$s점</string>
+    <string name="stores_open">영업 중</string>
+    <string name="stores_closed">영업 종료</string>
+    <string name="stores_closes_at">주문 마감 %1$s</string>
+    <string name="stores_empty">등록된 매장이 없습니다.</string>
+
+    <!-- 메뉴 -->
+    <string name="menu_title">메뉴</string>
+    <string name="menu_detail_title">메뉴 상세</string>
+    <string name="menu_category_all">전체</string>
+    <string name="menu_store_closed">지금은 영업이 끝난 매장입니다.</string>
+    <string name="menu_empty">등록된 메뉴가 없습니다.</string>
+    <string name="menu_sold_out">품절</string>
+    <string name="menu_remaining">남은 수량 %1$d개</string>
+    <string name="menu_calories">%1$d kcal</string>
+    <string name="menu_quantity">수량</string>
+    <string name="menu_quantity_decrease">−</string>
+    <string name="menu_quantity_increase">+</string>
+    <string name="menu_add">담기</string>
+    <string name="menu_add_to_cart">%1$s 담기</string>
+    <string name="menu_added">장바구니에 담았습니다.</string>
+
+    <!-- 장바구니 -->
+    <string name="cart_title">장바구니</string>
+    <string name="cart_empty">장바구니가 비어 있습니다.</string>
+    <string name="cart_item_line">%1$s × %2$d</string>
+    <string name="cart_add_one">하나 더</string>
+    <string name="cart_remove">빼기</string>
+    <string name="cart_removed">장바구니에서 뺐습니다.</string>
+    <string name="cart_total">합계</string>
+    <string name="cart_checkout">주문하기</string>
+
+    <!-- 결제 -->
+    <string name="checkout_title">주문 · 결제</string>
+    <string name="checkout_section_items">주문할 메뉴</string>
+    <string name="checkout_section_pay_method">결제 수단</string>
+    <string name="checkout_section_coupon">쿠폰</string>
+    <string name="checkout_section_pickup_time">수령 시간</string>
+    <string name="checkout_no_coupon">쿠폰 쓰지 않음</string>
+    <string name="checkout_coupon_line">%1$s (%2$s 할인)</string>
+    <string name="checkout_no_usable_coupon">이 주문에 쓸 수 있는 쿠폰이 없습니다.</string>
+    <string name="checkout_no_pickup_time">오늘은 고를 수 있는 수령 시간이 없습니다.</string>
+    <string name="checkout_total_price">주문 금액</string>
+    <string name="checkout_discount">쿠폰 할인</string>
+    <string name="checkout_discount_value">-%1$s</string>
+    <string name="checkout_pay_amount">결제 금액</string>
+    <string name="checkout_submit">%1$s 결제하기</string>
+    <string name="checkout_retry">다시 결제하기</string>
+    <string name="checkout_back_to_cart">장바구니로 돌아가기</string>
+    <string name="checkout_result_unknown">주문 결과를 확인하지 못했습니다. 주문 내역에서 주문이 됐는지 먼저 확인해 주세요.</string>
+    <string name="pay_method_card">사원증 카드</string>
+    <string name="pay_method_payroll">급여공제</string>
+
+    <!-- 주문 -->
+    <string name="orders_title">주문 내역</string>
+    <string name="orders_empty">아직 주문한 내역이 없습니다.</string>
+    <string name="orders_pickup_number">수령 번호 %1$s</string>
+    <string name="order_detail_title">주문 상세</string>
+    <string name="order_pickup_number">수령 번호</string>
+    <string name="order_pickup_time">수령 시간 %1$s</string>
+    <string name="order_pay_method">결제 수단</string>
+    <string name="order_payment_id">결제 번호</string>
+    <string name="order_ordered_at">주문 시각</string>
+    <string name="order_cancel">주문 취소</string>
+    <string name="order_cancel_confirm_title">주문을 취소할까요?</string>
+    <string name="order_cancel_confirm_body">결제한 금액은 결제한 수단으로 돌려드립니다.</string>
+    <string name="order_cancelled">주문을 취소했습니다.</string>
+    <string name="order_pickup">수령 완료</string>
+    <string name="order_picked_up">수령했습니다. 맛있게 드세요.</string>
+    <string name="order_status_paid">결제됨</string>
+    <string name="order_status_preparing">조리 중</string>
+    <string name="order_status_ready">수령 대기</string>
+    <string name="order_status_picked_up">수령함</string>
+    <string name="order_status_cancelled">취소</string>
+
+    <!-- 쿠폰 -->
+    <string name="coupons_title">쿠폰</string>
+    <string name="coupons_code_label">쿠폰 코드</string>
+    <string name="coupons_redeem">등록</string>
+    <string name="coupons_redeemed">쿠폰을 등록했습니다.</string>
+    <string name="coupons_empty">가진 쿠폰이 없습니다.</string>
+    <string name="coupons_discount">%1$s 할인</string>
+    <string name="coupons_min_order">%1$s 이상 주문할 때</string>
+    <string name="coupons_expires_on">%1$s까지</string>
+    <string name="coupons_used">사용 완료</string>
+    <string name="coupons_expired">기간 만료</string>
+
+    <!-- 알림 -->
+    <string name="notifications_title">알림</string>
+    <string name="notifications_title_unread">알림 (%1$d)</string>
+    <string name="notifications_empty">받은 알림이 없습니다.</string>
+    <string name="notification_type_order_paid">결제 완료</string>
+    <string name="notification_type_order_ready">수령 대기</string>
+    <string name="notification_type_order_cancelled">주문 취소</string>
+    <string name="notification_type_coupon_issued">쿠폰 지급</string>
+
+    <!-- 오류: 서버의 오류 code 하나에 문구 하나 (ui/common/ErrorMessages.kt 가 고른다) -->
+    <string name="error_login_failed">사번 또는 PIN 번호가 맞지 않습니다.</string>
+    <string name="error_store_not_found">매장을 찾을 수 없습니다.</string>
+    <string name="error_menu_not_found">메뉴를 찾을 수 없습니다.</string>
+    <string name="error_invalid_quantity">담을 수 없는 수량입니다.</string>
+    <string name="error_sold_out">품절된 메뉴입니다. 다른 메뉴를 골라 주세요.</string>
+    <string name="error_cart_item_not_found">장바구니에 없는 메뉴입니다.</string>
+    <string name="error_empty_cart">장바구니가 비어 있습니다. 메뉴를 먼저 담아 주세요.</string>
+    <string name="error_coupon_not_usable">이 주문에는 쓸 수 없는 쿠폰입니다.</string>
+    <string name="error_payment_failed">결제가 처리되지 않았습니다. 잠시 뒤에 다시 시도해 주세요.</string>
+    <string name="error_order_not_found">주문을 찾을 수 없습니다.</string>
+    <string name="error_order_not_cancellable">이미 조리를 시작해 취소할 수 없습니다.</string>
+    <string name="error_order_not_ready">아직 수령할 수 없는 주문입니다.</string>
+    <string name="error_coupon_code_not_found">없는 쿠폰 코드입니다.</string>
+    <string name="error_coupon_already_redeemed">이미 등록한 쿠폰입니다.</string>
+    <string name="error_notification_not_found">알림을 찾을 수 없습니다.</string>
+
+    <!-- 오류: 서버의 code 가 아닌 것 -->
+    <string name="error_session_expired">로그인이 만료됐습니다. 다시 로그인해 주세요.</string>
+    <string name="error_network">네트워크 연결을 확인해 주세요.</string>
+    <string name="error_unknown">알 수 없는 오류가 났습니다. 잠시 뒤에 다시 시도해 주세요.</string>
+</resources>

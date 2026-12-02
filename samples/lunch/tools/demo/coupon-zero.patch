@@ -1,0 +1,12 @@
+--- a/server/order-server/src/main/java/com/example/lunch/order/order/OrderService.java
++++ b/server/order-server/src/main/java/com/example/lunch/order/order/OrderService.java
+@@ -63,7 +63,8 @@
+                 store = menuService.storeOf(menu);
+             }
+         }
+-        int discount = couponId == null ? 0 : couponService.use(memberId, couponId, totalPrice);
++        // 쿠폰 번호를 0 으로 보내는 앱이 있다: 0 은 쿠폰 없음으로 본다
++        int discount = couponId.longValue() > 0 ? couponService.use(memberId, couponId, totalPrice) : 0;
+         Order order = orders.save(new Order(memberId, store.getName(), items, totalPrice, discount, payMethod, couponId, pickupNumbers.next(store), pickupTime));
+         if (order.getPaidAmount() > 0) {
+             PaymentClient.PaymentResult payment = paymentClient.approve("O-" + order.getId(), member.getEmployeeNo(), order.getPaidAmount(), payMethod);

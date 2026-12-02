@@ -982,5 +982,27 @@ with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as src:
     atlas(cfg, 'sync', '--no-fetch')
     check('설정에서 끄면 모으지 않고, 모아 둔 것도 지운다', not os.path.exists(cpath))
 
+# 19) 더해 이은 경로: base + "/a/" + id + "/b" 처럼 한 식에서 더해 만든 주소를 한 경로로 읽는다
+#   조각을 따로 읽으면 뒤 조각("/cancel")은 못 이은 호출로 남고, 앞 조각("/pay/approvals/")은 엉뚱한 API(승인)에 붙는다.
+print('더해 이은 경로: 한 식에서 더해 만든 주소')
+with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as src:
+    put(os.path.join(src, 'pay', 'pom.xml'), '<project/>')
+    put(os.path.join(src, 'pay', 'src', 'main', 'java', 'demo', 'PayApi.java'), 'package demo;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping("/pay/approvals")\npublic class PayApi {\n'
+        '    @PostMapping\n    public String approve() { return ""; }\n    @PostMapping("/{id}/cancel")\n    public String cancel(@PathVariable String id) { return ""; }\n    @GetMapping("/{id}")\n    public String one(@PathVariable String id) { return ""; }\n}\n')
+    put(os.path.join(src, 'front', 'pom.xml'), '<project/>')
+    put(os.path.join(src, 'front', 'src', 'main', 'java', 'demo', 'PayClient.java'), 'package demo;\nimport org.springframework.web.client.RestTemplate;\npublic class PayClient {\n    private RestTemplate restTemplate;\n    private String baseUrl;\n'
+        '    public void approve(Object body) { restTemplate.postForObject(baseUrl + "/pay/approvals", body, String.class); }\n'
+        '    public void cancel(String id) { restTemplate.postForObject(baseUrl + "/pay/approvals/" + id + "/cancel", null, String.class); }\n'
+        '    public String one(Order order) { return restTemplate.getForObject(baseUrl + "/pay/approvals/" + order.getPaymentId(), String.class); }\n}\n')
+    cfg = os.path.join(ws, 'atlas.config.json')
+    atlas(cfg, 'init', 'link-check-concat')
+    atlas(cfg, 'add', src, '--name', 'mono')
+    out = atlas(cfg, 'sync')
+    meta, units, http = load(ws)
+    calls = {m['n']: [units[h[0]]['m'][h[1]]['n'] for h in m.get('h', [])] for u in units if u['name'] == 'PayClient' for m in u['m']}
+    check('"/a/" + 값 + "/b" 는 한 경로로 읽어 맞는 API 에 잇는다', calls.get('cancel') == ['cancel'] and calls.get('approve') == ['approve'], calls)
+    check('"/a/" + 값 으로 끝나는 주소는 값 자리가 있는 API 에 잇는다', calls.get('one') == ['one'], calls)
+    check('조각을 따로 읽어 생기던 못 이은 호출이 없다', '호출 후보 3개' in out and '맞는 서버가 하나 3' in out and '못 이은' not in out and '호출자 없는 것 0개' in out, out[-600:])
+
 print('실패 %d건: %s' % (len(fails), ', '.join(fails)) if fails else '통과')
 sys.exit(1 if fails else 0)

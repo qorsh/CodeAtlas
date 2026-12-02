@@ -81,9 +81,13 @@ def collect(workspace):
     return strong, weak
 
 
+# 빌드 도구가 만들어 넣는 래퍼 스크립트. 우리가 쓴 글이 아니고 어느 프로젝트에나 똑같이 들어 있어, 그 안의 흔한 낱말(link 등)이 제품 이름과 겹쳐도 반출이 아니다
+VENDORED = {'gradlew', 'gradlew.bat', 'mvnw', 'mvnw.cmd'}
+
+
 def tracked_files():
     out = subprocess.run(['git', '-C', ROOT, 'ls-files', '--cached', '--others', '--exclude-standard'], capture_output=True, text=True).stdout
-    return [f for f in out.splitlines() if f and os.path.isfile(os.path.join(ROOT, f))]
+    return [f for f in out.splitlines() if f and os.path.isfile(os.path.join(ROOT, f)) and os.path.basename(f) not in VENDORED]
 
 
 def main():

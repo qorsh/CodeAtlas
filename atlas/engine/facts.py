@@ -222,6 +222,30 @@ def call_ctx(fi, lo, q):
     return found[0], found[1], kw, found[2]
 
 
+_GAP = re.compile(r'\s*\+\s*(?:([A-Za-z_$][\w$.]*(?:\([^()]*\))?)\s*\+\s*)?')
+_TAIL = re.compile(r'\s*\+\s*[A-Za-z_$][\w$.]*(?:\([^()]*\))?\s*[,)]')
+
+
+def join_concat(fi, sc):
+    """한 인자 안에서 더해 이은 문자열을 하나로 본다: base + "/orders/" + id + "/cancel" → "/orders/${_}/cancel".
+    따로 두면 뒤 조각("/cancel")이 별개의 경로로 읽히고, 앞 조각("/orders/")은 엉뚱한 API 에 붙는다.
+    "/orders/" + id 처럼 값으로 끝나는 꼴도 끝에 자리(${_})를 붙여 "/orders/{id}" 로 읽히게 한다. 경로처럼 생긴 문자열(/ 가 든 것)에만 한다."""
+    code, out = fi['code'], []
+    for s in sc:
+        p = out[-1] if out else None
+        if p is not None and p['chain'] and '/' in p['lit'] and p['chain'] == s['chain'] and p['argi'] == s['argi'] and p['mi'] == s['mi'] and s['kw'] is None and not p['wrap'] and not s['wrap']:
+            m = _GAP.fullmatch(code[p['end']:s['q']])
+            if m:
+                p['lit'] += ('${_}' if m.group(1) else '') + s['lit']
+                p['end'] = s['end']
+                continue
+        out.append(s)
+    for s in out:
+        if s['chain'] and not s['wrap'] and s['lit'].endswith('/') and len(s['lit']) > 1 and _TAIL.match(code[s['end']:s['end'] + 120]):
+            s['lit'] += '${_}'
+    return out
+
+
 n_ann = n_scall = 0
 for fi in file_info.values():
     if 'strings' in fi:
@@ -248,5 +272,5 @@ for i, u in enumerate(units):
             lo = max(u['members'][mi]['a'] if mi is not None else ra, q - 600)
             chain, argi, kw, wrap = call_ctx(fi, lo, q)
             sc.append(dict(q=q, end=end, lit=lit_text(fi, q, end), chain=chain, argi=argi, kw=kw, mi=mi, wrap=wrap))
-    u['scalls'] = sc
+    u['scalls'] = join_concat(fi, sc)
     n_scall += len(sc)

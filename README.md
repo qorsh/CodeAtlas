@@ -35,6 +35,7 @@
 | `code-atlas.html` | 지도 화면. 파일 하나로 된 뷰어이고, 옆에 놓인 `atlas-data.json` 을 읽는다. 어떤 제품의 내용도 들어 있지 않다 |
 | `atlas/` | 분석기. `atlas.py`(명령줄), `langs/`(언어 어댑터), `engine/`(공통 엔진), `rules/`(프레임워크 규칙 팩). 자세한 설명은 [atlas/README.md](atlas/README.md) |
 | `fixtures/shop/` | 시험용 가짜 프로젝트(Java Spring, Python FastAPI, Go net/http, React, Kotlin Retrofit) |
+| `samples/lunch/` | 시연용 샘플. 지어낸 점심 주문 서비스(iOS · Android 앱, Spring Boot 서버 둘, 레거시 흉내)이고 서버가 실제로 뜬다. [samples/lunch/README.md](samples/lunch/README.md) |
 | `tests/` | 뷰어 연기 시험, 실제 브라우저 화면 찍기, 파서 비교, 반출 검사. 기능별 테스트케이스 목록은 [tests/TESTCASES.md](tests/TESTCASES.md) |
 | `requirements-parsers.txt` | 선택 설치(tree-sitter). 없어도 동작한다 |
 | `requirements-ai.txt` | 선택 설치(Claude 공식 SDK). AI 연결을 Claude 방식으로 쓸 때만 필요하다 |
@@ -63,6 +64,10 @@ python3 atlas/atlas.py -w shop open
 ```
 
 마지막 명령이 브라우저를 연다. `sync` 출력의 연결 수가 `'http': 3`, `'db': 2`, `'msg': 1` 이면 정상이다. 이때 Go 로 된 재고 서비스는 "건너뜀"으로 나온다(아래 선택 설치를 하면 함께 분석돼 `'http': 6` 이 된다).
+
+### 실제로 도는 샘플로 시연해 보기
+
+위의 시험용 프로젝트는 소스만 있고 돌지는 않는다. 서버를 실제로 띄워 요청이 흐르는 것까지 보려면 `samples/lunch` 를 쓴다. 지어낸 점심 주문 서비스로, 모바일 앱 둘의 소스와 Spring Boot 서버 둘, 앱을 대신해 요청을 보내는 재생기가 들어 있다. 평소를 만든 뒤 버그가 든 커밋을 넣어 "새로 생긴 오류"와 "그 무렵 바뀐 코드"가 뜨는 것까지 따라 해 볼 수 있다. 띄우는 법과 시연 순서는 [samples/lunch/README.md](samples/lunch/README.md) 에 있다(JDK 17 이상과, 처음 한 번 라이브러리를 내려받을 인터넷이 필요하다).
 
 ## 내 프로젝트에 적용하기
 
