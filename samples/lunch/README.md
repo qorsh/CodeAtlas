@@ -54,6 +54,7 @@ cd server && ./gradlew :order-server:bootRun
 - 주문 서버 `http://localhost:8080`, 결제 서버 `8081`, 급여공제 흉내 `8082`
 - DB 는 메모리에 있다. 서버를 다시 띄우면 처음 상태로 돌아간다 (회원 40명: 사번 `E1001` ~ `E1040`, PIN `1234`)
 - 접속 로그는 `server/order-server/logs/access_log.날짜.log` 에 쌓인다 (Tomcat 이 남기는 combined 형식)
+- 비정상 응답(400 이상)의 요청과 응답은 `server/order-server/logs/detail/exchange.날짜.jsonl` 에 한 줄씩 쌓인다 (결제 서버도 같다. PIN 같은 비밀 값은 가리고 남긴다)
 
 ## 3. 요청 보내기
 
@@ -117,6 +118,17 @@ python3 tools/payroll_stub.py --fail 0.5
 ```
 
 - 급여공제로 결제한 주문만 절반쯤 `502` 가 난다. 결제 서버의 로그(`server/payment-server/logs`)를 함께 읽히면 결제 서버 쪽에서도 보인다.
+
+**④-2 어떤 값으로 불렀을 때 실패했는지.** 접속 로그에는 본문이 없다. 서버가 따로 남긴 상세 로그를 값으로 읽힌다(건수에는 더하지 않는다).
+
+```bash
+python3 atlas/atlas.py -w lunch ingest ~/lunch-poc/server/order-server/logs/access_log.*.log ~/lunch-poc/server/payment-server/logs/access_log.*.log \
+  --values-from ~/lunch-poc/server/order-server/logs/detail/exchange.*.jsonl --values-from ~/lunch-poc/server/payment-server/logs/detail/exchange.*.jsonl
+```
+
+- 왼쪽 위의 "비정상 응답 위치 보기 · 요청·응답 값 N건"을 누르면, `POST /api/orders` 줄 아래에 `502` 가 한 줄씩 나온다. 누르면 앱이 보낸 요청(`payMethod` · `couponId` · `pickupTime`)과 받은 응답(`PAYMENT_FAILED`)이 펴진다.
+- 같은 목록의 `POST /pay/approvals` 줄 아래에는 그 뒤에서 난 일이 보인다: ③에서는 `402 PAYMENT_DECLINED · 하루 한도를 넘어 승인할 수 없습니다`. 앱에는 "결제에 실패했습니다"만 가므로, 한도 때문이라는 것은 여기서만 알 수 있다.
+- 틀린 PIN 으로 로그인하면 요청의 `pin` 은 로그에 `***` 로 남고 화면에는 `‹가림›` 으로 나온다. 서버의 필터(`common/ExchangeLogFilter.java`)가 남기기 전에 가리고, CodeAtlas 가 읽을 때 한 번 더 가린다.
 
 **⑤ 서버가 죽었을 때 (응답 없음).** 서버의 접속 로그에는 받지 못한 요청이 남지 않는다. 앱 쪽에서 본 기록을 남기게 하고 주문 서버를 내린다.
 

@@ -10,6 +10,7 @@
   python3 atlas/atlas.py -w <이름> site [뷰어 html] [출력 폴더]   사내 웹 서버에 올릴 정적 파일 묶음 만들기
   python3 atlas/atlas.py -w <이름> ingest <접속 로그 | -> [--follow]   실제 요청·응답을 지도에 얹기 (비정상 응답은 붉게 깜박인다)
   python3 atlas/atlas.py -w <이름> ingest <폴더> [--watch]     기록 폴더: 새로 들어온 파일만 읽기 (접속 로그 · HAR · 건수만 센 표)
+  python3 atlas/atlas.py -w <이름> ingest <기록> --values      비정상 응답의 요청·응답 값도 남기기 (가려서, 이 컴퓨터에만. 주지 않으면 값은 읽지 않는다)
   python3 atlas/atlas.py doctor [--quick]                     자가 점검: 환경 확인 + 시험용 프로젝트로 전체 시험. 결과를 그대로 알려도 된다
   python3 atlas/atlas.py -w <이름> report                     알릴 때 붙여 넣을 보고서: 환경 · 지도의 크기 · 최근 오류 (분석 대상의 이름은 가린다)
 -w 대신 --config <설정 파일> 로 다른 위치의 작업 공간을 가리킬 수 있다.
@@ -1555,10 +1556,11 @@ def parse_time(v, utc=False):
         return None
 
 
-def parse_log_record(line, custom=None):
+def parse_log_record(line, custom=None, values=False):
     """접속 로그 한 줄 → dict(method, path, code, ms, ua, client, host, t). 알아볼 수 없으면 None.
     JSON 한 줄, nginx·Apache 기본 형식("GET /x HTTP/1.1" 200), 'GET /x … 200' 꼴의 앱 로그를 차례로 시도한다.
-    ua · client 는 부르는 쪽을 가리는 데만 쓰고, host 는 어느 서버로 온 요청인지 가리는 데만 쓴다. 결과 파일에는 남기지 않는다."""
+    ua · client 는 부르는 쪽을 가리는 데만 쓰고, host 는 어느 서버로 온 요청인지 가리는 데만 쓴다. 결과 파일에는 남기지 않는다.
+    values 를 켰을 때만(ingest --values) JSON 한 줄에 적힌 요청·응답 본문을 함께 꺼낸다(ex). 켜지 않으면 본문은 읽지 않는다."""
     line = line.strip()
     if not line:
         return None
@@ -1593,6 +1595,8 @@ def parse_log_record(line, custom=None):
             text = lambda names: str(pick(names) or '') if not isinstance(pick(names), (dict, list)) else ''
             rec = dict(method=str(method or 'GET').upper(), path=str(path), code=int(status), ms=ms,
                        ua=text(LOG_KEYS['ua']), client=text(LOG_KEYS['client']), host=text(LOG_KEYS['host']), t=parse_time(pick(LOG_KEYS['t'])))
+            if values:
+                rec['ex'] = exchange_of(o)
     if rec is None:
         m = LOG_CLF.search(line) or LOG_LOOSE.search(line)
         if not m:
@@ -1704,9 +1708,10 @@ def is_har(path):
         return False
 
 
-def load_har(path, client_header=''):
+def load_har(path, client_header='', values=False):
     """HAR → 요청 기록들. 요청마다 시각, 메서드, 주소, 상태 코드, 걸린 시간만 꺼낸다.
-    본문 · 쿠키 · 쿼리 문자열은 읽지 않는다. 헤더에서는 User-Agent 와, 설정에 적어 둔 구분용 헤더 하나만 본다(부르는 쪽을 가리는 데 쓴다)."""
+    본문 · 쿠키 · 쿼리 문자열은 읽지 않는다. 헤더에서는 User-Agent 와, 설정에 적어 둔 구분용 헤더 하나만 본다(부르는 쪽을 가리는 데 쓴다).
+    values 를 켰을 때만(ingest --values) 요청 본문(postData)과 응답 본문(content)을 함께 꺼낸다(ex). 쿠키와 다른 헤더는 그때도 읽지 않는다."""
     try:
         with open(path, encoding='utf-8-sig') as fh:
             entries = json.load(fh)['log']['entries']
@@ -1731,7 +1736,136 @@ def load_har(path, client_header=''):
                         ms=float(ms) if isinstance(ms, (int, float)) and not isinstance(ms, bool) and ms >= 0 else None,
                         ua=heads.get('user-agent', ''), client=heads.get(client_header.lower(), '') if client_header else '',
                         host=norm_host(m.group(1)), t=parse_time(e.get('startedDateTime'))))
+        if values:
+            post, content = rq.get('postData'), rs.get('content')
+            text = lambda box: box.get('text') if isinstance(box, dict) and box.get('encoding') != 'base64' and isinstance(box.get('text'), str) else None
+            out[-1]['ex'] = dict(req=text(post), res=text(content), query=None)
     return out
+
+
+# ───────────────────────────── 요청·응답 값: 비정상 응답의 실제 요청과 응답 ─────────────────────────────
+# 기본은 값을 읽지 않는다. ingest 에 --values 를 줄 때만 비정상 응답의 요청·응답을 API 마다 몇 건씩 남긴다.
+#   값이 든 기록   요청·응답 본문을 적어 둔 JSON 한 줄 로그(request_body · response_body · request.body …), HAR(postData · content)
+#                 본문이 없는 접속 로그라면 실제 경로와 쿼리만 남는다(어느 주문 번호에서 404 가 났는지는 거기서도 보인다)
+#   남기는 것      시각, 상태 코드, 부른 쪽, 걸린 시간, 실제 경로, 쿼리, 요청 본문, 응답 본문. 헤더와 쿠키는 읽지 않는다
+#   가리는 것      이름이 비밀 값을 뜻하는 칸(password · pin · token …)과 토큰처럼 생긴 글자는 ‹가림› 으로 바꾼다. JSON 도 폼도 아닌 본문은 길이만 적는다
+#                 가리기는 이름과 꼴에 기대므로 넉넉하게 가리는 쪽으로 틀린다. 이름·전화번호 같은 개인정보는 남기는 쪽(서버)에서 먼저 가려야 한다
+#   두는 곳        작업 공간의 atlas-values.json. site 폴더에 넣지 않고, 로컬 서버가 토큰을 확인한 요청에만 내준다. AI 에 보내지 않는다
+VALUES_FILE = 'atlas-values.json'
+VALUES_PER_ROUTE, VALUES_MAX_CHARS, VALUES_ROUTES, VALUES_TEXT = 5, 4000, 200, 400
+VALUE_KEYS = dict(req=('request_body', 'requestbody', 'req_body', 'reqbody', 'request_payload', 'requestpayload'),
+                  res=('response_body', 'responsebody', 'res_body', 'resbody', 'resp_body', 'response_payload', 'responsepayload'),
+                  query=('query', 'query_string', 'querystring'))
+VALUE_NESTS = dict(req=('request', 'req', 'httprequest', 'http_request'), res=('response', 'res', 'resp', 'httpresponse', 'http_response'))
+VALUE_MASK = '‹가림›'                    # 가린 자리에 적는 글. report 의 가림 표시와 같은 글자를 쓴다
+SECRET_WORDS = {'password', 'passwd', 'pwd', 'pass', 'pin', 'secret', 'token', 'authorization', 'auth', 'cookie', 'session', 'credential', 'credentials',
+                'card', 'cvc', 'cvv', 'ssn', 'otp', 'apikey', 'signature', 'jumin', 'rrn', 'key'}
+SECRET_PARTS = ('password', 'passwd', 'secret', 'token', 'authorization', 'cookie', 'apikey', 'cardno', 'cardnumber', '비밀번호', '주민', '인증번호')
+SECRET_TEXT = re.compile(r'(?:Bearer|Basic)\s+\S+|eyJ[\w-]{8,}\.[\w-]+\.[\w-]*|[A-Za-z0-9_\-+/=]{32,}')
+
+
+def exchange_of(o):
+    """JSON 한 줄 기록에서 요청·응답 값을 꺼낸다: dict(req, res, query). 하나도 없으면 None. 가리기 전의 값이라 메모리에만 둔다.
+    바깥에 적은 이름(request_body · response_body …)을 먼저 보고, 없으면 request · response 안의 body(HAR 꼴이면 postData.text · content.text)를 본다."""
+    flat = {str(k).lower(): v for k, v in o.items()}
+
+    def pick(kind):
+        for k in VALUE_KEYS[kind]:
+            if flat.get(k) not in (None, ''):
+                return flat[k]
+        for nest in VALUE_NESTS.get(kind, ()):
+            box = flat.get(nest)
+            if not isinstance(box, dict):
+                continue
+            low = {str(k).lower(): v for k, v in box.items()}
+            for k in ('body', 'payload'):
+                if low.get(k) not in (None, ''):
+                    return low[k]
+            for k in ('postdata', 'content'):
+                if isinstance(low.get(k), dict) and low[k].get('text') not in (None, ''):
+                    return low[k]['text']
+        return None
+    ex = dict(req=pick('req'), res=pick('res'), query=pick('query'))
+    return ex if any(v not in (None, '') for v in ex.values()) else None
+
+
+def secret_key(key, extra=()):
+    """이 칸의 이름이 비밀 값을 뜻하는가. 낱말로 나눠 본다(accessToken → access · token). extra 는 설정(runtime.mask)에 더 적어 둔 이름이다."""
+    low = re.sub(r'[^0-9a-z가-힣]', '', str(key).lower())
+    if low in extra or any(p in low for p in SECRET_PARTS):
+        return True
+    return any(w.lower() in SECRET_WORDS for w in re.findall(r'[A-Z]+(?![a-z])|[A-Za-z][a-z]*', str(key)))
+
+
+def mask_value(v, extra=(), depth=0):
+    """값에서 비밀로 보이는 것을 ‹가림› 으로 바꾼다. 이름이 비밀을 뜻하는 칸은 통째로, 그 밖의 글은 토큰처럼 생겼을 때만. 긴 글과 긴 목록은 앞부분만 둔다."""
+    if isinstance(v, dict):
+        return VALUE_MASK if depth > 8 else {str(k): VALUE_MASK if secret_key(k, extra) and x not in (None, '', [], {}) else mask_value(x, extra, depth + 1) for k, x in list(v.items())[:80]}
+    if isinstance(v, list):
+        return VALUE_MASK if depth > 8 else [mask_value(x, extra, depth + 1) for x in v[:40]] + (['…'] if len(v) > 40 else [])
+    if isinstance(v, str):
+        return VALUE_MASK if SECRET_TEXT.fullmatch(v.strip()) else v if len(v) <= VALUES_TEXT else v[:VALUES_TEXT] + '…'
+    return v
+
+
+def value_body(raw, extra=()):
+    """요청·응답 본문 하나 → 화면에 보일 값. dict(v=가린 값) · dict(text=앞부분, more=전체 길이) · dict(note=남기지 않은 까닭) 가운데 하나. 본문이 없으면 None.
+    JSON 과 폼(a=b&c=d)만 값을 남긴다. 그 밖의 글은 어디가 비밀인지 가릴 방법이 없어 길이만 적는다."""
+    if raw in (None, ''):
+        return None
+    v = raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        try:
+            v = json.loads(text)
+        except ValueError:
+            if not re.fullmatch(r'[^=&\s]+=[^&\s]*(?:&[^=&\s]+=[^&\s]*)*', text):
+                return dict(note=f'JSON 이나 폼이 아닌 본문이라 남기지 않았습니다 ({len(text):,}자)')
+            v = dict(urllib.parse.parse_qsl(text, keep_blank_values=True))
+    v = mask_value(v, extra)
+    text = json.dumps(v, ensure_ascii=False, indent=1)
+    return dict(text=text[:VALUES_MAX_CHARS], more=len(text)) if len(text) > VALUES_MAX_CHARS else dict(v=v)
+
+
+def mask_query(query, extra=()):
+    """쿼리 문자열 → 가린 글. 이름이 비밀을 뜻하거나 값이 토큰처럼 생기면 ‹가림› 으로 바꾼다."""
+    pairs = urllib.parse.parse_qsl(str(query).lstrip('?'), keep_blank_values=True)[:40]
+    return '&'.join(f"{k}={VALUE_MASK if v and (secret_key(k, extra) or SECRET_TEXT.fullmatch(v)) else v[:120]}" for k, v in pairs)
+
+
+def values_summary(events, source, abnormal, extra=()):
+    """사건 목록 → atlas-values.json 내용: 비정상 응답의 실제 요청·응답을 API 마다 마지막 몇 건씩(새것부터). 값은 가려서 적는다.
+    라우트에 맞지 않은 요청, 건수로 받은 줄(집계본)은 예시가 될 수 없어 뺀다."""
+    import collections
+    keep = {}
+    for i in sorted(range(len(events)), key=lambda i: (events[i]['t'] is None, events[i]['t'] or 0, i)):
+        e, r = events[i], events[i]['r']
+        if r is None or not is_bad(e['code'], abnormal) or e.get('n', 1) != 1:
+            continue
+        ex = e['rec'].get('ex') or {}
+        path, _, query = (re.sub(r'^https?://[^/?#]*', '', e['rec']['path']).split('#')[0] or '/').partition('?')
+        s = dict(code=e['code'], path='/'.join(VALUE_MASK if SECRET_TEXT.fullmatch(x) else x[:120] for x in path.split('/')))
+        if e['t'] is not None:
+            s['t'] = datetime.datetime.fromtimestamp(e['t']).isoformat(timespec='seconds')
+        if e['ms'] is not None:
+            s['ms'] = round(e['ms'], 1)
+        if e['by']:
+            s['by'] = e['by']
+        query = ex['query'] if isinstance(ex.get('query'), str) and ex['query'] else query
+        if query:
+            s['query'] = mask_query(query, extra)
+        for k in ('req', 'res'):
+            body = value_body(ex.get(k), extra)
+            if body is not None:
+                s[k] = body
+        box = keep.setdefault((r['id'], r['m'], r['route']), dict(n=0, samples=collections.deque(maxlen=VALUES_PER_ROUTE)))
+        box['n'] += 1
+        box['samples'].append(s)
+    routes = sorted((dict(id=uid, m=mn, route=route, n=b['n'], samples=list(b['samples'])[::-1]) for (uid, mn, route), b in keep.items()), key=lambda r: (-r['n'], r['route']))
+    return dict(generated=datetime.datetime.now().isoformat(timespec='milliseconds'), source=source, abnormal_from=abnormal, per_route=VALUES_PER_ROUTE,
+                bodies=any('req' in s or 'res' in s for r in routes for s in r['samples']), routes=routes[:VALUES_ROUTES])
 
 
 def route_table(records):
@@ -2221,11 +2355,12 @@ def ingest_files(cfg, args):
     어느 주소(인스턴스)가 받았는지 알 수 있으면(기록에 적힌 주소, --instance) 주소별로도 나눠 적는다."""
     import collections
     out_dir = os.path.normpath(os.path.join(cfg['_dir'], cfg.get('out', '.')))
-    rpath = os.path.join(out_dir, 'atlas-runtime.json')
+    rpath, vpath = os.path.join(out_dir, 'atlas-runtime.json'), os.path.join(out_dir, VALUES_FILE)
     if args.clear or args.clear_trend:
         if args.clear:
-            if os.path.exists(rpath):
-                os.remove(rpath)
+            for path in (rpath, vpath):                    # 요청·응답 값은 실측과 함께 지운다
+                if os.path.exists(path):
+                    os.remove(path)
             print('실측 응답을 지웠습니다.' + ('' if args.clear_trend else ' 쌓아 둔 추이는 그대로입니다 (지우려면 ingest --clear-trend).' if os.path.exists(trend_paths(cfg)[1]) else ''))
         if args.clear_trend:
             trend_clear(cfg)
@@ -2239,9 +2374,17 @@ def ingest_files(cfg, args):
     for p in args.logs:
         if p != '-' and not os.path.isfile(p):
             raise SystemExit(f'파일이 없습니다: {p}')
+    # 요청·응답 값(--values): 읽는 기록에 든 값을 남긴다. --values-from 으로 따로 준 기록은 값만 읽고 건수에는 더하지 않는다
+    # (접속 로그로 건수를 세고, 서버가 비정상 응답만 따로 남긴 상세 로그에서 값을 읽을 때 쓴다. 같은 요청을 두 번 세지 않으려는 것이다).
+    vfiles = list(getattr(args, 'values_from', None) or [])
+    keep_values = bool(getattr(args, 'values', False) or vfiles)
+    for p in vfiles:
+        if not os.path.isfile(p):
+            raise SystemExit(f'파일이 없습니다: {p}')
     records = json.load(open(dpath, encoding='utf-8'))
     table, code_callers = route_table(records), route_callers(records)
     rt_cfg = cfg.get('runtime', {})
+    mask_extra = {re.sub(r'[^0-9a-z가-힣]', '', str(w).lower()) for w in rt_cfg.get('mask', [])}      # 더 가릴 칸의 이름 (설정의 runtime.mask)
     custom = re.compile(args.regex or rt_cfg['regex']) if (args.regex or rt_cfg.get('regex')) else None
     strip = tuple(args.strip_prefix or rt_cfg.get('strip_prefix', []))
     source = args.label or ', '.join('표준 입력' if p == '-' else os.path.basename(p) for p in args.logs)
@@ -2383,13 +2526,46 @@ def ingest_files(cfg, args):
             log_error(cfg['_dir'], 'cli', 'ingest:trend', e)
             return [f'  추이는 쌓지 못했습니다 ({type(e).__name__}). 실측 응답은 그대로 적었습니다.']
 
+    own_values, written = keep_values and not vfiles, [None]     # own_values: 건수를 세는 그 기록에서 값도 꺼낸다
+
+    def value_events():
+        """--values-from 으로 준 기록을 읽는다. 값을 꺼낼 사건만 만들고 건수와 추이에는 더하지 않는다."""
+        out = []
+        for p in vfiles:
+            if is_har(p):
+                found = load_har(p, rt_cfg.get('client_header', ''), values=True)
+            else:
+                with open(p, encoding='utf-8-sig', errors='replace') as fh:
+                    found = [parse_log_record(line, None, values=True) for line in fh]
+            out += [event(stamp(rec, p)) for rec in found if rec is not None]
+        return out
+
+    def write_values(events):
+        """비정상 응답의 요청·응답 값을 적는다. --values 를 주지 않았으면 예전에 적어 둔 것을 지운다(지도에 얹힌 실측과 다른 기록의 값이 남으면 안 된다)."""
+        if not keep_values:
+            if os.path.exists(vpath):
+                os.remove(vpath)
+            return None
+        doc = values_summary(events, ', '.join(dict.fromkeys(os.path.basename(p) for p in vfiles)) if vfiles else source, args.abnormal, mask_extra)
+        if doc['routes'] != written[0]:                    # 따라 읽을 때 같은 내용을 되풀이해 쓰지 않는다(화면이 펼쳐 둔 값을 접지 않게)
+            write_atomic(vpath, json.dumps(doc, ensure_ascii=False, indent=1))
+            written[0] = doc['routes']
+        return doc
+
+    def report_values(doc):
+        n = sum(len(r['samples']) for r in doc['routes'])
+        if not n:
+            return '  요청·응답 값: 남길 비정상 응답이 없습니다.'
+        return (f"  요청·응답 값: 비정상 응답 {n}건을 API {len(doc['routes'])}곳에 남겼습니다(가린 값은 {VALUE_MASK}). open 으로 연 화면의 메서드 설명에서 봅니다."
+                + ('' if doc['bodies'] else '\n  이 기록에는 본문이 없어 실제 경로와 쿼리만 남겼습니다. 본문은 HAR 이나 요청·응답 본문을 적은 JSON 로그에 있습니다.'))
+
     if not args.follow:
         recs, skipped, capture, heads, tables_ = [], 0, bool(args.capture), {}, {}
         for p in args.logs:
             if is_har(p):
                 capture = True
                 heads[p] = head_of(p)
-                recs += [stamp(rec, p) for rec in load_har(p, rt_cfg.get('client_header', ''))]
+                recs += [stamp(rec, p) for rec in load_har(p, rt_cfg.get('client_header', ''), values=own_values)]
                 continue
             heads[p] = b'' if p == '-' else head_of(p)
             fh = sys.stdin if p == '-' else open(p, encoding='utf-8-sig', errors='replace')
@@ -2402,7 +2578,7 @@ def ingest_files(cfg, args):
                     if spec:
                         tables_[p] = 'n' in spec['cols']
                         continue
-                rec = stamp(parse_csv_record(line, spec) if spec else parse_log_record(line, custom), p)
+                rec = stamp(parse_csv_record(line, spec) if spec else parse_log_record(line, custom, values=own_values), p)
                 if rec is None:
                     skipped += 1 if line.strip() else 0
                 else:
@@ -2431,10 +2607,13 @@ def ingest_files(cfg, args):
         if any(tables_.values()):
             doc['aggregated'] = True                       # 건수로 받은 기록이 들어 있다: 걸린 시간과 요청의 순서는 없다
         write_atomic(rpath, json.dumps(doc, ensure_ascii=False, indent=1))
+        vdoc = write_values(value_events() if vfiles else events)
         if tables_:
             rows = len([1 for rec in recs if rec['src'] in tables_])
             print(f"표로 읽었습니다: {'집계본 (한 줄이 여러 요청)' if any(tables_.values()) else '한 줄이 요청 하나'} · {rows}줄")
         report(doc, skipped)
+        if vdoc is not None:
+            print(report_values(vdoc))
         now, by_source = time.time(), {head_fingerprint(heads[p]): dict(trend_source(), agg=bool(tables_.get(p))) for p in args.logs}
         for e in events:
             trend_add(by_source[head_fingerprint(heads[e['rec']['src']])], e, args.abnormal, now)
@@ -2459,9 +2638,9 @@ def ingest_files(cfg, args):
                 else:
                     time.sleep(0.4)
 
-    for p in args.logs:
+    for p in args.logs + vfiles:                           # 값만 읽을 기록(--values-from)도 같은 방식으로 따라 읽는다
         threading.Thread(target=reader, args=(p,), daemon=True).start()
-    recent, skipped = collections.deque(), 0
+    recent, vrecent, skipped = collections.deque(), collections.deque(), 0
     live, live_fp, saved, dirty = trend_source(), head_fingerprint(f'follow {os.getpid()} {time.time()}'.encode()), time.time(), False      # 따라 읽는 한 번이 기록 하나다
     print(f'{source} 를 따라가는 중입니다. 최근 {args.window}초를 {args.every}초마다 적습니다. 끝내려면 Ctrl+C.')
     try:
@@ -2469,7 +2648,12 @@ def ingest_files(cfg, args):
             now = time.time()
             while queue:
                 p, line = queue.popleft()
-                rec = stamp(parse_log_record(line, custom), p)
+                if p in vfiles:                            # 값만 읽는 기록: 건수와 추이에는 더하지 않는다
+                    rec = stamp(parse_log_record(line, None, values=True), p)
+                    if rec is not None:
+                        vrecent.append((now, event(rec)))
+                    continue
+                rec = stamp(parse_log_record(line, custom, values=own_values), p)
                 if rec is None:
                     skipped += 1
                 else:
@@ -2479,12 +2663,16 @@ def ingest_files(cfg, args):
             if dirty and now - saved >= 30:                # 추이는 30초에 한 번만 고쳐 쓴다
                 keep_trend({live_fp: live})
                 saved, dirty = now, False
-            while recent and recent[0][0] < now - args.window:
-                recent.popleft()
+            for box in (recent, vrecent):
+                while box and box[0][0] < now - args.window:
+                    box.popleft()
             doc = runtime_summary(len(table), [e for _, e in recent], source, f'최근 {args.window}초', args.abnormal)
             write_atomic(rpath, json.dumps(doc, ensure_ascii=False, indent=1))
+            vdoc = write_values([e for _, e in (vrecent if vfiles else recent)])
             if done.is_set() and not queue:
                 report(doc, skipped)
+                if vdoc is not None:
+                    print(report_values(vdoc))
                 print('\n'.join(keep_trend({live_fp: live})))
                 return
             time.sleep(args.every)
@@ -3138,6 +3326,13 @@ def make_server(cfg, port=0):
             with open(os.path.join(box, fname), 'wb') as fh:
                 fh.write(raw)
             return run_job('ingest', ['ingest', os.path.join(box, fname)] + opts, after=lambda: shutil.rmtree(box, ignore_errors=True))
+        if name == 'values':                  # 비정상 응답의 요청·응답 값(ingest --values). 정적 파일로 내주지 않고, 토큰을 확인한 이 요청에만 내준다
+            try:
+                with open(os.path.join(live, VALUES_FILE), encoding='utf-8') as fh:
+                    doc = json.load(fh)
+                return doc if isinstance(doc, dict) and isinstance(doc.get('routes'), list) else dict(routes=[])
+            except (OSError, ValueError):
+                return dict(routes=[])
         if name == 'trend-clear':             # 쌓아 둔 추이 지우기. 잘못 읽힌 기록이 섞였을 때 처음부터 다시 쌓는다. 지도에 얹힌 실측은 그대로 둔다
             trend_clear(c)
             return dict(ok=True)
@@ -3253,6 +3448,8 @@ def main():
     p.add_argument('--every', type=float, default=3); p.add_argument('--last', type=int); p.add_argument('--abnormal', type=int, default=400); p.add_argument('--regex')
     p.add_argument('--strip-prefix', action='append'); p.add_argument('--label'); p.add_argument('--clear', action='store_true'); p.add_argument('--clear-trend', action='store_true')
     p.add_argument('--watch', action='store_true')
+    p.add_argument('--values', action='store_true', help='비정상 응답의 요청·응답 값을 API 마다 몇 건씩 남긴다(가려서, 이 컴퓨터에만). 주지 않으면 값은 읽지 않는다')
+    p.add_argument('--values-from', action='append', metavar='기록', help='값만 읽을 기록(서버가 비정상 응답의 요청·응답을 적어 둔 JSON 로그, HAR). 건수에는 더하지 않는다')
     p = sub.add_parser('doctor'); p.add_argument('--quick', action='store_true'); p.add_argument('--env', action='store_true')
     p = sub.add_parser('report'); p.add_argument('--last', type=int, default=10)
     args = ap.parse_args()

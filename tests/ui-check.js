@@ -477,6 +477,35 @@ setTimeout(() => { console.log(out.join('\n')); console.log('시간 초과'); do
   kst('ingest', '--clear'); kst('ingest', '--clear-trend'); await ev('__T.checkRuntime()'); await sleep(300);
   if (await ev('__T.state.nav')){ await tap('#level .lvnav'); await sleep(300); }
 
+  // 7k) 요청·응답 값: --values 로 읽은 기록에서, 비정상 응답의 실제 요청과 응답을 그 API 의 설명에서 본다 (지어낸 HAR 을 쓴다)
+  const har = path.join(REPO, 'fixtures', 'shop', 'logs', 'capture-mobile.har');
+  const pickApi = async () => { await tap('#rtbox [data-act="rt-list"]'); await sleep(500); await ev(`[...document.querySelectorAll('#trace .step[data-u]')].find(b => b.innerText.includes('POST /api/orders')).click()`); await sleep(600); };
+  atlas('ingest', har, '--from', 'mobile'); await ev('__T.checkRuntime()'); await sleep(400);
+  await pickApi();
+  ok('옵션 없이 읽으면 값은 없고, 켜는 방법을 알려 준다', !fs.existsSync(path.join(ws, 'atlas-values.json')) && await ev(`!document.querySelector('#insp .val') && !document.querySelector('#trace .val') && document.querySelector('#insp').innerText.includes('--values') && document.querySelector('#valhint').innerText.includes('--values')`), (await text('#insp')).slice(0, 300));
+  atlas('ingest', har, '--from', 'mobile', '--values'); await ev('__T.checkRuntime()'); await sleep(500);
+  ok('--values 로 읽으면 그 API 의 비정상 응답이 새것부터 한 줄씩 나온다', await ev(`(() => { const v = [...document.querySelectorAll('#insp .val summary')].map(s => s.innerText); return v.length === 2 && v[0].includes('응답 없음') && v[1].includes('500') && v.every(t => t.includes('POST /api/orders')); })()`), await text('#insp .vals'));
+  ok('오류 현황에서 API 줄 바로 아래에 그 API 의 비정상 응답이 한 줄씩 나오고, 요약의 단추가 건수를 알린다', await ev(`document.querySelectorAll('#trace .vals.in-list .val').length === 3`) && (await text('#rtbox')).includes('요청·응답 값 3건') && (await text('#valhint')).includes('누르면'),
+     (await text('#rtbox')) + ' / ' + (await text('#valhint')));
+  await ev(`[...document.querySelectorAll('#trace .val summary')].find(x => x.innerText.includes('/api/orders/9999')).click()`); await sleep(300);
+  ok('오류 현황에서 줄을 누르면 그 자리에서 요청과 응답이 펴진다', (await text('#trace .val[open]')).includes('GET /api/orders/9999') && (await text('#trace .val[open]')).includes('not found'), await text('#trace .val[open]'));
+  await snap('15a-values-in-list');
+  await tap('#insp .val:nth-of-type(2) summary'); await sleep(300);
+  const opened = await text('#insp .val[open]');
+  ok('펴면 실제 요청과 응답이 보인다', opened.includes('"sku": "SKU-010"') && opened.includes('reserve failed') && opened.includes('응답 500'), opened);
+  await snap('15b-values-in-inspector');
+  atlas('ingest', har, '--from', 'mobile', '--values'); await ev('__T.checkRuntime()'); await sleep(500);
+  ok('실측을 다시 읽어도 펴 둔 값은 접히지 않는다', await ev(`document.querySelectorAll('#insp .val[open]').length === 1`));
+  ok('값은 정적 파일로 내주지 않고, 토큰이 없는 요청에도 내주지 않는다', await ev(`fetch('atlas-values.json').then(r => r.status)`) === 404 && await ev(`fetch('api/values', {method:'POST', body:'{}'}).then(r => r.status)`) === 403);
+  await tap('#insp [data-act="handoff"]'); await sleep(300);
+  const valNote = await ev(`(document.querySelector('#insp pre.copyable') || {}).textContent || ''`);
+  ok('전달용 글과 그 복사 단추에는 값이 들어가지 않는다', valNote.startsWith('[오류 전달] POST /api/orders') && !/SKU-010|reserve failed/.test(valNote), valNote.slice(0, 200));
+  atlas('ingest', har, '--from', 'mobile'); await ev('__T.checkRuntime()'); await sleep(500);
+  ok('옵션 없이 다시 읽으면 남겨 둔 값이 지워지고 화면에서도 사라진다', !fs.existsSync(path.join(ws, 'atlas-values.json')) && await ev(`!document.querySelector('#insp .val') && __T.VALS === null`));
+  await ev(`document.querySelector('#trace [data-act="clear"]').click()`); await sleep(300);
+  atlas('ingest', '--clear'); atlas('ingest', '--clear-trend'); await ev('__T.checkRuntime()'); await sleep(300);
+  if (await ev('__T.state.nav')){ await tap('#level .lvnav'); await sleep(300); }
+
   // 8) 자동 정렬로 되돌리기
   await tap('#level .lvnav'); await sleep(300);
   await tap('#trace [data-act="arrange-reset"]'); await sleep(400);
