@@ -19,6 +19,7 @@ OUT = os.path.join(ROOT, 'tests', 'TESTCASES.md')
 FILES = {
     'link': ('tests/link_check.py', '분석 · 실측 (명령줄)', re.compile(r"\s*print\('([^'%]+)'\)\s*$"), re.compile(r"\bcheck\(\s*f?(['\"])((?:\\.|(?!\1).)*)\1")),
     'server': ('tests/server_check.py', '로컬 서버 (설정용 주소)', re.compile(r"\s*print\('([^'%]+)'\)\s*$"), re.compile(r"\bcheck\(\s*f?(['\"])((?:\\.|(?!\1).)*)\1")),
+    'leak': ('tests/leak_check_test.py', '반출 검사 (임시 git 저장소)', re.compile(r"\s*print\('([^'%]+)'\)\s*$"), re.compile(r"\bcheck\(\s*f?(['\"])((?:\\.|(?!\1).)*)\1")),
     'ui': ('tests/ui-check.js', '화면 (실제 Chrome 에 마우스 입력)', re.compile(r"\s*// (\d+[a-z]?\)\s*.+)$"), re.compile(r"\bok\(\s*(['\"`])((?:\\.|(?!\1).)*)\1")),
 }
 
@@ -37,13 +38,14 @@ FEATURES = [
     ('로컬 서버와 설정 패널: 폴더 추가 · 다시 분석', [('server', '모바일 앱 이름'), ('server', '로컬 서버'), ('ui', '7) ')]),
     ('AI 연결', [('server', 'AI 연결'), ('ui', '7d) ')]),
     ('오류 기록 · 보고서 · 자가 점검', [('server', '오류 기록'), ('ui', '7f) ')]),
+    ('반출 검사: 저장소가 원래 갖고 있던 이름은 빼고, 새로 들어온 이름을 잡는다', [('leak', '반출 검사 · ')]),
     ('지도 화면 조작: 이동 · 배치 · 휴대폰 폭', [('ui', '1) '), ('ui', '2) '), ('ui', '3) '), ('ui', '4) '), ('ui', '8) '), ('ui', '9) ')]),
 ]
 
 # 확인 항목에 이름이 없어 목록에 케이스로 나오지 않는 시험
 OTHERS = [
     ('tests/viewer-smoke.js', '화면 연기 시험. 브라우저 없이 가짜 DOM 으로 화면 스크립트를 끝까지 돌려, 예외 없이 그려지는지 본다', '`doctor` 가 돌린다'),
-    ('tests/leak_check.py', '반출 검사. 저장소에 올라갈 파일에 분석 대상의 이름·경로가 섞였는지 본다', '커밋·푸시 전에 직접 돌린다'),
+    ('tests/leak_check.py', '반출 검사. 저장소에 올라갈 파일에 분석 대상의 이름·경로가 새로 섞였는지 본다', '커밋·푸시 전에 직접 돌린다. 이 컴퓨터의 작업 공간을 읽으므로 `doctor` 는 돌리지 않는다'),
     ('tests/parser_parity.py', '파서 비교. 내장 파서와 정식 파서(tree-sitter)가 같은 구조를 읽는지 본다', 'tree-sitter 를 깐 환경에서 직접 돌린다'),
     ('tests/screenshot.py', '문서용 화면 찍기. 통과·실패를 가리는 시험은 아니다', '그림을 다시 찍을 때'),
 ]

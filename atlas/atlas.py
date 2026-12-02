@@ -2707,6 +2707,7 @@ def cmd_report(cfg, args):
 def cmd_doctor(args):
     """자가 점검. 환경을 확인하고, 저장소에 든 시험용 프로젝트로 시험을 돌려 결과를 파일 하나(atlas-doctor.txt)로 남긴다.
     분석 대상(작업 공간)은 읽지 않으므로 결과를 그대로 알려도 된다."""
+    import shutil
     import tempfile
     env = environment()
     L = ['CodeAtlas 자가 점검 (시험용 프로젝트만 씁니다. 그대로 붙여 넣어도 됩니다)', f"만든 때    {datetime.datetime.now().isoformat(timespec='seconds')}", *env_lines(env), '']
@@ -2716,6 +2717,7 @@ def cmd_doctor(args):
     plan = [] if args.env else [
         ('연결 시험', [py, 'tests/link_check.py'], no_tests),
         ('로컬 서버 시험', [py, 'tests/server_check.py'], no_tests),
+        ('반출 검사 시험', [py, 'tests/leak_check_test.py'], no_tests or (None if shutil.which('git') else 'git 이 없습니다')),
         ('화면 시험 (가짜 DOM)', 'smoke', no_tests or (None if env['node'] else 'Node 가 없습니다')),
         ('화면 시험 (실제 Chrome)', 'ui', no_tests or ('--quick 으로 건너뜀' if args.quick else None if env['node'] and env['chrome'] else 'Node 나 Chrome 이 없습니다'))]
     fails = 0
