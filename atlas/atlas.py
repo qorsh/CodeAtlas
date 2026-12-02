@@ -1584,8 +1584,8 @@ def parse_log_record(line, custom=None):
             low.update({k.lower(): v for k, v in o.items() if not isinstance(v, dict)})
             pick = lambda names: next((low[n] for n in names if low.get(n) not in (None, '')), None)
             method, path, status, ms = pick(LOG_KEYS['method']), pick(LOG_KEYS['path']), pick(LOG_KEYS['status']), pick(LOG_KEYS['ms'])
-            if path is None or not re.fullmatch(r'[1-5]\d{2}', str(status or '')):
-                return None
+            if path is None or isinstance(status, bool) or not re.fullmatch(r'0|000|[1-5]\d{2}', str('' if status is None else status)):
+                return None                             # 0 은 응답을 받지 못한 요청이다(앱이 남긴 기록). 버리지 않고 응답 없음으로 센다
             try:
                 ms = float(ms) * (1000 if 'request_time' in low and ms == low.get('request_time') else 1) if ms is not None else None
             except (TypeError, ValueError):

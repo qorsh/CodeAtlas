@@ -600,6 +600,18 @@ with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as src:
     d = rt()
     check('앱이 남긴 기록: 시각 순으로 놓고, 이름으로 고른 시스템의 것으로 적는다', [(s['t'], s['route'], s['code']) for s in d['steps']] ==
           [(0, 'GET /api/bookings', 200), (1000, 'POST /api/bookings', 200), (2500, 'GET /api/bookings/{booking_id}', 404)] and d['callers'] == {'booking_app': 3}, d.get('steps'))
+    # 서버가 죽어 응답을 받지 못한 요청은 앱이 상태 코드 0 으로 남긴다. 그 줄을 버리면 서버가 죽은 동안이 통째로 빠진다.
+    open(rec, 'w', encoding='utf-8').write('\n'.join(json.dumps(x) for x in [
+        dict(ts='2026-11-30T09:00:00.000+09:00', method='GET', url='https://api.booking.example/api/bookings', status=200, duration_ms=40),
+        dict(ts='2026-11-30T09:00:01.000+09:00', method='POST', url='https://api.booking.example/api/bookings', status=0, duration_ms=2),
+        dict(ts='2026-11-30T09:00:02.000+09:00', method='GET', url='https://api.booking.example/api/bookings', status='000', duration_ms=1),
+        dict(ts='2026-11-30T09:00:03.000+09:00', method='GET', url='https://api.booking.example/api/bookings', status=False, duration_ms=1),
+        dict(ts='2026-11-30T09:00:04.000+09:00', method='GET', url='https://api.booking.example/api/bookings', duration_ms=1)]) + '\n')
+    out = atlas(cfg, 'ingest', rec, '--capture', '--from', '예약')
+    d = rt()
+    check('앱이 남긴 기록: 응답을 받지 못한 요청(상태 코드 0)은 버리지 않고 응답 없음으로 센다', [s['code'] for s in d['steps']] == [200, 0, 0]
+          and {r['route']: r['codes'] for r in d['routes']} == {'GET /api/bookings': {'0': 1, '200': 1}, 'POST /api/bookings': {'0': 1}} and '응답 없음 2건' in out, (d.get('steps'), out))
+    check('앱이 남긴 기록: 상태 코드가 없거나 숫자가 아닌 줄은 읽지 않는다', d['total'] == 3 and '알아보지 못한 줄 2' in out, (d['total'], out))
 
     # 서버 접속 로그: User-Agent 로 부르는 쪽을 가린다. 앱이 붙인 이름은 규칙으로 알려 준다.
     log = os.path.join(src, 'access.log')
