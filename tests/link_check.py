@@ -1016,5 +1016,88 @@ with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as src:
     check('"/a/" + 값 으로 끝나는 주소는 값 자리가 있는 API 에 잇는다', calls.get('one') == ['one'], calls)
     check('조각을 따로 읽어 생기던 못 이은 호출이 없다', '호출 후보 3개' in out and '맞는 서버가 하나 3' in out and '못 이은' not in out and '호출자 없는 것 0개' in out, out[-600:])
 
+# 14) 요청·응답 값: 비정상 응답의 실제 요청과 응답 (ingest --values)
+#   · 기본은 값을 읽지 않는다. --values 를 줄 때만, 비정상 응답의 값을 API 마다 몇 건씩 남긴다(정상 응답의 값은 그때도 남기지 않는다).
+#   · 비밀 값으로 보이는 칸과 토큰처럼 생긴 글자는 가린다. JSON 도 폼도 아닌 본문은 어디를 가릴지 몰라 길이만 적는다.
+#   · --values-from 으로 준 기록(서버가 비정상 응답만 따로 남긴 상세 로그)은 값만 읽는다. 건수와 추이에는 더하지 않는다.
+#   · 값은 작업 공간의 atlas-values.json 에만 둔다. 실측 요약(atlas-runtime.json)과 site 폴더에는 들어가지 않는다.
+print('요청·응답 값: 비정상 응답의 실제 요청과 응답')
+with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as logs:
+    cfg = os.path.join(ws, 'atlas.config.json')
+    atlas(cfg, 'init', 'link-check-values')
+    atlas(cfg, 'add', os.path.join(REPO, 'fixtures', 'shop'))
+    atlas(cfg, 'sync', '--no-fetch')
+    rpath, vpath = os.path.join(ws, 'atlas-runtime.json'), os.path.join(ws, 'atlas-values.json')
+    vals = lambda: {r['route']: r for r in json.load(open(vpath, encoding='utf-8'))['routes']}
+    har = os.path.join(REPO, 'fixtures', 'shop', 'logs', 'capture-mobile.har')
+
+    atlas(cfg, 'ingest', har)
+    check('옵션을 주지 않으면 값을 남기지 않는다', not os.path.exists(vpath))
+    out = atlas(cfg, 'ingest', har, '--values')
+    d = vals()
+    post = d['POST /api/orders']['samples']
+    check('--values: 비정상 응답만, API 마다 새것부터 남긴다', sorted(d) == ['GET /api/orders/{id}', 'POST /api/orders'] and [x['code'] for x in post] == [0, 500]
+          and d['GET /api/orders/{id}']['samples'][0]['path'] == '/api/orders/9999' and '비정상 응답 3건을 API 2곳' in out, (sorted(d), post, out[-400:]))
+    check('--values: 요청 본문과 응답 본문을 남긴다(응답을 받지 못했으면 요청만)', post[1].get('req') == {'v': {'sku': 'SKU-010', 'qty': 3}} and post[1].get('res') == {'v': {'error': 'reserve failed'}}
+          and post[0].get('req') == {'v': {'sku': 'SKU-003', 'qty': 1}} and 'res' not in post[0], post)
+    raw, vraw = open(rpath, encoding='utf-8').read(), open(vpath, encoding='utf-8').read()
+    check('--values: 실측 요약에는 여전히 값이 들어가지 않는다', not [w for w in ('SKU-', 'reserve failed', 'not found', 'capture-secret') if w in raw])
+    check('--values: 정상 응답의 값 · 헤더 · 쿠키는 그때도 남기지 않는다', 'capture-secret' not in vraw and 'okhttp' not in vraw and '1041' not in vraw, vraw[:300])
+
+    # 서버가 남긴 JSON 한 줄 로그: 건수를 세는 접속 로그와, 비정상 응답만 값과 함께 적은 상세 로그
+    jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJlLXZhbHVl'
+    access = os.path.join(logs, 'access.log')
+    open(access, 'w', encoding='utf-8').write(''.join(f'10.0.0.{i} - - [30/Nov/2026:10:0{i}:00 +0900] "{verb} {path} HTTP/1.1" {code} 12 "-" "shop-app/3.1"\n' for i, (verb, path, code) in enumerate([
+        ('POST', '/api/orders', 200), ('POST', '/api/orders', 500), ('GET', '/api/orders/77?token=values-secret-query&page=2', 404), ('POST', '/api/orders/31/cancel', 409), ('GET', '/api/orders/5', 200)])))
+    line = lambda **kw: json.dumps(dict(dict(ts='2026-11-30T10:01:00+09:00', method='POST', path='/api/orders', status=500), **kw), ensure_ascii=False) + '\n'
+    detail = os.path.join(logs, 'detail.jsonl')
+    open(detail, 'w', encoding='utf-8').write(
+        line(request_body=dict(sku='SKU-777', qty=2, pin='values-secret-pin', accessToken='values-secret-access', card=dict(number='values-secret-card'), memo='문 앞에 두세요', ref=jwt, items=[dict(password='values-secret-pw', name='컵')]),
+             response_body='{"error":"reserve failed","session_id":"values-secret-session"}')
+        + line(ts='2026-11-30T10:02:00+09:00', method='GET', path='/api/orders/77', query='token=values-secret-query&page=2', status=404, response=dict(body=dict(error='not found')))
+        + line(ts='2026-11-30T10:03:00+09:00', path='/api/orders/31/cancel', status=409, request_body='reason=values-plain-reason&otp=values-secret-otp', response_body='<html>values-secret-html</html>')
+        + line(ts='2026-11-30T10:04:00+09:00', status=200, request_body=dict(sku='values-ok-request'), response_body=dict(id='values-ok-response')))
+
+    base = atlas(cfg, 'ingest', access)
+    n0 = json.load(open(rpath, encoding='utf-8'))['total']
+    out = atlas(cfg, 'ingest', access, '--values-from', detail)
+    rt = json.load(open(rpath, encoding='utf-8'))
+    d, vraw = vals(), open(vpath, encoding='utf-8').read()
+    check('--values-from: 값만 읽고 건수에는 더하지 않는다', rt['total'] == n0 == 5 and sum(r['n'] for r in rt['routes']) == 5 and '비정상 응답 3건을 API 3곳' in out, (n0, rt['total'], out[-300:]))
+    req = d['POST /api/orders']['samples'][0]['req']['v']
+    check('가리기: 이름이 비밀을 뜻하는 칸은 안쪽까지 가린다', req['pin'] == req['accessToken'] == req['card'] == req['items'][0]['password'] == '‹가림›'
+          and d['POST /api/orders']['samples'][0]['res']['v'] == {'error': 'reserve failed', 'session_id': '‹가림›'}, (req, d['POST /api/orders']['samples'][0].get('res')))
+    check('가리기: 토큰처럼 생긴 글자는 칸 이름과 상관없이 가리고, 그 밖의 값은 그대로 둔다', req['ref'] == '‹가림›' and req['sku'] == 'SKU-777' and req['qty'] == 2 and req['memo'] == '문 앞에 두세요' and req['items'][0]['name'] == '컵', req)
+    one = d['GET /api/orders/{id}']['samples'][0]
+    check('가리기: 쿼리 문자열도 같은 방식으로 가린다', one['path'] == '/api/orders/77' and one['query'] == 'token=‹가림›&page=2' and one['res'] == {'v': {'error': 'not found'}}, one)
+    form = d['POST /api/orders/{id}/cancel']['samples'][0]
+    check('폼 본문은 칸별로 가리고, JSON 도 폼도 아닌 본문은 길이만 적는다', form['req'] == {'v': {'reason': 'values-plain-reason', 'otp': '‹가림›'}} and list(form['res']) == ['note'] and 'values-secret-html' not in vraw, form)
+    check('가린 값과 정상 응답의 값은 파일 어디에도 없다', not [w for w in ('values-secret', 'values-ok', jwt) if w in vraw], [w for w in ('values-secret', 'values-ok', jwt) if w in vraw])
+    check('값을 읽어도 실측 요약은 그대로다', not [w for w in ('SKU-777', 'values-', 'reserve failed', '문 앞') if w in open(rpath, encoding='utf-8').read()])
+
+    out = atlas(cfg, 'ingest', access, '--values')
+    d = vals()
+    check('본문이 없는 접속 로그는 실제 경로와 쿼리만 남기고, 그 사실을 알려 준다', d['GET /api/orders/{id}']['samples'][0] == dict(code=404, path='/api/orders/77', t=d['GET /api/orders/{id}']['samples'][0]['t'], query='token=‹가림›&page=2')
+          and '본문이 없어' in out and 'values-secret-query' not in open(vpath, encoding='utf-8').read(), (d.get('GET /api/orders/{id}'), out[-300:]))
+
+    many = os.path.join(logs, 'many.jsonl')
+    open(many, 'w', encoding='utf-8').write(''.join(line(ts=f'2026-11-30T10:{i:02d}:00+09:00', request_body=dict(sku=f'SKU-{i:03d}')) for i in range(9)))
+    atlas(cfg, 'ingest', many, '--values')
+    box = vals()['POST /api/orders']
+    check('API 하나에 남기는 것은 마지막 5건까지다(전체 건수는 따로 적는다)', box['n'] == 9 and [x['req']['v']['sku'] for x in box['samples']] == ['SKU-008', 'SKU-007', 'SKU-006', 'SKU-005', 'SKU-004'], box)
+
+    edit(cfg, lambda doc: doc.setdefault('runtime', {}).update(mask=['sku']))
+    atlas(cfg, 'ingest', many, '--values')
+    check('설정(runtime.mask)에 적은 칸은 더 가린다', {x['req']['v']['sku'] for x in vals()['POST /api/orders']['samples']} == {'‹가림›'})
+    edit(cfg, lambda doc: doc['runtime'].pop('mask'))
+
+    atlas(cfg, 'site')
+    check('site 폴더에는 값을 넣지 않는다', os.path.exists(vpath) and 'atlas-values.json' not in os.listdir(os.path.join(ws, 'site')) and 'SKU-00' not in ''.join(open(os.path.join(ws, 'site', f), encoding='utf-8').read() for f in os.listdir(os.path.join(ws, 'site')) if f.endswith('.json')))
+    atlas(cfg, 'ingest', access)
+    check('옵션 없이 다시 읽으면 남겨 둔 값을 지운다(지도의 실측과 다른 기록의 값이 남지 않게)', not os.path.exists(vpath))
+    atlas(cfg, 'ingest', many, '--values')
+    atlas(cfg, 'ingest', '--clear')
+    check('--clear 는 값도 함께 지운다', not os.path.exists(vpath) and not os.path.exists(rpath))
+
 print('실패 %d건: %s' % (len(fails), ', '.join(fails)) if fails else '통과')
 sys.exit(1 if fails else 0)

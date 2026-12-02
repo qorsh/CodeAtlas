@@ -408,6 +408,17 @@ with tempfile.TemporaryDirectory() as ws:
     check('분석할 때 모은 최근 변경을 화면 쪽 주소로 내준다', code == 200 and isinstance(served.get('commits'), list) and set(served.get('sources', {})) == {s['name'] for s in json.load(open(cfg_path, encoding='utf-8'))['sources']}, (code, served.get('sources')))
     check('기록 폴더에서 읽은 파일을 기억해 두는 곳은 내주지 않는다', status('atlas-store/inbox.json') == 404 and status('inbox.json') == 404)
 
+    print('요청·응답 값: 화면에 내주기')
+    vfile = os.path.join(ws, 'atlas-values.json')
+    check('값을 남기지 않았으면 빈 목록을 내준다', post('values') == (200, dict(routes=[])), post('values'))
+    json.dump(dict(generated='2026-12-01T10:00:00.000', source='detail.jsonl', routes=[dict(id='a:B', m='c', route='POST /x', n=1, samples=[dict(code=500, path='/x', req=dict(v=dict(sku='values-served')))])]),
+              open(vfile, 'w', encoding='utf-8'), ensure_ascii=False)
+    code, served = post('values')
+    check('남겨 둔 값은 토큰을 확인한 요청에 내준다', code == 200 and served['routes'][0]['samples'][0]['req'] == dict(v=dict(sku='values-served')), (code, served))
+    check('토큰이 없거나 다른 Host 로 온 요청에는 값을 내주지 않는다', req('api/values', {})[0] == 403 and req('api/values', {}, token=token, host='evil.example')[0] == 403)
+    check('값 파일은 정적 파일로 내주지 않는다', status('atlas-values.json') == 404)
+    os.remove(vfile)
+
     mock.shutdown()
     httpd.shutdown()
 

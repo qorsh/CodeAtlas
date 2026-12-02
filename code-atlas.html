@@ -218,6 +218,20 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--holo);outline-o
 .code.bad{color:#FF5A6A;border-color:#FF3B4E} .code.bad i{color:#FF8A95}
 .code.bad.req{color:#FFB454;border-color:#C98A2B} .code.bad.req i{color:#FFD08A}
 pre.copyable{margin:6px 0 0;padding:8px;border:1px solid var(--line-soft);background:var(--panel-2);font:400 11px/1.55 var(--font-mono);color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow:auto;user-select:text;-webkit-user-select:text}
+/* 요청·응답 값: 비정상 응답 하나의 실제 요청과 응답. 한 줄로 접어 두고 누르면 편다 */
+.vals{display:grid;gap:4px}
+.val{border:1px solid var(--line-soft)}
+.val[open]{border-color:var(--line)}
+.vals.in-list{margin:0 0 8px 36px}
+.val summary{display:flex;gap:8px;align-items:baseline;padding:5px 8px;cursor:pointer;font:400 11px/1.5 var(--font-mono);color:var(--ink-dim);list-style:none}
+.val summary::-webkit-details-marker{display:none}
+.val summary:hover{background:var(--panel-2)}
+.val summary .p{min-width:0;overflow-wrap:anywhere;color:var(--ink)}
+.val summary .w{display:block;color:var(--ink-faint);font-size:10px}
+.val .vb{padding:0 8px 8px;display:grid;gap:6px}
+.val .vk{font:500 10px var(--font-mono);letter-spacing:.1em;color:var(--holo-dim)}
+/* 전달용 글의 '복사'가 집는 pre.copyable 과 섞이지 않게 따로 꾸민다: 값은 복사 단추로 나가지 않는다 */
+.val pre{margin:2px 0 0;padding:8px;border:1px solid var(--line-soft);background:var(--panel-2);font:400 11px/1.55 var(--font-mono);color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;user-select:text;-webkit-user-select:text}
 .rtbox .kinds{color:#FFC2C8}
 .tchart{position:relative}
 .tchart svg{display:block;width:100%;height:auto;overflow:visible}
@@ -1543,8 +1557,8 @@ function renderTrace(){
       : AI.state === 'on' && h.list.length ? `<div class="acts"><button class="act ai" data-act="ai-retry">AI로 경로 추적</button></div>`
       : API.ok && AI.state === 'off' && !h.kind ? `<div class="acts"><button class="act" data-act="cfg-ai">AI 연결을 설정하면 경로까지 추적합니다</button></div>` : '';
     el.innerHTML = `<div class="side-head"><div><span class="eyebrow">${h.ai ? 'AI 추적' : esc(h.kind || '검색')}</span><h2>${esc(h.q)}</h2></div><button class="x" data-act="clear" aria-label="검색 닫기">닫기</button></div>
-    <div class="side-body">${bar}${h.list.length ? `
-      <section><h3>${h.ai && h.ai.phase === 2 ? 'AI가 고른 후보' : '걸린 곳'} <em>${h.list.length}곳${h.ai ? '' : ` · 서로 이어지는 경로 포함 ${h.units.size}곳 강조`}</em></h3><div class="steps">${h.list.map((x,i) => { const u = UNITS[x.u], head = x.k && (i === 0 || h.list[i-1].k !== x.k) ? `<div class="lane" style="color:${x.k === 'req' ? AMBER : RED}">${EKIND[x.k][0]}</div><p class="note" style="margin:0 0 4px">${esc(EKIND[x.k][1])}</p>` : ''; return `${head}<button class="step" data-u="${u.i}"${x.m != null ? ` data-um="${x.m}"` : ''}><span class="no"${x.k ? ` style="color:${x.k === 'req' ? AMBER : RED};border-color:${x.k === 'req' ? AMBER : RED}"` : ''}>${i+1}</span><span><span class="who">${sysTag(u)}${esc(u.name)}${x.m != null ? '.' + esc(u.m[x.m].n) : ''}</span><span class="what">${esc(KIND[u.kind][1])} · ${esc(u.mod)} · ${esc(x.why.slice(0,4).join(', '))}</span></span></button>`; }).join('')}</div></section>
+    <div class="side-body">${bar}${h.errs && h.list.length ? `<p class="note" id="valhint">${VALS && VALS.total ? `API 아래의 줄은 실제로 실패한 요청입니다(${VALS.total}건). 누르면 요청과 응답 값이 펴집니다. ‹가림› 은 가린 값입니다.` : API.ok && !VALS ? VALS_OFF : ''}</p>` : ''}${h.list.length ? `
+      <section><h3>${h.ai && h.ai.phase === 2 ? 'AI가 고른 후보' : '걸린 곳'} <em>${h.list.length}곳${h.ai ? '' : ` · 서로 이어지는 경로 포함 ${h.units.size}곳 강조`}</em></h3><div class="steps">${h.list.map((x,i) => { const u = UNITS[x.u], head = x.k && (i === 0 || h.list[i-1].k !== x.k) ? `<div class="lane" style="color:${x.k === 'req' ? AMBER : RED}">${EKIND[x.k][0]}</div><p class="note" style="margin:0 0 4px">${esc(EKIND[x.k][1])}</p>` : ''; return `${head}<button class="step" data-u="${u.i}"${x.m != null ? ` data-um="${x.m}"` : ''}><span class="no"${x.k ? ` style="color:${x.k === 'req' ? AMBER : RED};border-color:${x.k === 'req' ? AMBER : RED}"` : ''}>${i+1}</span><span><span class="who">${sysTag(u)}${esc(u.name)}${x.m != null ? '.' + esc(u.m[x.m].n) : ''}</span><span class="what">${esc(KIND[u.kind][1])} · ${esc(u.mod)} · ${esc(x.why.slice(0,4).join(', '))}</span></span></button>${h.errs && x.m != null && valRows(u.i, x.m) ? `<div class="vals in-list">${valRows(u.i, x.m)}</div>` : ''}`; }).join('')}</div></section>
       ${h.errs ? `<section><div class="acts"><button class="act" data-act="handoff-all">${h.text ? '전달용 글 닫기' : '전체 오류를 전달용 글로'}</button>${h.text ? `<button class="act" data-act="copy-pre">복사</button>` : ''}</div>${h.text ? `<pre class="copyable">${esc(handoffAll())}</pre>` : ''}</section>` : ''}
       <p class="note">${h.ai ? '후보를 먼저 지도에 띄워 두었습니다. 경로 분석은 보통 20초에서 1분쯤 걸립니다.' : esc(h.note || '이름·메서드·주석·코드 속 문구에 대한 키워드 매칭 결과입니다. 한국어는 미리 넣어 둔 용어 사전으로 바꿔 찾습니다.')}</p>` : `<p class="sum">걸리는 곳이 없습니다. 기능 이름이나 화면에 뜬 문구로 적어 보세요. 예: 알림, 백업, 휴지통, 위젯, 동기화</p>`}
     </div>`;
@@ -1774,7 +1788,7 @@ function memberDetail(u, m){
     ${callers ? `<div><h3>이 메서드를 부르는 곳</h3><div class="chips">${callers}</div></div>` : ''}
     ${calls ? `<div><h3>이 메서드가 부르는 곳</h3><div class="chips">${calls}</div></div>` : ''}
     ${db ? `<div><h3>건드리는 테이블</h3><div class="chips">${db}</div></div>` : ''}
-    ${rtm}${trendBlock(u.i, u.m.indexOf(m))}${chgBlock(u.i, u.m.indexOf(m))}${exits}
+    ${rtm}${valsBlock(u.i, u.m.indexOf(m))}${trendBlock(u.i, u.m.indexOf(m))}${chgBlock(u.i, u.m.indexOf(m))}${exits}
     ${m.route || m.rt ? `<div><div class="acts"><button class="mini-act" style="margin-left:0" data-act="handoff">${state.sel && state.sel.handoff ? '전달용 글 닫기' : '전달용 글'}</button>${state.sel && state.sel.handoff ? `<button class="mini-act" style="margin-left:6px" data-act="copy-pre">복사</button>` : ''}</div>${state.sel && state.sel.handoff ? `<pre class="copyable">${esc(handoffText(u, u.m.indexOf(m)))}</pre>` : ''}</div>` : ''}
     ${m.k === 'inst' ? `<p class="note">이 주소로 가는 호출은 뒤에 있는 서버로 이어집니다.</p>` : !http && !callers && !calls && !db && !m.open && !exits ? `<p class="note">정적 분석으로 잡힌 호출 관계가 없습니다.</p>` : ''}</div>`;
 }
@@ -2276,7 +2290,7 @@ function renderRuntime(){
     + tr + (lens ? `<button class="mini-act" data-act="inst-all" style="color:var(--trace);border-color:var(--trace)">전체 보기</button>` : '')
     + (RT.insts && !state.inst ? `<button class="mini-act" data-act="inst">인스턴스별로 보기 ${RT.insts}곳</button>` : '')
     + (RT.steps ? `<button class="mini-act" data-act="rt-steps">동작 따라가기 ${RT.steps.length}단계</button>` : '')
-    + (nb ? `<button class="mini-act" data-act="rt-list" style="color:#FF5A6A;border-color:#FF3B4E">비정상 응답 위치 보기</button>` : '') + trBtn
+    + (nb ? `<button class="mini-act" data-act="rt-list" style="color:#FF5A6A;border-color:#FF3B4E">비정상 응답 위치 보기${VALS && VALS.total ? ` · 요청·응답 값 ${VALS.total}건` : ''}</button>` : '') + trBtn
     + `<button class="mini-act" data-act="rt-toggle">${show.rt ? '지도에서 숨기기' : '지도에 표시'}</button>`;
   el.hidden = false;
 }
@@ -2691,6 +2705,45 @@ async function checkTrend(){
     const d = await r.json(); if (!TREND_RAW || d.generated !== TREND_RAW.generated){ TREND_RAW = d; applyTrend(d); }
   } catch (e){}
 }
+/* ───────────── 요청·응답 값: 비정상 응답의 실제 요청과 응답 ─────────────
+   ingest --values 로 읽었을 때만 있다. 정적 파일이 아니라 로컬 서버가 토큰을 확인하고 내주므로, site 로 올린 화면에는 나오지 않는다.
+   비밀 값으로 보이는 칸은 가려져 온다(‹가림›). AI 에 보내는 글과 전달용 글에는 넣지 않는다. */
+let VALS = null;
+const VALOPEN = new Set();            // 펼쳐 둔 값. 실측을 다시 읽어 설명을 새로 그려도 접히지 않게 기억한다
+async function checkValues(){
+  if (!API.ok) return;
+  try {
+    const r = await fetch('api/values', {method:'POST', headers:{'Content-Type':'application/json', 'X-Atlas-Token':API.token}, body:'{}'});
+    const d = r.ok ? await r.json() : null, gen = d && d.generated || null;
+    if (gen === (VALS ? VALS.generated : null)) return;
+    VALS = gen && Array.isArray(d.routes) ? {generated:gen, source:d.source || '', total:d.routes.reduce((a, x) => a + (x.samples || []).length, 0), by:new Map(d.routes.map(x => [x.id + '\n' + x.m, x]))} : null;
+    if (state.sel && state.sel.m != null) renderInspector();
+    if (state.hits && state.hits.errs && !state.trace) renderTrace();
+    renderRuntime();
+  } catch (e){}
+}
+const valueText = b => b.note ? b.note : b.text != null ? `${b.text}\n… (전체 ${(+b.more || 0).toLocaleString()}자 가운데 앞부분)` : JSON.stringify(b.v, null, 2);
+function valRows(ui, mi){            // 그 API 의 비정상 응답 하나하나: 한 줄(상태 코드 · 실제 경로 · 시각 · 부른 쪽)이고, 누르면 요청과 응답이 펴진다
+  const u = UNITS[ui], m = mi != null ? u.m[mi] : null, v = VALS && m ? VALS.by.get(u.id + '\n' + m.n) : null;
+  if (!v || !v.samples || !v.samples.length) return '';
+  const verb = (v.route || '').split(' ')[0];
+  return v.samples.map(s => {
+    const line = `${verb} ${s.path}${s.query ? '?' + s.query : ''}`, key = [u.id, m.n, s.t || '', s.code, line].join('|');
+    const meta = [s.t ? String(s.t).replace('T', ' ').slice(5) : '', s.by && SYS[s.by] ? SYS[s.by].name : '', s.ms != null ? s.ms + 'ms' : ''].filter(Boolean).join(' · ');
+    return `<details class="val" data-vk="${esc(key)}"${VALOPEN.has(key) ? ' open' : ''}><summary><span class="code bad${errKind(s.code) === 'req' ? ' req' : ''}">${codeName(s.code)}</span><span class="p">${esc(line)}${meta ? `<span class="w">${esc(meta)}</span>` : ''}</span></summary>
+      <div class="vb"><div><div class="vk">요청</div><pre>${esc(line + (s.req ? '\n' + valueText(s.req) : ''))}</pre>${s.req ? '' : `<p class="note">이 기록에는 요청 본문이 없습니다.</p>`}</div>
+      <div><div class="vk">응답 ${codeName(s.code)}</div>${s.res ? `<pre>${esc(valueText(s.res))}</pre>` : `<p class="note">${s.code === 0 ? '응답을 받지 못했습니다.' : '이 기록에는 응답 본문이 없습니다.'}</p>`}</div></div></details>`; }).join('');
+}
+const VALS_OFF = '요청·응답 값은 남기지 않았습니다. 값을 보려면 기록을 <code>ingest … --values</code> 로 읽습니다(가려서 이 컴퓨터에만 둡니다).';
+function valsBlock(ui, mi){           // API 설명에 붙는 값
+  const u = UNITS[ui], m = u.m[mi];
+  if (!m.rt || !RT) return '';
+  const rows = valRows(ui, mi), v = rows ? VALS.by.get(u.id + '\n' + m.n) : null;
+  if (!rows) return !VALS && API.ok && m.rt.codes.some(c => isBad(c[0], RT.from)) ? `<p class="note">${VALS_OFF}</p>` : '';
+  return `<div><h3>비정상 응답의 값 <em>최근 ${v.samples.length}건${v.n > v.samples.length ? ` · 전체 ${v.n.toLocaleString()}건 가운데` : ''} · ${esc(VALS.source)}</em></h3><div class="vals">${rows}</div>
+    <p class="note">기록에 적힌 값입니다. 비밀 값으로 보이는 칸은 ‹가림› 으로 바꿨습니다. 이 컴퓨터의 작업 공간에만 두고, AI 에 보내는 글과 전달용 글에는 넣지 않습니다.</p></div>`;
+}
+document.addEventListener('toggle', e => { const d = e.target; if (d && d.classList && d.classList.contains('val') && d.dataset.vk) d.open ? VALOPEN.add(d.dataset.vk) : VALOPEN.delete(d.dataset.vk); }, true);
 async function checkRuntime(){
   try {
     const r = await fetch('atlas-runtime.json', {cache:'no-store'});
@@ -2698,6 +2751,7 @@ async function checkRuntime(){
     else { const d = await r.json(); if (!RT_RAW || d.generated !== RT_RAW.generated){ RT_RAW = d; showRuntime(); } }
   } catch (e){}
   await checkTrend();
+  await checkValues();
 }
 
 /* ───────────── 입력 ───────────── */
@@ -3018,7 +3072,7 @@ async function boot(){
   checkChanges();
 }
 /* 시험용 손잡이: 주소에 ?debug 를 붙여 열었을 때만 안쪽 상태를 내놓는다 (tests/ui-check.js 가 쓴다) */
-if (/[?&]debug\b/.test(location.search)) window.__T = {cam, API, CFG, AI, ERRS, checkRuntime, selectEdge, instRows, handoffText, handoffAll, get state(){ return state; }, get UNITS(){ return UNITS; }, get EDGES(){ return EDGES; }, get SYS(){ return SYS; }, get SYSL(){ return SYSL; }, get META(){ return META; }, get POS(){ return POS; }, get RT(){ return RT; }, get TREND(){ return TREND; }, showTrend, trendPick, get CHG(){ return CHG; }, chgOf, checkChanges, unitCard, get focus(){ return focus; }};
+if (/[?&]debug\b/.test(location.search)) window.__T = {cam, API, CFG, AI, ERRS, checkRuntime, selectEdge, instRows, handoffText, handoffAll, get state(){ return state; }, get UNITS(){ return UNITS; }, get EDGES(){ return EDGES; }, get SYS(){ return SYS; }, get SYSL(){ return SYSL; }, get META(){ return META; }, get POS(){ return POS; }, get RT(){ return RT; }, get TREND(){ return TREND; }, showTrend, trendPick, get CHG(){ return CHG; }, chgOf, checkChanges, get VALS(){ return VALS; }, checkValues, unitCard, get focus(){ return focus; }};
 boot().catch(err => { $('#boot').textContent = '데이터를 불러오지 못했습니다: ' + err.message; noteError(err.name || 'BootError', err.message, err.stack, 'boot'); });
 })();
 </script>
