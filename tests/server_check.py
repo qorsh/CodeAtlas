@@ -419,6 +419,56 @@ with tempfile.TemporaryDirectory() as ws:
     check('값 파일은 정적 파일로 내주지 않는다', status('atlas-values.json') == 404)
     os.remove(vfile)
 
+    print('실시간: 화면에서 켜고 끄기')
+    import shlex
+    import subprocess
+    rfile, mark = os.path.join(ws, 'atlas-runtime.json'), os.path.join(ws, 'live-pid.txt')
+    rdoc = lambda: json.load(open(rfile, encoding='utf-8')) if os.path.exists(rfile) else {}
+    alive = lambda pid: not subprocess.run(['kill', '-0', str(pid)], capture_output=True).returncode
+
+    def until(ok, secs=20):
+        for _ in range(int(secs / 0.2)):
+            try:
+                if ok():
+                    return True
+            except (ValueError, KeyError, IndexError, OSError):
+                pass
+            time.sleep(0.2)
+        return False
+
+    def set_live(rows):
+        doc = json.load(open(cfg_path, encoding='utf-8'))
+        doc.setdefault('runtime', {})['live'] = rows
+        json.dump(doc, open(cfg_path, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+
+    code, out = post('live', dict(on=True))
+    check('실시간: 설정에 명령이 없으면 켜지지 않고 어디에 적는지 알려 준다', code == 400 and 'runtime.live' in out.get('error', '') and req('api/state')[1]['live'] == dict(running=False, rc=None, log=[], error='', sources=[]), (code, out))
+    line = shlex.quote(os.path.join(REPO, 'fixtures', 'shop', 'logs', 'access-nginx.txt'))
+    command = f'cat {line}; sleep 600 & echo $! > {shlex.quote(mark)}; wait'
+    set_live([dict(name='쇼핑 서버', command=command)])
+    lv = req('api/state')[1]['live']
+    check('실시간: 설정에 적어 둔 명령을 무엇이 돌지 알 수 있게 보여 준다', lv['sources'] == [dict(name='쇼핑 서버', command=command, instance='', values=False)] and not lv['running'], lv)
+    check('실시간: 토큰이 없으면 켜지 못한다', req('api/live', dict(on=True))[0] == 403 and not req('api/state')[1]['live']['running'])
+    code, out = post('live', dict(on=True, command='touch ' + shlex.quote(os.path.join(ws, 'pwned')), sources=[dict(name='x', command='touch ' + shlex.quote(os.path.join(ws, 'pwned')))]))
+    on = until(lambda: rdoc()['live']['on'] and rdoc()['total'] > 100 and os.path.getsize(mark) > 0)
+    check('실시간: 켜면 설정의 명령을 돌려 지도에 얹는다', code == 200 and out['live']['running'] and on and rdoc()['source'] == '쇼핑 서버' and rdoc()['live']['sources'][0]['state'] == 'up', (code, out, rdoc().get('live')))
+    check('실시간: 화면에서 보낸 명령은 받지 않는다 (명령은 설정 파일에만 적는다)', not os.path.exists(os.path.join(ws, 'pwned')) and json.load(open(cfg_path, encoding='utf-8'))['runtime']['live'] == [dict(name='쇼핑 서버', command=command)])
+    code, out = post('live', dict(on=True))
+    check('실시간: 켜져 있을 때 다시 켜도 하나만 돈다', code == 200 and out['live']['running'] and len(open(mark).read().split()) == 1, (code, out))
+    code, out = upload('one.log', b'203.0.113.1 - - [02/Dec/2026:10:00:00 +0900] "GET /api/products HTTP/1.1" 200 1\n')
+    code2, out2 = post('ingest', dict(path=os.path.join(REPO, 'fixtures', 'shop', 'logs', 'access-nginx.txt')))
+    check('실시간: 켜져 있는 동안에는 파일 읽기를 받지 않는다 (읽은 것이 곧바로 덮이지 않게)', code == 400 and code2 == 400 and '실시간' in out.get('error', '') and '실시간' in out2.get('error', ''), (out, out2))
+    pid = int(open(mark).read().split()[0])
+    code, out = post('live', dict(on=False))
+    check('실시간: 끄면 멈추고, 명령이 띄운 것도 함께 끝난다', code == 200 and not out['live']['running'] and out['live']['rc'] == 0 and until(lambda: not alive(pid), 8) and rdoc()['live']['on'] is False, (code, out, rdoc().get('live')))
+    check('실시간: 끈 뒤에는 파일 읽기를 다시 받는다', post('ingest', dict(path=os.path.join(REPO, 'fixtures', 'shop', 'logs', 'access-nginx.txt')))[0] == 200 and finished())
+    post('live', dict(on=True))
+    until(lambda: os.path.getsize(mark) > 0 and int(open(mark).read().split()[-1]) != pid and rdoc()['live']['on'])
+    pid2 = int(open(mark).read().split()[-1])
+    httpd.stop_live()
+    check('실시간: 서버를 내릴 때 켜 둔 실시간도 함께 끈다', pid2 != pid and until(lambda: not alive(pid2), 8) and not req('api/state')[1]['live']['running'], pid2)
+    set_live([])
+
     mock.shutdown()
     httpd.shutdown()
 

@@ -1099,5 +1099,95 @@ with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as logs:
     atlas(cfg, 'ingest', '--clear')
     check('--clear 는 값도 함께 지운다', not os.path.exists(vpath) and not os.path.exists(rpath))
 
+# 18) 실시간: 기록을 어디서 끌어오는지는 환경마다 다르므로, 설정에 적은 명령을 돌려 그 출력을 따라 읽는다
+#   · 명령은 기록을 한 줄씩 내놓기만 하면 된다. 여기서는 파일을 내놓고 기다리는(또는 끝나 버리는) 작은 스크립트를 쓴다.
+#   · 명령이 끝나면 다시 돌려야 하고, 끄면 명령이 띄운 것까지 함께 끝나야 한다.
+print('실시간: 설정에 적은 명령을 돌려 읽기')
+with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as src:
+    import shlex
+    import signal
+    import time
+    cfg = os.path.join(ws, 'atlas.config.json')
+    atlas(cfg, 'init', 'link-check-live')
+    atlas(cfg, 'add', os.path.join(REPO, 'fixtures', 'booking'))
+    atlas(cfg, 'sync', '--no-fetch')
+    me = [sys.executable, os.path.join(REPO, 'atlas', 'atlas.py'), '--config', cfg]
+    rpath, vpath = os.path.join(ws, 'atlas-runtime.json'), os.path.join(ws, 'atlas-values.json')
+    feed, access, detail, marks = (os.path.join(src, n) for n in ('feed.py', 'access.log', 'detail.jsonl', 'marks.txt'))
+    open(feed, 'w', encoding='utf-8').write(
+        "import os, sys, time\n"
+        "lines, marks, mode = sys.argv[1:4]\n"
+        "open(marks, 'a').write(str(os.getpid()) + '\\n')\n"
+        "sys.stdout.write(open(lines, encoding='utf-8').read())\n"
+        "sys.stdout.flush()\n"
+        "if mode == 'exit':\n"
+        "    sys.stderr.write('feed: 연결이 끊겼습니다\\n')\n"
+        "    sys.exit(3)\n"
+        "while True:\n"
+        "    time.sleep(1)\n")
+    row = lambda req, code: f'192.0.2.9 - - [02/Dec/2026:10:00:00 +0900] "{req} HTTP/1.1" {code} 120 "-" "curl/8"'
+    open(access, 'w', encoding='utf-8').write('\n'.join([row('GET /api/bookings', 200)] * 5 + [row('POST /api/bookings', 500)] * 2) + '\n')
+    open(detail, 'w', encoding='utf-8').write(json.dumps(dict(ts='2026-12-02T10:00:00+09:00', method='POST', path='/api/bookings', status=500,
+                                                              request_body=dict(room='live-room-7'), response_body=dict(code='E_LIVE'))) + '\n')
+    command = lambda lines, mode: ' '.join(shlex.quote(x) for x in (sys.executable, feed, lines, marks, mode))
+    doc = lambda path: json.load(open(path, encoding='utf-8')) if os.path.exists(path) else {}
+    alive = lambda pid: not subprocess.run(['kill', '-0', str(pid)], capture_output=True).returncode
+
+    def until(ok, secs=20):
+        for _ in range(int(secs / 0.2)):
+            try:
+                if ok():
+                    return True
+            except (ValueError, KeyError, IndexError, OSError):
+                pass                                    # 쓰는 도중의 파일을 읽었을 수 있다
+            time.sleep(0.2)
+        return False
+
+    r = subprocess.run(me + ['ingest', '--live'], capture_output=True, text=True)
+    check('실시간: 설정에 명령이 없으면 어떻게 적는지 알려 준다', r.returncode != 0 and 'runtime.live' in r.stdout + r.stderr and 'command' in r.stdout + r.stderr, r.stdout + r.stderr)
+    edit(cfg, lambda d: d.setdefault('runtime', {}).update(live=[dict(name='예약 서버', command=command(access, 'stay'), instance='https://api.booking.example/'),
+                                                                  dict(name='예약 서버 상세', command=command(detail, 'stay'), values=True)]))
+    r = subprocess.run(me + ['ingest', '--live', '없는 이름'], capture_output=True, text=True)
+    check('실시간: 없는 이름을 고르면 있는 이름을 알려 준다', r.returncode != 0 and '예약 서버' in r.stdout + r.stderr, r.stdout + r.stderr)
+    live = subprocess.Popen(me + ['ingest', '--live', '--every', '0.3', '--window', '120'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        got = until(lambda: doc(rpath)['total'] == 7 and all(x['state'] == 'up' for x in doc(rpath)['live']['sources']) and doc(vpath)['routes'])
+        d, v = doc(rpath), doc(vpath)
+        check('실시간: 명령이 내놓는 줄을 읽어 지도에 얹는다', got and d['source'] == '예약 서버' and {x['route']: x['codes'] for x in d['routes']} == {'GET /api/bookings': {'200': 5}, 'POST /api/bookings': {'500': 2}}, d)
+        check('실시간: 명령마다 받고 있는지를 적는다', d.get('live', {}).get('on') is True and [(x['name'], x['state'], x['lines']) for x in d['live']['sources']] == [('예약 서버', 'up', 7), ('예약 서버 상세', 'up', 1)], d.get('live'))
+        check('실시간: 명령에 적어 둔 주소를 받은 주소로 쓴다', d.get('instances') == {'api.booking.example': 7}, d.get('instances'))
+        check('실시간: 값만 읽는 명령은 건수에 더하지 않고 값만 남긴다', d['total'] == 7 and v.get('source') == '예약 서버 상세' and 'live-room-7' in json.dumps(v, ensure_ascii=False), (d['total'], v))
+        check('실시간: 실측에는 명령을 적지 않는다', 'feed.py' not in open(rpath, encoding='utf-8').read() and 'command' not in d.get('live', {}))
+        pids = [int(x) for x in open(marks).read().split()]
+        live.send_signal(signal.SIGTERM)
+        out = live.communicate(timeout=15)[0]
+        d = doc(rpath)
+        check('실시간: 끄면 정리하고 끝내며, 꺼졌다고 적어 둔다', live.returncode == 0 and '끝냈습니다' in out and d['live']['on'] is False and {x['state'] for x in d['live']['sources']} == {'off'} and d['total'] == 7, (live.returncode, out, d.get('live')))
+        check('실시간: 끄면 명령이 띄운 것도 함께 끝난다', len(pids) == 2 and until(lambda: not any(alive(p) for p in pids), 8), pids)
+        check('실시간: 읽은 것은 추이에도 쌓인다', doc(os.path.join(ws, 'atlas-trend.json')).get('sources') == 1, doc(os.path.join(ws, 'atlas-trend.json')).get('sources'))
+    finally:
+        if live.poll() is None:
+            live.kill()
+    os.remove(marks)
+    edit(cfg, lambda d: d['runtime'].update(live=[dict(name='끊기는 서버', command=command(access, 'exit'))]))
+    live = subprocess.Popen(me + ['ingest', '--live', '--every', '0.3', '--window', '120'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        again = until(lambda: len(open(marks).read().split()) >= 2 and doc(rpath)['total'] >= 14)
+        live.send_signal(signal.SIGTERM)
+        out = live.communicate(timeout=15)[0]
+        check('실시간: 명령이 끝나면 다시 돌려 이어 읽는다', again, (os.path.exists(marks) and open(marks).read(), doc(rpath).get('total'), out))
+        check('실시간: 명령이 끝난 까닭(종료 코드와 마지막 오류 줄)을 알려 준다', "'끊기는 서버' 명령이 끝났습니다(종료 코드 3): feed: 연결이 끊겼습니다" in out and '다시 잇습니다' in out, out)
+    finally:
+        if live.poll() is None:
+            live.kill()
+    r = subprocess.run(me + ['ingest', '--live', '--watch'], capture_output=True, text=True)
+    check('실시간: 폴더 지켜보기(--watch)와는 함께 쓰지 않는다', r.returncode != 0 and '--watch' in r.stdout + r.stderr, r.stdout + r.stderr)
+    edit(cfg, lambda d: d['runtime'].update(live=[dict(name='값만', command='true', values=True)]))
+    r = subprocess.run(me + ['ingest', '--live'], capture_output=True, text=True)
+    check('실시간: 값만 읽는 명령뿐이면 받지 않는다', r.returncode != 0 and '값만 읽는 명령' in r.stdout + r.stderr, r.stdout + r.stderr)
+    edit(cfg, lambda d: d['runtime'].update(live=[dict(name='x')]))
+    r = subprocess.run(me + ['ingest', '--live'], capture_output=True, text=True)
+    check('실시간: 명령이 빠진 줄은 몇 번째인지 알려 준다', r.returncode != 0 and '1번째' in r.stdout + r.stderr, r.stdout + r.stderr)
+
 print('실패 %d건: %s' % (len(fails), ', '.join(fails)) if fails else '통과')
 sys.exit(1 if fails else 0)
