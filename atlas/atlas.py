@@ -1501,8 +1501,8 @@ def cmd_site(cfg, args):
             '<style>body{margin:0}[hidden]{display:none!important}</style></head><body>\n')
     write_atomic(os.path.join(args.out, 'index.html'), head + body + '\n</body></html>\n')
     src, made = os.path.join(cfg['_dir'], cfg.get('out', '.')), ['index.html']
-    for f in ('atlas-data.json', 'atlas-manifest.json', 'atlas-notes.json', 'atlas-runtime.json', TREND_FILE, CHANGES_FILE):      # 메모(사람이 쓴 설명)와 실측 응답 · 추이는 있을 때만
-        if f in ('atlas-notes.json', 'atlas-runtime.json', TREND_FILE, CHANGES_FILE) and not os.path.exists(os.path.join(src, f)):
+    for f in ('atlas-data.json', 'atlas-manifest.json', 'atlas-notes.json', 'atlas-runtime.json', APPLOG_FILE, TREND_FILE, CHANGES_FILE):      # 메모(사람이 쓴 설명)와 실측 응답 · 추이는 있을 때만
+        if f in ('atlas-notes.json', 'atlas-runtime.json', APPLOG_FILE, TREND_FILE, CHANGES_FILE) and not os.path.exists(os.path.join(src, f)):
             continue
         write_atomic(os.path.join(args.out, f), open(os.path.join(src, f), encoding='utf-8').read())
         made.append(f)
@@ -2275,12 +2275,302 @@ INBOX_FILE = 'inbox.json'
 INBOX_SKIP = ('.tmp', '.part', '.partial', '.crdownload', '.download', '.lock', '.swp')
 
 
+# ───────────────────────────── 앱 로그: 클래스 · 메서드로 지도에 얹기 ─────────────────────────────
+# 접속 로그가 없는 서버도 앱 로그는 남긴다. 앱 로그의 오류 줄에는 경로와 상태 코드 대신 '어느 코드가 남겼는지'가 있다:
+#   · 스택 추적의 프레임   at com.shop.order.OrderService.place(OrderService.java:60) · File "app/routes.py", line 28, in create_booking
+#   · 로그를 남긴 곳        ERROR OrderService [place 60] …  ·  ERROR 123 --- [app] [thread] c.s.order.OrderService : …
+# 이것을 지도의 유닛(파일 경로, 메서드의 줄 범위)에 맞춰 '어느 유닛의 어느 메서드에서 오류가 몇 번 남았는지'를 atlas-applog.json 에 적는다.
+#   · 세는 것은 오류(ERROR · FATAL · SEVERE)와 경고(WARN)뿐이다. 그 밖의 줄은 읽은 줄 수에만 든다.
+#   · 스택 추적이 있으면 가장 안쪽 원인(Caused by 의 마지막)에서 우리 코드의 첫 프레임을 자리로 본다. 없으면 로그를 남긴 클래스다.
+#   · 남기는 것은 횟수, 예외의 종류, 줄 번호, 처음과 마지막 시각이다. 메시지는 남기지 않는다(사용자 정보가 들어 있을 수 있다).
+#   · 접속 로그의 실측(atlas-runtime.json)과는 따로 둔다. 한쪽을 읽어도 다른 쪽은 그대로다.
+APPLOG_FILE = 'atlas-applog.json'
+APPLOG_LEVELS = dict(FATAL='ERROR', SEVERE='ERROR', ERROR='ERROR', WARN='WARN', WARNING='WARN')
+APPLOG_TIME = re.compile(r'\s*\[?(\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:[.,]\d+)?\s*(?:Z|[+-]\d\d:?\d\d)?|\d\d:\d\d:\d\d(?:[.,]\d+)?)\]?')
+APPLOG_LEVEL = re.compile(r'(?<![\w.$])(TRACE|DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL|SEVERE)(?![\w.$])')
+APPLOG_WHERE = re.compile(r'\s*([\w.$]+)\s+\[([\w$<>]+)\s+(\d+)\]')                 # 클래스 [메서드 줄]
+APPLOG_CLASS = re.compile(r'(?:[A-Za-z_][\w$]*\.)*[A-Z][\w$]*')
+FRAME_JVM = re.compile(r'\s*at\s+([\w.$]+)\.([\w$<>]+)\(([^():]*)(?::(\d+))?\)')
+FRAME_PY = re.compile(r'\s*File "([^"]+)", line (\d+)(?:, in (\S+))?')
+FRAME_JS = re.compile(r'\s*at\s+(?:(?:async\s+)?([\w.$<>\[\] ]+?)\s+\()?((?:file://)?[^\s()]+\.[A-Za-z]{1,5}):(\d+)(?::\d+)?\)?\s*$')
+EXC_NAME = re.compile(r'\s*(Caused by:\s*)?((?:[A-Za-z_][\w$]*\.)*[A-Z][\w$]*(?:Exception|Error|Throwable|Fault|Failure|Interrupt|Timeout)[\w$]*)\s*(?::|$)')
+
+
+def applog_header(line, custom=None):
+    """앱 로그의 한 줄이 사건의 첫 줄이면 dict(t=시각 글자, level, cls, method, line, more=[이어지는 줄]), 앞 사건에 이어지는 줄이면 None.
+    JSON 한 줄(logstash 꼴), 알려 준 글자꼴(--regex), '시각 … 레벨 … 클래스' 로 시작하는 흔한 꼴을 알아본다."""
+    text = line.rstrip('\r\n')
+    if text.lstrip().startswith('{'):
+        try:
+            o = json.loads(text)
+        except ValueError:
+            o = None
+        if isinstance(o, dict):
+            first = lambda *keys: next((o[k] for k in keys if o.get(k) not in (None, '')), '')
+            level = str(first('level', 'severity', 'log.level', 'levelname', 'lvl')).upper()
+            if not level:
+                return None
+            stack = first('stack_trace', 'stackTrace', 'stack', 'exception', 'error.stack_trace', 'exc_info')
+            line_no = str(first('caller_line_number', 'line', 'lineno', 'line_number'))
+            return dict(t=str(first('@timestamp', 'timestamp', 'time', 'ts', 'asctime')), level=level, cls=str(first('logger_name', 'logger', 'loggerName', 'log.logger', 'name', 'caller_class_name')),
+                        method=str(first('caller_method_name', 'method', 'funcName')), line=int(line_no) if line_no.isdigit() else None,
+                        more=str(stack).splitlines() if isinstance(stack, str) else [])
+    if custom is not None:
+        m = custom.search(text)
+        if not m:
+            return None
+        g = {k: v or '' for k, v in m.groupdict().items()}
+        if not g.get('level'):
+            return None
+        line_no = g.get('line', '')
+        return dict(t=g.get('time') or g.get('ts') or '', level=g['level'].upper(), cls=g.get('cls') or g.get('class') or g.get('logger') or '', method=g.get('method', ''),
+                    line=int(line_no) if line_no.isdigit() else None, more=[])
+    t = APPLOG_TIME.match(text)
+    head = text[t.end():t.end() + 160] if t else text[:160]
+    lv = APPLOG_LEVEL.search(head)
+    if not lv or (not t and lv.start() > 1 and not head.lstrip().startswith('[')):      # 시각으로도 레벨로도 시작하지 않으면 이어지는 줄이다
+        return None
+    rest = text[(t.end() if t else 0) + lv.end():]
+    w = APPLOG_WHERE.match(rest)
+    if w and APPLOG_CLASS.fullmatch(w.group(1)):
+        return dict(t=t.group(1) if t else '', level=lv.group(1), cls=w.group(1), method=w.group(2), line=int(w.group(3)), more=[])
+    cls = ''
+    for tok in re.sub(r'\[[^\]]*\]', ' ', rest[:240]).split()[:6]:      # 레벨 뒤의 [스레드] · 프로세스 번호 · --- 를 건너뛰고 처음 나오는 클래스 이름
+        tok = tok.rstrip(':')
+        if tok in ('---', '-', '|', ':') or tok.isdigit():
+            continue
+        cls = tok if APPLOG_CLASS.fullmatch(tok) else ''
+        break
+    return dict(t=t.group(1) if t else '', level=lv.group(1), cls=cls, method='', line=None, more=[])
+
+
+def applog_time(text, day=None, now=None):
+    """앱 로그의 시각 글자 → epoch 초. 날짜 없이 시각만 있으면 day(파일 이름에서 읽은 날짜)나 오늘로 본다. 오늘로 보았는데 아직 오지 않은 시각이면 어제다."""
+    text = (text or '').strip().replace(',', '.')
+    if not text:
+        return None
+    if re.match(r'\d{4}-', text):
+        return parse_time(re.sub(r'\s+(?=[Z+-])', '', text))
+    now = time.time() if now is None else now
+    base = day or datetime.datetime.fromtimestamp(now).strftime('%Y-%m-%d')
+    at = parse_time(f'{base} {text}')
+    return at - 86400 if at is not None and not day and at > now + 300 else at
+
+
+class AppLogReader:
+    """앱 로그의 줄을 받아 사건으로 묶는다: 첫 줄(시각 · 레벨 · 남긴 곳) + 이어지는 줄(스택 추적).
+    따라 읽을 때는 다음 첫 줄이 오거나 잠깐 조용해져야 앞 사건이 끝난 것을 안다(feed 가 끝난 사건을 돌려주고, flush 로 남은 것을 꺼낸다)."""
+
+    def __init__(self, custom=None):
+        self.custom, self.cur, self.at, self.lines = custom, None, 0.0, 0
+
+    def feed(self, line, now=0.0):
+        if not line.strip():
+            return None
+        self.lines += 1
+        head = applog_header(line, self.custom)
+        if head is None:
+            if self.cur is not None and len(self.cur['more']) < 400:
+                self.cur['more'].append(line.rstrip('\r\n'))
+            return None
+        done, self.cur, self.at = self.cur, head, now
+        return done
+
+    def flush(self, older_than=None):
+        if self.cur is None or (older_than is not None and self.at > older_than):
+            return None
+        done, self.cur = self.cur, None
+        return done
+
+
+def code_index(records, scope=None):
+    """지도의 유닛을 파일 이름과 유닛 이름으로 찾는 표. scope(시스템 id 들)를 주면 그 시스템의 것만 넣는다."""
+    by_base, by_name = {}, {}
+    for u in records:
+        if u.get('rt') != 'unit' or not u.get('file') or (scope and u.get('sys') not in scope):
+            continue
+        by_base.setdefault(os.path.basename(u['file']), []).append(u)
+        by_name.setdefault(u['name'], []).append(u)
+    return dict(base=by_base, name=by_name)
+
+
+def code_method(u, name='', line=None):
+    """유닛 안에서 그 줄이 든 메서드(없으면 이름이 같은 메서드)의 이름. 못 찾으면 ''."""
+    ms = u.get('m') or []
+    if line:
+        hit = next((m for m in ms if m.get('l') and m['l'] <= line <= (m.get('e') or m['l'])), None)
+        if hit:
+            return hit['n']
+    name = re.sub(r'^lambda\$([\w$]+?)\$\d+$', r'\1', name or '')      # 람다는 그것을 품은 메서드로
+    name = u['name'] if name == '<init>' else name
+    return name if name and any(m['n'] == name for m in ms) else ''
+
+
+def code_pick(cands, name='', line=None, method=''):
+    """후보가 여럿이면 이름이 같은 것, 그 메서드를 가진 것, 그 줄을 품은 것 순으로 좁힌다. 그래도 여럿이면(다른 시스템에 같은 것이 있으면) 고르지 않는다."""
+    if len(cands) > 1 and name:
+        cands = [u for u in cands if u['name'] == name] or cands
+    if len(cands) > 1 and method:
+        cands = [u for u in cands if any(m['n'] == method for m in u.get('m') or [])] or cands
+    if len(cands) > 1 and line:
+        cands = [u for u in cands if u.get('line', 0) <= line <= u.get('line', 0) + u.get('loc', 0)] or cands
+    return cands[0] if len(cands) == 1 else None
+
+
+def code_find(index, cls='', fname='', path='', method='', line=None):
+    """프레임이나 로그를 남긴 곳 → (유닛, 메서드 이름). 지도에 없으면(라이브러리 · 프레임워크) None.
+    cls 는 패키지가 붙은 클래스 이름(JVM), path 는 파일 경로(Python · JS). 패키지나 경로가 있으면 유닛의 파일 경로와 끝이 맞아야 한다:
+    이름만 같은 남의 클래스를 우리 것으로 잡지 않으려는 것이다."""
+    if path:
+        segs = [x for x in re.sub(r'^file://', '', path).replace('\\', '/').split('/') if x and x != '.']
+        cands, best = index['base'].get(segs[-1] if segs else '', []), 0
+        scored = []
+        for u in cands:
+            have = u['file'].split('/')
+            k = next((i for i in range(1, min(len(have), len(segs)) + 1) if have[-i] != segs[-i]), min(len(have), len(segs)) + 1) - 1
+            scored.append((k, u))
+            best = max(best, k)
+        u = code_pick([u for k, u in scored if k == best and k >= (2 if len(segs) > 1 else 1)], '', line, method)
+        return (u, code_method(u, method, line)) if u else None
+    outer = cls.split('$')[0]
+    parts = outer.split('.')
+    simple, pkg = parts[-1], parts[:-1]
+    cands = index['base'].get(fname) if fname and '.' in fname else None
+    cands = cands if cands else index['name'].get(simple, [])
+    if pkg and not any(len(x) == 1 for x in pkg):               # 패키지가 온전히 적혀 있다: 폴더가 그 패키지로 끝나야 한다
+        want = '/' + '/'.join(pkg)
+        match = [u for u in cands if ('/' + os.path.dirname(u['file'])).endswith(want)]
+        cands = match or [u for u in cands if u['file'].endswith(('.kt', '.scala')) and len(cands) == 1]      # 폴더가 패키지를 따르지 않는 언어
+    elif pkg:                                                   # c.e.l.order.OrderService 처럼 줄여 적힌 패키지: 첫 글자가 맞는 폴더
+        def fits(u):
+            dirs = os.path.dirname(u['file']).split('/')[-len(pkg):]
+            return len(dirs) == len(pkg) and all(d == x or (len(x) == 1 and d.startswith(x)) for d, x in zip(dirs, pkg))
+        cands = [u for u in cands if fits(u)]
+    u = code_pick(cands, simple, line, method)
+    return (u, code_method(u, method, line)) if u else None
+
+
+def applog_locate(ev, index):
+    """사건이 난 자리와 예외의 종류: dict(u=유닛|None, m=메서드 이름, line, ex=예외 이름, miss=지도에서 못 찾은 이름).
+    스택 추적은 원인(Caused by)마다 한 묶음이다. 가장 안쪽 원인부터 거슬러 올라가며 우리 코드의 첫 프레임을 찾는다."""
+    sections, ex = [[]], ''
+    for raw in ev.get('more') or []:
+        x = EXC_NAME.match(raw)
+        if x and not raw.lstrip().startswith('at '):
+            if x.group(1):
+                sections.append([])
+            ex = x.group(2).split('.')[-1]                     # 마지막에 나온 것이 가장 안쪽 원인이다(파이썬은 맨 끝 줄)
+            continue
+        f = FRAME_JVM.match(raw)
+        if f:
+            sections[-1].append(dict(cls=f.group(1), method=f.group(2), fname=f.group(3).strip(), line=int(f.group(4)) if f.group(4) else None))
+            continue
+        f = FRAME_PY.match(raw)
+        if f:
+            sections[-1].insert(0, dict(path=f.group(1), line=int(f.group(2)), method=f.group(3) or ''))      # 파이썬은 가장 안쪽이 맨 끝에 온다
+            continue
+        f = FRAME_JS.match(raw)
+        if f:
+            sections[-1].append(dict(path=f.group(2), line=int(f.group(3)), method=(f.group(1) or '').split('.')[-1]))
+    for frames in reversed(sections):
+        for f in frames:
+            hit = code_find(index, **f)
+            if hit:
+                return dict(u=hit[0], m=hit[1], line=f['line'], ex=ex, miss='')
+    cls = ev.get('cls') or ''
+    hit = code_find(index, cls=cls, method=ev.get('method') or '', line=ev.get('line')) if cls else None
+    if hit:
+        return dict(u=hit[0], m=hit[1], line=ev.get('line'), ex=ex, miss='')
+    top = next((f for frames in sections for f in frames), None)      # 못 찾았으면 무엇을 못 찾았는지 이름만 남긴다
+    return dict(u=None, m='', line=None, ex=ex, miss=cls.split('.')[-1] if cls else (top.get('cls') or '').split('$')[0].split('.')[-1] or os.path.basename(top.get('path') or '') if top else '')
+
+
+def applog_summary(found, source, window, lines):
+    """자리를 찾은 사건들 → atlas-applog.json 내용. found 는 (시각|None, 레벨, applog_locate 의 결과)의 목록이고 오류와 경고만 들어 있다."""
+    places, miss, levels = {}, {}, dict(ERROR=0, WARN=0)
+    stamp = lambda t: datetime.datetime.fromtimestamp(t).isoformat(timespec='seconds') if t else ''
+    for t, level, at in found:
+        levels[level] += 1
+        if at['u'] is None:
+            if at['miss']:
+                miss[at['miss']] = miss.get(at['miss'], 0) + 1
+            continue
+        p = places.setdefault((at['u']['id'], at['m']), dict(n=0, err=0, warn=0, ex={}, lines={}, first=None, last=None))
+        p['n'] += 1
+        p['err' if level == 'ERROR' else 'warn'] += 1
+        if at['ex']:
+            p['ex'][at['ex']] = p['ex'].get(at['ex'], 0) + 1
+        if at['line']:
+            p['lines'][at['line']] = p['lines'].get(at['line'], 0) + 1
+        if t:
+            p['first'], p['last'] = min(p['first'] or t, t), max(p['last'] or t, t)
+    top = lambda d, k=4: [[a, n] for a, n in sorted(d.items(), key=lambda x: (-x[1], str(x[0])))[:k]]
+    rows = [dict(id=uid, m=m, n=p['n'], err=p['err'], warn=p['warn'], ex=top(p['ex']), lines=top(p['lines']), first=stamp(p['first']), last=stamp(p['last']))
+            for (uid, m), p in sorted(places.items(), key=lambda x: (-x[1]['err'], -x[1]['n'], x[0]))]
+    return dict(generated=datetime.datetime.now().isoformat(timespec='milliseconds'), source=source, window=window, lines=lines, events=len(found), levels=levels,
+                matched=sum(r['n'] for r in rows), places=rows[:400], unmatched=top(miss, 12))
+
+
+def applog_scope(cfg, word):
+    """--system 으로 준 시스템 이름이나 id → id 집합. 주지 않았으면 None(지도 전체에서 찾는다)."""
+    if not word:
+        return None
+    hit = [s['id'] for s in cfg['systems'] if word.casefold() in (s['id'].casefold(), s['name'].casefold())]
+    if len(hit) != 1:
+        raise SystemExit(f"'{word}' 이(가) 어느 시스템인지 모르겠습니다. 지도에 있는 시스템: " + ', '.join(f"{s['id']}({s['name']})" if s['name'] != s['id'] else s['id'] for s in cfg['systems']))
+    return {hit[0]}
+
+
+def applog_report(doc):
+    out = [f"앱 로그 {doc['lines']}줄 · 오류 {doc['levels']['ERROR']}건 · 경고 {doc['levels']['WARN']}건 · 지도에 맞은 것 {doc['matched']}건 · {len(doc['places'])}곳"]
+    for r in doc['places'][:8]:
+        out.append(f"  {r['id']}{'.' + r['m'] if r['m'] else ''}  " + ' · '.join(([f"오류 {r['err']}"] if r['err'] else []) + ([f"경고 {r['warn']}"] if r['warn'] else [])
+                   + [f'{a}×{n}' for a, n in r['ex'][:2]] + ([f"줄 {r['lines'][0][0]}"] if r['lines'] else [])))
+    if doc['unmatched']:
+        out.append('  지도에서 찾지 못한 곳(상위): ' + ', '.join(f'{a} ×{n}' for a, n in doc['unmatched'][:6]))
+        out.append('  라이브러리나 프레임워크가 남긴 줄이면 그대로 둡니다. 우리 코드인데 못 찾았으면 그 소스가 지도에 들어 있는지, 같은 이름이 여러 시스템에 있으면 --system <시스템> 을 주었는지 봅니다.')
+    return out
+
+
+def ingest_applog(cfg, args):
+    """앱 로그 파일을 읽어 오류와 경고가 남은 자리를 atlas-applog.json 에 적는다(ingest … --applog). 접속 로그의 실측은 건드리지 않는다."""
+    out_dir = os.path.normpath(os.path.join(cfg['_dir'], cfg.get('out', '.')))
+    dpath = os.path.join(out_dir, 'atlas-data.json')
+    if not os.path.exists(dpath):
+        raise SystemExit('아직 분석 결과가 없습니다. 먼저 sync 를 실행하세요.')
+    if not args.logs:
+        raise SystemExit('앱 로그 파일을 주세요 (예: atlas.py -w <이름> ingest service.log --applog). 표준 입력은 - 로 적습니다.')
+    for p in args.logs:
+        if p != '-' and not os.path.isfile(p):
+            raise SystemExit(f'파일이 없습니다: {p}')
+    rt_cfg = cfg.get('runtime', {})
+    word = args.regex or rt_cfg.get('applog_regex')
+    custom = re.compile(word) if word else None
+    index = code_index(json.load(open(dpath, encoding='utf-8')), applog_scope(cfg, getattr(args, 'system', None)))
+    found, lines, now = [], 0, time.time()
+    for p in args.logs:
+        day = re.search(r'(\d{4}-\d\d-\d\d)', '' if p == '-' else os.path.basename(p))      # 돌려 둔 파일은 이름에 날짜가 있다. 시각만 찍힌 줄의 날짜로 쓴다
+        reader = AppLogReader(custom)
+        fh = sys.stdin if p == '-' else open(p, encoding='utf-8-sig', errors='replace')
+        for ev in [reader.feed(line) for line in fh] + [reader.flush()]:
+            level = APPLOG_LEVELS.get(ev['level']) if ev else None
+            if level:
+                found.append((applog_time(ev['t'], day.group(1) if day else None, now), level, applog_locate(ev, index)))
+        lines += reader.lines
+    source = args.label or ', '.join('표준 입력' if p == '-' else os.path.basename(p) for p in args.logs)
+    doc = applog_summary(found, source, f'{len(found)}건', lines)
+    path = os.path.join(out_dir, APPLOG_FILE)
+    write_atomic(path, json.dumps(doc, ensure_ascii=False, indent=1))
+    print('\n'.join(applog_report(doc) + [f'{path} 에 적었습니다. 열려 있는 화면은 10초 안에 반영합니다.']))
+
+
 # 실시간(ingest --live): 기록을 어디서 끌어오는지는 환경마다 다르다(서버의 파일, 컨테이너, 클라우드의 로그 서비스 …).
 # 이 도구는 그 방법을 알지 못한다. 작업 공간 설정에 "기록을 한 줄씩 내놓는 명령"을 적어 두면 그 명령을 돌려 표준 출력을 따라 읽을 뿐이다.
 #   "runtime": {"live": [{"name": "주문 서버", "command": "ssh web1 tail -n 0 -F /var/log/nginx/access.log", "instance": "api.example.com"},
 #                        {"name": "주문 서버 상세", "command": "…", "values": true}]}
 #   · command   셸에 그대로 넘긴다. 설정을 쓴 사람이 터미널에서 직접 돌리는 것과 같다. 화면에서는 켜고 끌 수만 있고, 명령을 고칠 수 없다.
 #   · instance  이 기록을 받은 주소(기록에 주소가 없을 때). values 를 켜면 값만 읽고 건수에는 더하지 않는다(--values-from 과 같다).
+#   · applog    접속 로그가 아니라 앱 로그다(--applog 와 같다). system 은 그 로그를 남긴 시스템이다(같은 이름의 클래스가 여러 시스템에 있을 때).
 #   · 명령이 끝나면(연결이 끊기면) 잠시 뒤 다시 돌린다. 오래 돌다가 끊긴 것이면 곧바로, 뜨자마자 끝나기를 되풀이하면 30초까지 늘려 가며 기다린다.
 LIVE_RETRY = (1, 2, 5, 10, 30)
 LIVE_STATES = dict(wait='기다리는 중', up='받는 중', retry='다시 잇는 중', off='꺼짐')
@@ -2302,7 +2592,10 @@ def live_sources(cfg, picks=()):
             raise SystemExit(f"runtime.live 에 같은 이름이 두 번 있습니다: {name}")
         seen.add(name.casefold())
         inst = re.sub(r'^https?://', '', str(row.get('instance') or '').strip()).split('/')[0]
-        out.append(dict(name=name, command=row['command'].strip(), instance=norm_host(inst) if inst else '', values=bool(row.get('values'))))
+        if row.get('values') and row.get('applog'):
+            raise SystemExit(f"runtime.live 의 '{name}' 에 values 와 applog 가 함께 켜져 있습니다. 하나만 켭니다.")
+        out.append(dict(name=name, command=row['command'].strip(), instance=norm_host(inst) if inst else '', values=bool(row.get('values')),
+                        applog=bool(row.get('applog')), system=str(row.get('system') or '').strip()[:120]))
     if picks:
         want = {str(w).casefold() for w in picks}
         miss = want - {s['name'].casefold() for s in out}
@@ -2318,6 +2611,10 @@ def cmd_ingest(cfg, args):
         if getattr(args, 'watch', False):
             raise SystemExit('--live 와 --watch 는 함께 쓰지 않습니다. --live 는 설정에 적은 명령을, --watch 는 폴더를 봅니다.')
         return ingest_files(cfg, args)
+    if getattr(args, 'applog', False) and not (args.clear or args.clear_trend):
+        if getattr(args, 'watch', False) or any(os.path.isdir(p) for p in args.logs or []):
+            raise SystemExit('--applog 는 파일(또는 표준 입력)을 읽습니다. 기록 폴더(--watch)와는 함께 쓰지 않습니다.')
+        return ingest_files(cfg, args) if args.follow else ingest_applog(cfg, args)
     if not (args.clear or args.clear_trend) and (getattr(args, 'watch', False) or any(os.path.isdir(p) for p in args.logs or [])):
         return ingest_folder(cfg, args)
     return ingest_files(cfg, args)
@@ -2396,10 +2693,10 @@ def ingest_files(cfg, args):
     어느 주소(인스턴스)가 받았는지 알 수 있으면(기록에 적힌 주소, --instance) 주소별로도 나눠 적는다."""
     import collections
     out_dir = os.path.normpath(os.path.join(cfg['_dir'], cfg.get('out', '.')))
-    rpath, vpath = os.path.join(out_dir, 'atlas-runtime.json'), os.path.join(out_dir, VALUES_FILE)
+    rpath, vpath, apath = os.path.join(out_dir, 'atlas-runtime.json'), os.path.join(out_dir, VALUES_FILE), os.path.join(out_dir, APPLOG_FILE)
     if args.clear or args.clear_trend:
         if args.clear:
-            for path in (rpath, vpath):                    # 요청·응답 값은 실측과 함께 지운다
+            for path in (rpath, vpath, apath):             # 요청·응답 값과 앱 로그의 오류도 실측과 함께 지운다
                 if os.path.exists(path):
                     os.remove(path)
             print('실측 응답을 지웠습니다.' + ('' if args.clear_trend else ' 쌓아 둔 추이는 그대로입니다 (지우려면 ingest --clear-trend).' if os.path.exists(trend_paths(cfg)[1]) else ''))
@@ -2419,6 +2716,8 @@ def ingest_files(cfg, args):
             raise SystemExit('값만 읽는 명령(values)뿐입니다. 건수를 셀 기록의 명령이 하나는 있어야 합니다.')
         cmds = {'실시간:' + s['name']: s for s in found}
         args.logs, args.follow = [k for k, s in cmds.items() if not s['values']], True
+    # 앱 로그로 읽을 것: 실시간 명령 가운데 applog 를 켠 것, 또는 --applog --follow 로 준 것 모두. 접속 로그의 실측과 따로 적는다(atlas-applog.json)
+    alog = {k for k, s in cmds.items() if s['applog']} | (set(args.logs or []) if getattr(args, 'applog', False) else set())
     if not args.logs:
         raise SystemExit('로그나 캡처 파일을 주세요. 표준 입력은 - 로 적습니다 (예: tail -f access.log | atlas.py -w <이름> ingest - --follow).')
     for p in args.logs:
@@ -2438,7 +2737,8 @@ def ingest_files(cfg, args):
     mask_extra = {re.sub(r'[^0-9a-z가-힣]', '', str(w).lower()) for w in rt_cfg.get('mask', [])}      # 더 가릴 칸의 이름 (설정의 runtime.mask)
     custom = re.compile(args.regex or rt_cfg['regex']) if (args.regex or rt_cfg.get('regex')) else None
     strip = tuple(args.strip_prefix or rt_cfg.get('strip_prefix', []))
-    source = args.label or ', '.join(short(p) for p in args.logs)
+    count_srcs = [p for p in args.logs if p not in alog]       # 접속 로그로 읽을 것. 없으면(앱 로그만 따라 읽으면) 실측과 값은 건드리지 않는다
+    source = args.label or ', '.join(short(p) for p in count_srcs)
     name_of = {s['id']: s['name'] for s in cfg['systems']}
     classes = {s['id']: system_class(s) for s in cfg['systems']}
 
@@ -2751,8 +3051,24 @@ def ingest_files(cfg, args):
     for p in args.logs + vfiles:                           # 값만 읽을 기록(--values-from)도 같은 방식으로 따라 읽는다
         threading.Thread(target=reader, args=(p,), daemon=True).start()
     recent, vrecent, skipped = collections.deque(), collections.deque(), 0
+    aword = rt_cfg.get('applog_regex') or (args.regex if getattr(args, 'applog', False) else None)
+    aread = {p: AppLogReader(re.compile(aword) if aword else None) for p in alog}
+    aindex = {p: code_index(records, applog_scope(cfg, cmds[p]['system'] if p in cmds else getattr(args, 'system', None))) for p in alog}
+    arecent, adoc, asource = collections.deque(), None, ', '.join(short(p) for p in args.logs if p in alog)
+
+    def take(ev, p, now):
+        level = APPLOG_LEVELS.get(ev['level']) if ev else None
+        if level:
+            arecent.append((now, (applog_time(ev['t'], None, now) or now, level, applog_locate(ev, aindex[p]))))
+
+    def applog_doc(on):
+        d = applog_summary([x for _, x in arecent], asource, f'최근 {args.window}초', sum(r.lines for r in aread.values()))
+        if cmds:
+            d['live'] = live_note(on)
+        write_atomic(apath, json.dumps(d, ensure_ascii=False, indent=1))
+        return d
     live, live_fp, saved, dirty = trend_source(), head_fingerprint(f'follow {os.getpid()} {time.time()}'.encode()), time.time(), False      # 따라 읽는 한 번이 기록 하나다
-    say(f'{source} 를 따라가는 중입니다. 최근 {args.window}초를 {args.every}초마다 적습니다. 끝내려면 Ctrl+C.')
+    say(f"{', '.join(short(p) for p in args.logs)} 를 따라가는 중입니다. 최근 {args.window}초를 {args.every}초마다 적습니다. 끝내려면 Ctrl+C.")
     doc, boss = None, int(os.environ.get('ATLAS_LIVE_PARENT') or 0)
     if cmds:
         def ended(*_):
@@ -2768,6 +3084,9 @@ def ingest_files(cfg, args):
                 raise KeyboardInterrupt
             while queue:
                 p, line = queue.popleft()
+                if p in alog:                              # 앱 로그: 사건으로 묶어 오류와 경고의 자리를 찾는다
+                    take(aread[p].feed(line, now), p, now)
+                    continue
                 if p in vfiles:                            # 값만 읽는 기록: 건수와 추이에는 더하지 않는다
                     rec = stamp(parse_log_record(line, None, values=True), p)
                     if rec is not None:
@@ -2783,19 +3102,30 @@ def ingest_files(cfg, args):
             if dirty and now - saved >= 30:                # 추이는 30초에 한 번만 고쳐 쓴다
                 keep_trend({live_fp: live})
                 saved, dirty = now, False
-            for box in (recent, vrecent):
+            over = done.is_set() and not queue
+            for p in alog:                                 # 다음 첫 줄이 오지 않아도, 잠깐 조용했으면 그 사건은 끝난 것이다
+                take(aread[p].flush(None if over else now - 1.0), p, now)
+            for box in (recent, vrecent, arecent):
                 while box and box[0][0] < now - args.window:
                     box.popleft()
-            doc = runtime_summary(len(table), [e for _, e in recent], source, f'최근 {args.window}초', args.abnormal)
-            if cmds:
-                doc['live'] = live_note(True)              # 명령마다 지금 받고 있는지. 화면이 요약에 보여 준다
-            write_atomic(rpath, json.dumps(doc, ensure_ascii=False, indent=1))
-            vdoc = write_values([e for _, e in (vrecent if vfiles else recent)])
-            if done.is_set() and not queue:
-                report(doc, skipped)
+            if alog:
+                adoc = applog_doc(True)
+            vdoc = None
+            if count_srcs:
+                doc = runtime_summary(len(table), [e for _, e in recent], source, f'최근 {args.window}초', args.abnormal)
+                if cmds:
+                    doc['live'] = live_note(True)          # 명령마다 지금 받고 있는지. 화면이 요약에 보여 준다
+                write_atomic(rpath, json.dumps(doc, ensure_ascii=False, indent=1))
+                vdoc = write_values([e for _, e in (vrecent if vfiles else recent)])
+            if over:
+                if doc is not None:
+                    report(doc, skipped)
                 if vdoc is not None:
                     print(report_values(vdoc))
-                print('\n'.join(keep_trend({live_fp: live})))
+                if adoc is not None:
+                    print('\n'.join(applog_report(adoc)))
+                if count_srcs:
+                    print('\n'.join(keep_trend({live_fp: live})))
                 return
             time.sleep(args.every)
     except KeyboardInterrupt:
@@ -2805,6 +3135,8 @@ def ingest_files(cfg, args):
         if cmds and doc is not None:                       # 꺼졌다고 적어 둔다: 화면이 멈춘 실측을 살아 있는 것으로 보이지 않게
             doc['live'] = live_note(False)
             write_atomic(rpath, json.dumps(doc, ensure_ascii=False, indent=1))
+        if cmds and adoc is not None:
+            applog_doc(False)
         say('\n끝냈습니다. 마지막으로 적은 내용은 남아 있습니다 (지우려면 ingest --clear).')
     finally:
         stop_commands()
@@ -3138,7 +3470,7 @@ def make_server(cfg, port=0):
         except SystemExit as e:
             rows, why = [], str(e).split('\n')[0]
         return dict(running=feed_on(), rc=feed['rc'], log=feed['log'][-12:], error=why,
-                    sources=[dict(name=r['name'], command=r['command'][:300], instance=r['instance'], values=r['values']) for r in rows])
+                    sources=[dict(name=r['name'], command=r['command'][:300], instance=r['instance'], values=r['values'], applog=r['applog'], system=r['system']) for r in rows])
 
     def feed_stop():
         p = feed['proc']
@@ -3534,7 +3866,7 @@ def make_server(cfg, port=0):
 
         def translate_path(self, path):
             name = path.split('?')[0].split('#')[0].lstrip('/')
-            if name in ('atlas-data.json', 'atlas-manifest.json', 'atlas-notes.json', 'atlas-runtime.json', TREND_FILE, CHANGES_FILE):
+            if name in ('atlas-data.json', 'atlas-manifest.json', 'atlas-notes.json', 'atlas-runtime.json', APPLOG_FILE, TREND_FILE, CHANGES_FILE):
                 return os.path.join(live, name)
             return super().translate_path(path)
 
@@ -3633,6 +3965,8 @@ def main():
     p.add_argument('--every', type=float, default=3); p.add_argument('--last', type=int); p.add_argument('--abnormal', type=int, default=400); p.add_argument('--regex')
     p.add_argument('--strip-prefix', action='append'); p.add_argument('--label'); p.add_argument('--clear', action='store_true'); p.add_argument('--clear-trend', action='store_true')
     p.add_argument('--watch', action='store_true')
+    p.add_argument('--applog', action='store_true', help='접속 로그가 아니라 앱 로그로 읽는다. 오류와 경고가 남은 자리를 스택 추적 · 클래스 이름으로 지도의 유닛에 맞춘다')
+    p.add_argument('--system', help='--applog: 그 로그를 남긴 시스템(같은 이름의 클래스가 여러 시스템에 있을 때)')
     p.add_argument('--live', action='store_true', help='설정의 runtime.live 에 적은 명령을 돌려 그 출력을 따라 읽는다. 이름을 주면 그것만')
     p.add_argument('--values', action='store_true', help='비정상 응답의 요청·응답 값을 API 마다 몇 건씩 남긴다(가려서, 이 컴퓨터에만). 주지 않으면 값은 읽지 않는다')
     p.add_argument('--values-from', action='append', metavar='기록', help='값만 읽을 기록(서버가 비정상 응답의 요청·응답을 적어 둔 JSON 로그, HAR). 건수에는 더하지 않는다')

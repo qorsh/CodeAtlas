@@ -523,6 +523,29 @@ setTimeout(() => { console.log(out.join('\n')); console.log('시간 초과'); do
   atlas('ingest', '--clear'); atlas('ingest', '--clear-trend'); await ev('__T.checkRuntime()'); await sleep(300);
   if (await ev('__T.state.nav')){ await tap('#level .lvnav'); await sleep(300); }
 
+  // 7m) 앱 로그: 접속 로그 없이, 앱 로그의 스택 추적과 클래스 이름으로 오류가 남은 자리를 지도에 얹는다
+  const appLog = path.join(tmp, 'service.log');
+  fs.writeFileSync(appLog, ['2026-12-01T10:00:01.200+09:00 ERROR 71 --- [order-service] [nio-8080-exec-1] c.shop.order.OrderController             : 주문 실패 ui-secret-9',
+    'com.shop.order.OrderFailedException: payment failed', '\tat com.shop.order.OrderService.place(OrderService.java:26)', 'Caused by: java.net.SocketTimeoutException: Read timed out',
+    '\tat com.shop.order.PaymentClient.requestPayment(PaymentClient.java:12)', '2026-12-01T10:00:03.400+09:00  WARN 71 --- [order-service] [nio-8080-exec-3] c.shop.order.InventoryClient             : 재고 응답이 늦습니다'].join('\n') + '\n');
+  atlas('ingest', appLog, '--applog'); await ev('__T.checkRuntime()'); await sleep(500);
+  const lg0 = await text('#rtbox');
+  ok('앱 로그: 접속 로그의 실측이 없어도 요약에 오류와 경고의 건수가 나온다', lg0.includes('앱 로그 · service.log') && lg0.includes('오류 1건') && lg0.includes('경고 1건') && lg0.includes('2곳') && lg0.includes('앱 로그 오류 위치 보기'), lg0);
+  await ev(`document.querySelector('#rtbox [data-act="lg-list"]').click()`); await sleep(600);
+  const lg1 = await text('#trace');
+  ok('앱 로그: 오류가 남은 유닛과 메서드, 예외의 종류와 줄 번호가 목록에 나온다', lg1.includes('PaymentClient.requestPayment') && lg1.includes('SocketTimeoutException×1') && lg1.includes('줄 12') && lg1.includes('InventoryClient') && !lg1.includes('ui-secret-9'), lg1.slice(0, 500));
+  await snap('17-applog');
+  await ev(`document.querySelector('#trace .step[data-um]').click()`); await sleep(600);
+  const lg2 = await text('#insp');
+  ok('앱 로그: 메서드를 고르면 설명에 앱 로그의 오류가 붙는다', await ev(`__T.state.sel && __T.UNITS[__T.state.sel.u].name === 'PaymentClient'`) && lg2.includes('앱 로그') && lg2.includes('SocketTimeoutException×1') && lg2.includes('메시지는 읽지 않습니다'), lg2.slice(0, 600));
+  await ev(`document.querySelector('#insp [data-act="handoff"]').click()`); await sleep(300);
+  const lgNote = await ev(`(document.querySelector('#insp pre.copyable') || {}).textContent || ''`);
+  ok('앱 로그: 전달용 글에 앱 로그의 오류가 들어간다 (API 가 아닌 메서드도 글을 만든다)', lgNote.includes('PaymentClient.requestPayment') && lgNote.includes('앱 로그: service.log') && lgNote.includes('SocketTimeoutException×1') && !lgNote.includes('접속 기록은 없습니다'), lgNote.slice(0, 400));
+  await ev(`document.querySelector('#trace [data-act="clear"]').click()`); await sleep(300);
+  atlas('ingest', '--clear'); await ev('__T.checkRuntime()'); await sleep(400);
+  ok('앱 로그: 지우면 화면에서도 사라진다', !(await text('#rtbox')).includes('앱 로그') && await ev(`__T.UNITS.every(u => !u.lg)`), await text('#rtbox'));
+  if (await ev('__T.state.nav')){ await tap('#level .lvnav'); await sleep(300); }
+
   // 8) 자동 정렬로 되돌리기
   await tap('#level .lvnav'); await sleep(300);
   await tap('#trace [data-act="arrange-reset"]'); await sleep(400);

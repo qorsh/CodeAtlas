@@ -139,6 +139,7 @@ footer{margin-top:56px;color:var(--sub);font-size:13px}
     <button class="opt" data-v="cloud">클라우드 로그 서비스에서 질의 결과만</button>
     <button class="opt" data-v="file">웹서버·WAS 의 로그 파일을 받을 수 있음</button>
     <button class="opt" data-v="shell">서버에 들어가 로그를 직접 볼 수 있음</button>
+    <button class="opt" data-v="applog">접속 로그는 없고 앱 로그만 있음</button>
     <button class="opt" data-v="none">서버 기록은 받을 수 없음</button>
   </div>
   <div class="q">2. 무엇을 보고 싶나요?</div>
@@ -170,6 +171,7 @@ footer{margin-top:56px;color:var(--sub);font-size:13px}
 <tr><th>보고 싶은 것</th><th>서버</th><th>모바일</th><th>이 도구의 설정</th></tr>
 <tr><td>오류 건수 · 추이</td><td><span class="tag ok">변경 없음</span>집계본만 뽑아 줌</td><td><span class="tag ok">변경 없음</span></td><td>운영 도메인을 서버의 주소로 적기</td></tr>
 <tr><td>순서 · 걸린 시간</td><td><span class="tag ok">코드 변경 없음</span>접속 로그가 꺼져 있으면 켜기</td><td><span class="tag ok">변경 없음</span></td><td>웹서버·WAS 구성과 붙는 경로 적기</td></tr>
+<tr><td>오류가 코드의 어디에 남았는지</td><td><span class="tag ok">변경 없음</span>지금 남기는 앱 로그를 그대로 읽음</td><td><span class="tag ok">변경 없음</span></td><td><code>--applog</code>, 필요하면 <code>--system</code></td></tr>
 <tr><td>실시간</td><td><span class="tag ok">변경 없음</span>로그 줄을 받아 올 길(접속 권한)이 필요</td><td><span class="tag ok">변경 없음</span></td><td>설정의 <code>runtime.live</code> 에 명령, <code>ingest --live</code></td></tr>
 <tr><td>누가 불렀는지</td><td><span class="tag ok">변경 없음</span>로그에 User-Agent 가 남으면 됨</td><td><span class="tag ok">변경 없음</span></td><td>필요하면 <code>--caller '글자꼴=시스템'</code></td></tr>
 <tr><td>실패한 요청의 값</td><td><span class="tag warn">추가</span>비정상 응답만 적는 상세 로그(JSON 한 줄). 개인정보는 남길 때 가리기</td><td><span class="tag ok">변경 없음</span></td><td><code>--values-from</code></td></tr>
@@ -196,12 +198,14 @@ footer{margin-top:56px;color:var(--sub);font-size:13px}
     <li>같은 시간대의 집계본과 낱줄 로그를 둘 다 읽히면 추이에 두 번 더해집니다. 한 서버에는 한 가지 꼴만 읽힙니다.</li>
     <li>요청 하나를 앱에서 뒤 서버까지 이어 따라가지는 않습니다. 구간마다 건수를 따로 얹습니다.</li>
     <li>웹서버·WAS 의 설정 파일을 읽어 채우지 않습니다. 구성은 손으로 적습니다.</li>
+    <li>앱 로그로는 오류와 경고가 남은 자리만 봅니다. 요청 수 · 상태 코드 · 추이는 접속 로그나 집계본이 있어야 합니다.</li>
     <li>인증서 고정이 걸린 앱은 프록시로 잡히지 않습니다.</li>
     <li>앱 쪽 기록은 파일을 꺼내 와 읽히는 방식이라 실시간이 아닙니다. 실시간은 서버 쪽 로그에서만 됩니다.</li></ul></div>
   <div class="panel"><h3>실제 환경에서 돌려 보지 못한 것</h3><ul class="tight">
     <li>집계본과 주소별 보기는 지어낸 표와 로그로만 확인했습니다. 실제 클라우드 로그로는 아직입니다.</li>
     <li>HAR 도 지어낸 파일로만 확인했습니다. 실제 프록시 도구가 저장한 파일은 아직입니다.</li>
     <li>실제 서버 로그에 받은 주소가 어떤 이름으로 남는지 확인하지 못했습니다.</li>
+    <li>앱 로그는 지어낸 로그와 샘플 서버의 실제 출력으로만 확인했습니다. 운영 서버가 남기는 로그의 꼴로는 아직입니다.</li>
     <li>실시간은 이 컴퓨터에서 도는 명령으로만 확인했습니다. <code>ssh</code> 너머의 서버, 컨테이너, 클라우드 로그 서비스의 명령으로는 아직입니다.</li></ul>
     <p class="who">그래서 3단계(집계본 하루치)를 먼저 해 보고 맞는지 확인하는 것이 순서입니다.</p></div>
 </div>
@@ -238,9 +242,14 @@ const CSV='HourUtc,Method,Path,Status,Host,Count\n2026-12-01 01:00:00,GET,/api/o
 function advise({srv,want}){
   const har={route:'har',title:'시험 기기에서 프록시로 HAR 을 받습니다',change:['서버: 변경 없음','모바일: 변경 없음(시험 기기에 프록시 설정). 인증서 고정이 걸려 있으면 디버그 빌드가 필요합니다'],
     cmds:[A+'ingest capture.har --from "앱 이름"'],note:'한 기기의 기록이라 전체 사용자 통계는 아닙니다. 문제를 재현하며 볼 때 씁니다.'};
+  if(want==='noresp'&&srv==='applog')return {...har,title:'서버에 닿지 못한 요청은 앱 쪽 기록이 필요합니다',note:'서버의 앱 로그에도 닿지 못한 요청은 남지 않습니다. '+har.note};
   if(want==='noresp')return {...har,title:'앱 쪽 기록이 필요합니다. 프록시로 HAR 을 받습니다',
     note:'서버에 닿지 못한 요청은 서버 로그에 없습니다. 프록시를 쓸 수 없으면 디버그 빌드가 직접 남긴 기록을 '+'<code>--capture</code> 로 읽힙니다.',
     cmds:[A+'ingest capture.har --from "앱 이름"',A+'ingest app.jsonl --capture --from "앱 이름"']};
+  if(srv==='applog')return {route:'alog',title:'앱 로그를 읽혀 오류가 남은 코드를 짚습니다',
+    change:['서버: 변경 없음(지금 남기는 앱 로그를 그대로 읽음)','모바일: 변경 없음'],
+    cmds:[A+'ingest service.log --applog --system <서버 이름>'],
+    note:(want==='count'?'앱 로그로는 요청 수와 상태 코드, 추이를 알 수 없습니다. 오류와 경고가 <b>어느 클래스의 어느 메서드</b>에 남았는지를 봅니다. ':want==='order'?'앱 로그에는 요청의 순서와 걸린 시간이 없습니다. 그것까지 보려면 접속 로그를 켜야 합니다. ':want==='why'?'메시지는 읽지 않으므로 예외의 종류와 줄 번호까지 나옵니다. ':'')+'스택 추적이 있으면 가장 안쪽 원인에서 우리 코드의 첫 자리를, 없으면 로그를 남긴 클래스를 짚습니다. 로그 줄을 받아 올 수 있으면 설정의 실시간 명령에 <code>"applog": true</code> 를 붙여 실시간으로도 봅니다.'};
   if(srv==='none')return {...har,note:(want==='count'?'전체 건수와 추이는 서버 기록이 있어야 정확합니다. ':'')+har.note+(want==='why'?' 값까지 보려면 <code>--values</code> 를 붙입니다.':''),
     cmds:[A+'ingest capture.har --from "앱 이름"'+(want==='why'?' --values':'')]};
   if(want==='why')return {route:'values',title:'비정상 응답만 적는 상세 로그를 서버에 추가합니다',
@@ -275,15 +284,17 @@ function renderPick(){
 $$('.opts').forEach(g=>g.addEventListener('click',e=>{const b=e.target.closest('.opt');if(!b)return;pick[g.dataset.q]=b.dataset.v;store.set('pg-'+g.dataset.q,b.dataset.v);renderPick()}));
 
 /* ── 다이어그램 ── */
-const N={phone:[80,90,'모바일 앱','외부망'],lb:[280,90,'LB · 웹서버','nginx · 게이트웨이'],was:[470,90,'WAS · 앱 서버','Tomcat · Spring'],back:[660,90,'뒤 서버 · DB',''],
+const N={alog:[660,190,'앱 로그','오류 · 스택 추적'],phone:[80,90,'모바일 앱','외부망'],lb:[280,90,'LB · 웹서버','nginx · 게이트웨이'],was:[470,90,'WAS · 앱 서버','Tomcat · Spring'],back:[660,90,'뒤 서버 · DB',''],
   cap:[80,290,'앱 쪽 기록','HAR · app.jsonl'],log:[280,210,'접속 로그','요청 한 건에 한 줄'],err:[470,210,'상세 로그','비정상 응답만(선택)'],
   csv:[280,320,'집계본 CSV','시각 · API · 코드 · 건수'],ing:[660,290,'atlas ingest','분석하는 컴퓨터'],map:[860,290,'지도','실측 · 추이']};
-const E=[['phone','lb','req'],['lb','was','req'],['was','back','req'],['phone','cap'],['lb','log'],['was','err'],['log','csv'],['csv','ing'],['log','ing'],['err','ing'],['cap','ing'],['ing','map']];
+const E=[['phone','lb','req'],['lb','was','req'],['was','back','req'],['phone','cap'],['lb','log'],['was','err'],['was','alog'],['alog','ing'],['log','csv'],['csv','ing'],['log','ing'],['err','ing'],['cap','ing'],['ing','map']];
 const R={
   csv:{name:'집계본',e:['lb-log','log-csv','csv-ing','ing-map'],tags:['ok','서버 · 앱 변경 없음'],
     txt:'로드밸런서나 웹서버가 이미 남기고 있는 접속 로그를, 인프라 쪽이 "1시간 · API · 상태 코드별 건수"로 세어 CSV 한 장으로 넘겨줍니다. 개인정보가 들어가지 않아 받기가 가장 쉽습니다. 공유 폴더에 날마다 떨어뜨려 주면 <code>ingest &lt;폴더&gt;</code> 를 예약 작업에 걸어 둡니다.'},
   log:{name:'접속 로그',e:['lb-log','log-ing','was-err','err-ing','ing-map'],tags:['ok','코드 변경 없음'],
     txt:'접속 로그 파일을 그대로 읽힙니다. 순서와 걸린 시간까지 보입니다. 로그를 한 줄씩 내놓는 명령을 설정에 적어 두면 같은 길로 실시간으로도 읽습니다(<code>ingest --live</code>). 실패한 요청의 값이 필요하면 WAS 에 상세 로그를 추가해 <code>--values-from</code> 으로 함께 읽힙니다(그 부분만 서버 변경).'},
+  alog:{name:'앱 로그',e:['was-alog','alog-ing','ing-map'],tags:['ok','서버 · 앱 변경 없음'],
+    txt:'접속 로그를 남기지 않는 서버에서 씁니다. 서버가 이미 남기는 앱 로그를 <code>--applog</code> 로 읽히면, 오류 줄의 스택 추적과 로그를 남긴 클래스로 지도의 유닛과 메서드를 찾습니다. 요청 수와 상태 코드는 없고, 오류가 코드의 어디에 남았는지를 봅니다. 접속 로그와 함께 읽히면 실패한 API 와 그 안쪽 자리가 나란히 보입니다.'},
   har:{name:'앱 쪽 HAR',e:['phone-cap','cap-ing','ing-map'],tags:['ok','서버 · 앱 변경 없음'],
     txt:'시험 기기에 프록시 도구(Proxyman, Charles, mitmproxy)를 걸어 통신을 HAR 로 저장합니다. 서버에 닿지 못한 요청도 보입니다. 한 기기 분량입니다.'},
   app:{name:'앱이 남긴 기록',e:['phone-cap','cap-ing','ing-map'],tags:['warn','디버그 빌드에 코드 추가'],
@@ -332,7 +343,8 @@ const STEPS=[
   h:`<p>가장 받기 쉬운 기록부터 시작합니다. 아래 꼴의 CSV 를 하루치만 부탁합니다.</p>`+cmd(CSV)+cmd(A+'ingest 집계본-1201.csv')+
     `<ul class="tight"><li>필요한 열은 상태 코드와 경로(와 메서드)입니다. 시각, 받은 주소(<code>Host</code>), 부른 쪽(<code>Caller</code>)은 있으면 씁니다.</li>
     <li>건수 열(<code>Count</code> · <code>Requests</code> · <code>Hits</code>)이 있어야 집계본으로 읽습니다.</li>
-    <li>로그 파일을 바로 받을 수 있는 환경이면 이 단계에서 접속 로그를 읽혀도 됩니다.</li></ul>`},
+    <li>로그 파일을 바로 받을 수 있는 환경이면 이 단계에서 접속 로그를 읽혀도 됩니다.</li>
+    <li>접속 로그를 남기지 않는 서버면 앱 로그를 읽힙니다: <code>ingest service.log --applog</code>. 오류가 남은 클래스와 메서드를 짚습니다.</li></ul>`},
  {t:'지도와 맞는지 확인',who:'분석하는 사람',
   h:`<p><code>ingest</code> 의 출력과 왼쪽 위 요약을 봅니다.</p><ul class="tight">
     <li><b>알아보지 못한 줄</b>이 많으면 형식 문제입니다. <code>--regex</code> 로 알려 줍니다.</li>
