@@ -482,6 +482,79 @@ with tempfile.TemporaryDirectory() as ws:
     set_live([])
     os.remove(afile)
 
+    print('편집기로 열기: 파일 종류에 맞는 편집기 고르기')
+    with tempfile.TemporaryDirectory() as proj:
+        proj = os.path.realpath(proj)
+        for rel in ('mobile/app/src/main/AndroidManifest.xml', 'mobile/app/src/main/java/com/shop/Main.kt', 'server/src/main/java/com/shop/Api.java', 'ios/App/Main.swift', 'web/src/app.ts', 'notes/readme.txt',
+                    'mobile/settings.gradle.kts', 'mobile/app/build.gradle.kts', 'server/pom.xml', 'ios/Shop.xcworkspace/contents.xcworkspacedata', 'ios/Shop.xcodeproj/project.pbxproj', 'pkg/Package.swift', 'pkg/Sources/Lib.swift', 'web/package.json'):
+            os.makedirs(os.path.dirname(os.path.join(proj, rel)), exist_ok=True)
+            open(os.path.join(proj, rel), 'w').write('x\n')
+        at = lambda rel: os.path.join(proj, rel)
+        first = lambda rel: atlas.editor_order(at(rel), proj)[:2]
+        check('편집기 고르기: Android 프로젝트 안의 Kotlin 은 Android Studio 를 먼저 찾는다', first('mobile/app/src/main/java/com/shop/Main.kt') == ['studio', 'idea'], first('mobile/app/src/main/java/com/shop/Main.kt'))
+        check('편집기 고르기: 서버의 Java 는 IntelliJ 를 먼저, 없으면 아무 코드나 여는 편집기를 찾는다', first('server/src/main/java/com/shop/Api.java') == ['idea', 'vscode'], first('server/src/main/java/com/shop/Api.java'))
+        check('편집기 고르기: Swift 는 Xcode 를, 웹 코드는 VS Code 계열을 먼저 찾는다', first('ios/App/Main.swift')[0] == 'xcode' and first('web/src/app.ts')[0] == 'vscode', (first('ios/App/Main.swift'), first('web/src/app.ts')))
+        order = atlas.editor_order(at('notes/readme.txt'), proj)
+        check('편집기 고르기: 모르는 종류는 아무 코드나 여는 편집기부터 찾고, 같은 편집기를 두 번 찾지 않는다', order == list(atlas.EDITOR_ANY) and all(len(set(atlas.editor_order(at(r), proj))) == len(atlas.editor_order(at(r), proj)) for r in ('ios/App/Main.swift', 'web/src/app.ts')), order)
+        proj_of = lambda rel, **k: atlas.editor_project(at(rel), proj, **k)
+        check('프로젝트 찾기: 모듈의 빌드 파일보다 프로젝트 맨 위의 표시(settings.gradle 등)가 있는 폴더를 고른다', proj_of('mobile/app/src/main/java/com/shop/Main.kt') == at('mobile') and proj_of('server/src/main/java/com/shop/Api.java') == at('server') and proj_of('web/src/app.ts') == at('web'), proj_of('mobile/app/src/main/java/com/shop/Main.kt'))
+        check('프로젝트 찾기: 표시가 없으면 저장소 폴더를 연다 (저장소 밖으로는 올라가지 않는다)', proj_of('notes/readme.txt') == proj)
+        check('프로젝트 찾기: Xcode 는 .xcworkspace 를 .xcodeproj 보다 먼저, 둘 다 없으면 Package.swift 가 있는 폴더를 연다', proj_of('ios/App/Main.swift', xcode=True) == at('ios/Shop.xcworkspace') and proj_of('pkg/Sources/Lib.swift', xcode=True) == at('pkg') and proj_of('notes/readme.txt', xcode=True) is None, proj_of('ios/App/Main.swift', xcode=True))
+        xed = '/Applications/Xcode-9.app/Contents/Developer/usr/bin/xed'
+        have = lambda *keys: (lambda k: f'/apps/{k}/bin' if k in keys else None)
+        java = at('server/src/main/java/com/shop/Api.java')
+        how = atlas.editor_command(java, 12, proj, find=have('vscode', 'studio'))
+        check('편집기 고르기: 권할 편집기가 없으면 깔려 있는 다음 것을 쓰고, 프로젝트와 함께 그 줄로 가는 꼴로 부른다', how['editor'] == 'VS Code' and how['cmds'] == [['/apps/vscode/bin', at('server'), '-g', java + ':12']] and how['line'] is True, how)
+        how = atlas.editor_command(at('mobile/app/src/main/java/com/shop/Main.kt'), 7, proj, find=have('vscode', 'studio'))
+        check('편집기 고르기: JetBrains 계열은 프로젝트 폴더와 함께 --line 으로 줄을 넘긴다 (파일만 넘기면 임시 프로젝트가 생긴다)', how['editor'] == 'Android Studio' and how['cmds'] == [['/apps/studio/bin', at('mobile'), '--line', '7', at('mobile/app/src/main/java/com/shop/Main.kt')]] and how['project'] == at('mobile'), how)
+        how = atlas.editor_command(at('ios/App/Main.swift'), 3, proj, find=lambda k: xed if k == 'xcode' else None)
+        check('편집기 고르기: Xcode 는 프로젝트를 먼저 열고 이어서 파일을 열며, 찾은 그 Xcode 로 열리게 한다 (xcode-select 가 다른 곳을 가리켜도)', how['cmds'] == [[xed, at('ios/Shop.xcworkspace')], [xed, '-l', '3', at('ios/App/Main.swift')]] and how['env'] == dict(DEVELOPER_DIR='/Applications/Xcode-9.app/Contents/Developer'), how)
+        how = atlas.editor_command(java, 0, proj, find=have('idea'))
+        check('편집기 고르기: 줄 번호가 없으면 프로젝트와 파일만 넘긴다', how['cmds'] == [['/apps/idea/bin', at('server'), java]] and how['line'] is False, how)
+        how = atlas.editor_command(java, 12, proj, find=have())
+        base = [['open', '-t', java]] if sys.platform == 'darwin' else None if os.name == 'nt' else [['xdg-open', java]]
+        check('편집기 고르기: 아는 편집기가 하나도 없으면 OS 의 기본 편집기로 파일만 연다 (실행이 아니라 편집으로)', how == dict(editor='기본 편집기', cmds=base, line=False, project='', env={}), how)
+        quiet = lambda *codes: dict(editor='시험 편집기', cmds=[[sys.executable, '-c', f'import sys; sys.exit({c})'] for c in codes], line=False, project='', env={})
+
+        def launched(how):
+            try:
+                atlas.editor_launch(how, java)
+                return ''
+            except SystemExit as e:
+                return str(e)
+        check('편집기 띄우기: 띄우는 명령이 실패로 끝나면 알린다', launched(quiet(0)) == '' and '종료 코드 3' in launched(quiet(3)) and '띄우지 못했습니다' in launched(dict(quiet(0), cmds=[[os.path.join(proj, '없는-편집기'), java]])) and '종료 코드 4' in launched(quiet(4, 0)) and launched(quiet(0, 0)) == '', (launched(quiet(3)), launched(quiet(4, 0))))
+
+    print('편집기로 열기: 화면에서 고른 유닛 열기')
+    opened, real_launch, real_find = [], atlas.editor_launch, atlas.editor_find
+    atlas.editor_launch, atlas.editor_find = (lambda how, path: opened.append((how, path))), (lambda k: '/apps/vscode/bin' if k == 'vscode' else None)
+    dfile = os.path.join(ws, 'atlas-data.json')
+    recs = json.load(open(dfile, encoding='utf-8'))
+    pick = next(r for r in recs if r.get('rt') == 'unit' and r['id'] == 'order-service:PaymentClient')
+    pfile = os.path.realpath(os.path.join(REPO, 'fixtures', 'shop', pick['file']))
+    pdir = atlas.editor_project(pfile, os.path.realpath(os.path.join(REPO, 'fixtures', 'shop')))
+    code, out = post('open', dict(id=pick['id']))
+    check('열기: 유닛의 이름만 받아 그 파일을 프로젝트와 함께, 유닛이 시작하는 줄에서 연다', code == 200 and out == dict(editor='VS Code', line=pick['line'], file=pick['file'], project=os.path.basename(pdir), copy=False) and pdir.startswith(os.path.realpath(os.path.join(REPO, 'fixtures', 'shop')))
+          and opened[-1] == (dict(editor='VS Code', cmds=[['/apps/vscode/bin', pdir, '-g', f'{pfile}:{pick["line"]}']], line=True, project=pdir, env={}), pfile), (code, out, opened))
+    code, out = post('open', dict(id=pick['id'], line=12))
+    check('열기: 줄 번호를 주면 그 줄에서 연다', code == 200 and out['line'] == 12 and opened[-1][0]['cmds'][-1][-1] == f'{pfile}:12', (code, out))
+    code, out = post('open', dict(id=pick['id'], line='12; rm -rf', path='/etc/hosts', file='../../../etc/hosts'))
+    check('열기: 화면이 보낸 경로는 받지 않고, 숫자가 아닌 줄 번호는 버린다', code == 200 and opened[-1][1] == pfile and opened[-1][0]['cmds'] == [['/apps/vscode/bin', pdir, '-g', f'{pfile}:{pick["line"]}']], (code, out, opened[-1]))
+    n = len(opened)
+    check('열기: 토큰이 없으면 열지 않는다', req('api/open', dict(id=pick['id']))[0] == 403 and len(opened) == n)
+    code, out = post('open', dict(id='erp:legacy'))
+    code2, out2 = post('open', dict(id='no:such'))
+    check('열기: 소스 파일이 없는 유닛(레거시 · 모르는 이름)은 이유를 알려 준다', code == 400 and code2 == 400 and '소스 파일이 없는' in out2.get('error', '') and len(opened) == n, (code, out, code2, out2))
+    outside = os.path.join(REPO, 'README.md')              # 저장소 폴더(fixtures/shop) 밖에 실제로 있는 파일
+    json.dump(recs + [dict(pick, id='order-service:Escape', file='../../README.md'), dict(pick, id='order-service:Gone', file='order-service/없는-파일.java')], open(dfile, 'w', encoding='utf-8'), ensure_ascii=False)
+    code, out = post('open', dict(id='order-service:Escape'))
+    code2, out2 = post('open', dict(id='order-service:Gone'))
+    check('열기: 저장소 폴더 밖을 가리키거나 지워진 파일은 열지 않고, 다시 분석하라고 알려 준다', os.path.isfile(outside) and code == 400 and code2 == 400 and '다시 분석' in out2.get('error', '') and len(opened) == n, (code, out, code2, out2))
+    json.dump(recs, open(dfile, 'w', encoding='utf-8'), ensure_ascii=False)
+    atlas.editor_find = lambda k: None
+    code, out = post('open', dict(id=pick['id'], line=12))
+    check('열기: 아는 편집기가 없으면 기본 편집기로 열고, 줄까지는 가지 못했다고 알려 준다', code == 200 and out['editor'] == '기본 편집기' and out['line'] == 0 and out['project'] == '' and opened[-1][0]['line'] is False, (code, out))
+    atlas.editor_launch, atlas.editor_find = real_launch, real_find
+
     mock.shutdown()
     httpd.shutdown()
 

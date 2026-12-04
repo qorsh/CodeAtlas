@@ -139,6 +139,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--holo);outline-o
 .act[disabled]{opacity:.5;cursor:default}
 .mini-act{font:500 10px var(--font-mono);color:var(--ink-faint);border:1px solid var(--line-soft);padding:2px 6px;letter-spacing:0;text-transform:none;margin-left:auto}
 .mini-act:hover{color:var(--ink);border-color:var(--holo)}
+.mini-act.open-src{margin-left:8px;white-space:nowrap} button.code.open-src:hover{color:var(--ink);border-color:var(--holo)}
 .lits{display:flex;flex-wrap:wrap;gap:5px}
 .lit{font:400 11px/1.4 var(--font-body);color:var(--ink-dim);border:1px dashed var(--line);padding:2px 6px;max-width:100%;overflow-wrap:anywhere}
 
@@ -1697,6 +1698,16 @@ const resetLabel = () => state.resetArm ? '한 번 더 누르면 전체를 다�
 async function apiPost(name, body){
   try { const r = await fetch('api/' + name, {method:'POST', headers:{'Content-Type':'application/json', 'X-Atlas-Token':API.token}, body:JSON.stringify(body || {})}); return r.ok ? await r.json() : null; } catch (e){ return null; }
 }
+// 편집기로 열기: 로컬 서버(atlas.py open)로 열었을 때만 나온다. 서버가 이 컴퓨터에 깔린 편집기 가운데 파일 종류에 맞는 것을 골라 그 줄에서 연다
+const OPEN_TIP = '이 컴퓨터의 편집기로 엽니다. 파일 종류에 맞는 편집기를 찾아 프로젝트와 함께 그 줄에서 열고, 없으면 OS 의 기본 편집기로 파일만 엽니다.';
+const openBtn = (u, line, label) => API.ok && u.file ? `<button class="mini-act open-src" data-act="open-src" data-ou="${u.i}"${line > 0 ? ` data-line="${line}"` : ''} title="${OPEN_TIP}">${esc(label)}</button>` : '';
+async function openSource(ui, line){
+  const u = UNITS[ui]; if (!u || !u.file || !API.ok) return;
+  try {
+    const r = await fetch('api/open', {method:'POST', headers:{'Content-Type':'application/json', 'X-Atlas-Token':API.token}, body:JSON.stringify(line > 0 ? {id:u.id, line} : {id:u.id})}), d = await r.json().catch(() => ({}));
+    flash(r.ok ? `편집기로 열었습니다 · ${d.editor} · ${d.project ? d.project + ' 프로젝트 · ' : ''}${u.file.split('/').pop()}${d.line ? ':' + d.line : line > 0 ? ' (이 편집기로는 줄까지 가지 못합니다)' : ''}${d.copy ? ' · CodeAtlas 가 받아 둔 사본입니다' : ''}` : d.error || '편집기로 열지 못했습니다.');
+  } catch (e){ flash('편집기로 열지 못했습니다. 로컬 서버가 꺼져 있을 수 있습니다.'); }
+}
 const minBtn = () => `<button class="x" data-act="min-insp" aria-expanded="${!state.min}" aria-label="${state.min ? '설명 펼치기' : '설명 접기'}">${state.min ? '펼치기' : '접기'}</button>`;
 function renderInspector(){
   const el = $('#insp');
@@ -1726,7 +1737,7 @@ function renderInspector(){
   const lits = [...new Set([...(u.lit||[]), ...u.m.flatMap(m => m.lit||[])])].sort((a,b) => (/[가-힣]/.test(b) ? 1 : 0) - (/[가-힣]/.test(a) ? 1 : 0)).slice(0,10);
   el.innerHTML = `<div class="side-head"${state.min ? ' data-act="min-insp"' : ''}><div><span class="crumb" style="color:${s.color}">${esc(s.name)} › ${esc(u.mod)}</span><h2>${esc(state.min && sm != null && u.m[sm] ? u.name + '.' + u.m[sm].n : u.name)}</h2></div>${minBtn()}<button class="x" data-act="close-insp" aria-label="설명 닫기">닫기</button></div>
   <div class="side-body">
-    <section><p class="path"><span class="badge" style="color:${K[3]}">${K[0]}</span> ${u.file ? `${esc(u.file)}:${u.line} · ${u.loc}줄` : u.kind === 'infra' ? '요청이 서버 코드에 닿기 전에 거치는 곳' : '저장소 밖의 서비스'}${u.conf ? ` · ${u.conf.slice(0,4).map(esc).join(', ')}` : ''}</p></section>
+    <section><p class="path"><span class="badge" style="color:${K[3]}">${K[0]}</span> ${u.file ? `${esc(u.file)}:${u.line} · ${u.loc}줄${openBtn(u, u.line, '편집기로 열기')}` : u.kind === 'infra' ? '요청이 서버 코드에 닿기 전에 거치는 곳' : '저장소 밖의 서비스'}${u.conf ? ` · ${u.conf.slice(0,4).map(esc).join(', ')}` : ''}</p></section>
     ${infraSec || roleSec}${CHG ? chgUnitSec(u) : ''}
     ${lgUnitSec(u)}
     ${u.rt && RT ? `<section><h3>실측 응답 <em>${esc(RT.source)} · ${esc(RT.window)}</em></h3><div class="xlink">${u.rt.routes.map(x => `<button class="xrow" data-u="${u.i}" data-um="${x.mi}" style="--c:${x.bad ? RED : OKC}"><span class="k">${x.bad ? '비정상' : '정상'}</span><span class="n">${esc(x.route)}<span class="r codes">${codeChips(x.codes, RT.from)}${x.p95 ? `<span class="code">p95 ${x.p95}ms</span>` : ''}</span></span></button>`).join('')}</div></section>` : ''}
@@ -1802,14 +1813,14 @@ function memberDetail(u, m){
   const rtm = m.rt && RT ? `<div><h3>실측 응답 <em>${esc(RT.window)} · 요청 ${m.rt.n.toLocaleString()}건</em></h3><div class="codes">${codeChips(m.rt.codes, RT.from)}${m.rt.p95 ? `<span class="code">p95 ${m.rt.p95}ms</span>` : ''}</div>${m.rt.by ? `<div class="xlink" style="margin-top:6px">${m.rt.by.map(b => {
       const s = b.who ? SYS[b.who] : null, inCode = !s || u.in.some(e => e.g === 'http' && e.routes && e.routes.includes(m.rt.route) && UNITS[e.s].sys === b.who);
       return `<${s ? `button data-sys="${esc(s.id)}"` : 'div'} class="xrow srow" style="--c:${s ? s.color : '#A9B7C6'}"><span class="k">부른 쪽</span><span class="n">${s ? esc(s.name) : '가리지 못한 요청'}${inCode ? '' : `<span class="r">코드에서는 이 호출을 찾지 못했습니다</span>`}<span class="r codes">${codeChips(b.codes, RT.from)}</span></span></${s ? 'button' : 'div'}>`; }).join('')}</div>` : ''}${m.rt.at ? `<div class="xlink" style="margin-top:6px">${m.rt.at.map(a => `<div class="xrow" style="--c:${a.bad ? RED : OKC}"><span class="k">받은 주소</span><span class="n">${esc(instLabel(a))}<span class="r codes">${codeChips(a.codes, RT.from)}${a.p95 ? `<span class="code">p95 ${a.p95}ms</span>` : ''}</span></span></div>`).join('')}</div>` : ''}</div>` : '';
-  return `<div class="mdetail"><code>${esc(m.s)}</code>${m.d ? `<p class="src">${esc(m.d)}</p>` : ''}
+  return `<div class="mdetail"><code>${esc(m.s)}${openBtn(u, m.l || u.line, `L${m.l || u.line} 열기`)}</code>${m.d ? `<p class="src">${esc(m.d)}</p>` : ''}
     ${m.lit ? `<div class="lits">${m.lit.map(t => `<span class="lit">${esc(t)}</span>`).join('')}</div>` : ''}
     ${m.open ? `<p class="note">분석 범위 안에는 이 API를 부르는 곳이 없습니다(열린 접점). 브라우저나 아직 분석하지 않은 다른 시스템이 호출자일 수 있고, 그 저장소를 분석하면 여기에 이어집니다.</p>` : ''}
     ${http ? `<div class="xlink">${http}</div>` : ''}
     ${callers ? `<div><h3>이 메서드를 부르는 곳</h3><div class="chips">${callers}</div></div>` : ''}
     ${calls ? `<div><h3>이 메서드가 부르는 곳</h3><div class="chips">${calls}</div></div>` : ''}
     ${db ? `<div><h3>건드리는 테이블</h3><div class="chips">${db}</div></div>` : ''}
-    ${rtm}${lgMethodBlock(m)}${valsBlock(u.i, u.m.indexOf(m))}${trendBlock(u.i, u.m.indexOf(m))}${chgBlock(u.i, u.m.indexOf(m))}${exits}
+    ${rtm}${lgMethodBlock(m, u)}${valsBlock(u.i, u.m.indexOf(m))}${trendBlock(u.i, u.m.indexOf(m))}${chgBlock(u.i, u.m.indexOf(m))}${exits}
     ${m.route || m.rt || m.lg ? `<div><div class="acts"><button class="mini-act" style="margin-left:0" data-act="handoff">${state.sel && state.sel.handoff ? '전달용 글 닫기' : '전달용 글'}</button>${state.sel && state.sel.handoff ? `<button class="mini-act" style="margin-left:6px" data-act="copy-pre">복사</button>` : ''}</div>${state.sel && state.sel.handoff ? `<pre class="copyable">${esc(handoffText(u, u.m.indexOf(m)))}</pre>` : ''}</div>` : ''}
     ${m.k === 'inst' ? `<p class="note">이 주소로 가는 호출은 뒤에 있는 서버로 이어집니다.</p>` : !http && !callers && !calls && !db && !m.open && !exits ? `<p class="note">정적 분석으로 잡힌 호출 관계가 없습니다.</p>` : ''}</div>`;
 }
@@ -2295,9 +2306,9 @@ function lgUnitSec(u){
   if (!u.lg || !LG) return '';
   return `<section><h3>앱 로그 <em>${esc(LG.source)} · ${esc(LG.window)}</em></h3><div class="xlink">${u.lg.places.map(x => `<${x.mi != null ? `button data-u="${u.i}" data-um="${x.mi}"` : 'div'} class="xrow" style="--c:${x.err ? RED : AMBER}"><span class="k">${x.err ? '오류' : '경고'}</span><span class="n">${x.mi != null ? esc(u.m[x.mi].n) + '()' : '메서드를 가리지 못함'}<span class="r">${esc([lgText(x), lgEx(x.ex), x.lines.length ? '줄 ' + x.lines.slice(0,3).map(l => l[0]).join('·') : ''].filter(Boolean).join(' · '))}</span></span></${x.mi != null ? 'button' : 'div'}>`).join('')}</div></section>`;
 }
-function lgMethodBlock(m){
+function lgMethodBlock(m, u){
   const x = m.lg; if (!x || !LG) return '';
-  return `<div><h3>앱 로그 <em>${esc(LG.window)} · ${esc(lgText(x))}</em></h3><div class="codes">${x.ex.map(([e,n]) => `<span class="code bad">${esc(e)}×${n}</span>`).join('')}${x.lines.map(([l,n]) => `<span class="code">줄 ${esc(l)}×${n}</span>`).join('')}</div>${lgWhen(x) ? `<p class="note">${esc(lgWhen(x))} · 스택 추적과 로그를 남긴 곳으로 찾은 자리입니다. 메시지는 읽지 않습니다.</p>` : ''}</div>`;
+  return `<div><h3>앱 로그 <em>${esc(LG.window)} · ${esc(lgText(x))}</em></h3><div class="codes">${x.ex.map(([e,n]) => `<span class="code bad">${esc(e)}×${n}</span>`).join('')}${x.lines.map(([l,n]) => API.ok && u && u.file && +l > 0 ? `<button class="code open-src" data-act="open-src" data-ou="${u.i}" data-line="${+l}" title="${OPEN_TIP}">줄 ${esc(l)}×${n}</button>` : `<span class="code">줄 ${esc(l)}×${n}</span>`).join('')}</div>${lgWhen(x) ? `<p class="note">${esc(lgWhen(x))} · 스택 추적과 로그를 남긴 곳으로 찾은 자리입니다. 메시지는 읽지 않습니다.</p>` : ''}</div>`;
 }
 function selExits(){ const s = state.sel; if (!s || s.m == null) return []; return s.exits || (s.exits = responseExits(s.u, s.m).filter(x => x.code >= 400)); }
 function applyRuntime(d){
@@ -2989,6 +3000,7 @@ function bindInput(){
     else if (t.dataset.act === 'changes') showChanges();
     else if (t.dataset.act === 'rt-list') showAbnormal();
     else if (t.dataset.act === 'lg-list') showAppLog();
+    else if (t.dataset.act === 'open-src') openSource(+t.dataset.ou, +t.dataset.line || 0);
     else if (t.dataset.act === 'rt-toggle'){ show.rt = !show.rt; renderRuntime(); invalidate(); }
     else if (t.dataset.act === 'rt-steps') showSteps();
     else if (t.dataset.act === 'cap-play') capPlay();
@@ -3171,7 +3183,7 @@ async function boot(){
   checkChanges();
 }
 /* 시험용 손잡이: 주소에 ?debug 를 붙여 열었을 때만 안쪽 상태를 내놓는다 (tests/ui-check.js 가 쓴다) */
-if (/[?&]debug\b/.test(location.search)) window.__T = {cam, API, CFG, AI, ERRS, checkRuntime, selectEdge, instRows, handoffText, handoffAll, get state(){ return state; }, get UNITS(){ return UNITS; }, get EDGES(){ return EDGES; }, get SYS(){ return SYS; }, get SYSL(){ return SYSL; }, get META(){ return META; }, get POS(){ return POS; }, get RT(){ return RT; }, get TREND(){ return TREND; }, showTrend, trendPick, get CHG(){ return CHG; }, chgOf, checkChanges, get VALS(){ return VALS; }, checkValues, unitCard, get focus(){ return focus; }};
+if (/[?&]debug\b/.test(location.search)) window.__T = {cam, API, CFG, AI, ERRS, checkRuntime, selectEdge, selectUnit, instRows, handoffText, handoffAll, get state(){ return state; }, get UNITS(){ return UNITS; }, get EDGES(){ return EDGES; }, get SYS(){ return SYS; }, get SYSL(){ return SYSL; }, get META(){ return META; }, get POS(){ return POS; }, get RT(){ return RT; }, get TREND(){ return TREND; }, showTrend, trendPick, get CHG(){ return CHG; }, chgOf, checkChanges, get VALS(){ return VALS; }, checkValues, unitCard, get focus(){ return focus; }};
 boot().catch(err => { $('#boot').textContent = '데이터를 불러오지 못했습니다: ' + err.message; noteError(err.name || 'BootError', err.message, err.stack, 'boot'); });
 })();
 </script>

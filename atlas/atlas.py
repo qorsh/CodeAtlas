@@ -3416,6 +3416,119 @@ def cmd_doctor(args):
         raise SystemExit(1)
 
 
+# ── 편집기로 열기 ──────────────────────────────────────────────────────────
+# 지도의 유닛을 그 파일 종류에 맞는 편집기로, 되면 그 줄에서 연다. 어느 편집기를 쓸지는 이 컴퓨터에 깔린 것을 보고 정하고(설정은 없다),
+# 아는 편집기가 하나도 없으면 OS 의 기본 편집기로 파일만 연다.
+EDITOR_ARGS = dict(code=lambda f, n: ['-g', f'{f}:{n}'], jb=lambda f, n: ['--line', str(n), f], xed=lambda f, n: ['-l', str(n), f], colon=lambda f, n: [f'{f}:{n}'])
+EDITORS = dict(     # 키: (보여 줄 이름, 줄 번호를 넘기는 꼴, PATH 에서 찾을 명령, macOS 앱 이름, 앱 안의 실행 파일)
+    vscode=('VS Code', 'code', ('code', 'code-insiders', 'codium'), ('Visual Studio Code*.app', 'VSCodium*.app'), tuple('Contents/Resources/app/bin/' + c for c in ('code', 'code-insiders', 'codium'))),
+    cursor=('Cursor', 'code', ('cursor',), ('Cursor.app',), ('Contents/Resources/app/bin/cursor', 'Contents/Resources/app/bin/code')),
+    windsurf=('Windsurf', 'code', ('windsurf',), ('Windsurf*.app',), ('Contents/Resources/app/bin/windsurf',)),
+    zed=('Zed', 'colon', ('zed',), ('Zed*.app',), ('Contents/MacOS/cli',)),
+    sublime=('Sublime Text', 'colon', ('subl',), ('Sublime Text*.app',), ('Contents/SharedSupport/bin/subl',)),
+    xcode=('Xcode', 'xed', (), ('Xcode*.app',), ('Contents/Developer/usr/bin/xed',)),       # PATH 의 xed 는 Xcode 없이도 있어서 믿지 않는다
+    **{k: (name, 'jb', (k,), (name + '*.app',), ('Contents/MacOS/' + k,)) for k, name in dict(
+        idea='IntelliJ IDEA', studio='Android Studio', pycharm='PyCharm', webstorm='WebStorm', goland='GoLand', phpstorm='PhpStorm', rubymine='RubyMine', clion='CLion', rider='Rider').items()})
+EDITOR_FOR = (      # 파일 종류마다 먼저 찾을 편집기. 없으면 EDITOR_ANY 를 차례로 찾는다
+    (('.swift', '.m', '.mm', '.xib', '.storyboard'), ('xcode',)),
+    (('.java', '.kt', '.kts', '.scala', '.groovy', '.gradle'), ('idea',)),
+    (('.dart',), ('studio',)),
+    (('.py',), ('pycharm',)), (('.go',), ('goland',)), (('.php',), ('phpstorm',)), (('.rb',), ('rubymine',)), (('.cs',), ('rider',)),
+    (('.c', '.cc', '.cpp', '.h', '.hpp'), ('clion',)),
+    (('.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.vue', '.svelte'), ('vscode', 'cursor', 'windsurf', 'webstorm')))
+EDITOR_ANDROID = ('.java', '.kt', '.kts', '.gradle', '.xml')      # Android 프로젝트 안에 있으면 Android Studio 를 먼저 찾는다
+EDITOR_ANY = ('vscode', 'cursor', 'windsurf', 'zed', 'sublime', 'idea', 'webstorm', 'pycharm', 'studio', 'goland', 'phpstorm', 'rubymine', 'clion', 'rider', 'xcode')
+
+
+def editor_find(key):
+    """이 컴퓨터에서 그 편집기를 부를 실행 파일. 깔려 있지 않으면 None."""
+    import shutil
+    _, _, cmds, apps, bins = EDITORS[key]
+    for c in cmds:
+        hit = shutil.which(c)
+        if hit:
+            return hit
+    if sys.platform == 'darwin':              # 명령을 PATH 에 걸어 두지 않은 앱: 앱 꾸러미 안의 실행 파일을 바로 부른다
+        for top in ('/Applications', os.path.expanduser('~/Applications')):
+            for app in sorted((a for pat in apps for a in glob.glob(os.path.join(top, pat))), reverse=True):
+                for b in bins:
+                    exe = os.path.join(app, b)
+                    if os.path.isfile(exe) and os.access(exe, os.X_OK):
+                        return exe
+    return None
+
+
+def editor_order(path, root):
+    """이 파일에 권할 편집기의 차례. 파일 종류에 맞는 것이 앞에 오고, 그 뒤로 아무 코드나 여는 편집기가 온다."""
+    ext = os.path.splitext(path)[1].lower()
+    first = next((keys for exts, keys in EDITOR_FOR if ext in exts), ())
+    if ext in EDITOR_ANDROID:
+        cur, root = os.path.dirname(os.path.abspath(path)), os.path.abspath(root)
+        while len(cur) >= len(root) and cur != os.path.dirname(cur):
+            if os.path.exists(os.path.join(cur, 'AndroidManifest.xml')) or os.path.exists(os.path.join(cur, 'src', 'main', 'AndroidManifest.xml')):
+                first = ('studio', 'idea')
+                break
+            cur = os.path.dirname(cur)
+    return list(dict.fromkeys(first + EDITOR_ANY))
+
+
+PROJECT_TOP = ('.idea', '.vscode', 'settings.gradle', 'settings.gradle.kts', '*.sln', '*.xcworkspace', '*.xcodeproj')        # 프로젝트의 맨 위에만 있는 것
+PROJECT_ANY = ('pom.xml', 'build.gradle', 'build.gradle.kts', 'package.json', 'pyproject.toml', 'setup.py', 'go.mod', 'Cargo.toml', 'composer.json', 'Gemfile', 'pubspec.yaml', 'Package.swift', '*.csproj')   # 모듈마다 있을 수 있는 것
+
+
+def editor_project(path, root, xcode=False):
+    """이 파일이 속한 프로젝트. 파일에서 저장소 폴더까지 올라가며 프로젝트 표시가 있는 가장 가까운 폴더를 찾는다.
+
+    파일만 넘기면 편집기가 프로젝트 없이 그 파일 하나만 열기 때문에(임시 프로젝트를 만드는 편집기도 있다) 프로젝트를 함께 넘긴다.
+    Xcode 가 여는 것은 폴더가 아니라 .xcworkspace · .xcodeproj 이고, 둘 다 없으면 Package.swift 가 있는 폴더다. 못 찾으면 None."""
+    root, dirs = os.path.abspath(root), [os.path.dirname(os.path.abspath(path))]
+    while dirs[-1] != root and len(dirs[-1]) > len(root) and os.path.dirname(dirs[-1]) != dirs[-1]:
+        dirs.append(os.path.dirname(dirs[-1]))
+    has = lambda d, pats: next((hit for pat in pats for hit in sorted(glob.glob(os.path.join(glob.escape(d), pat)))), None)
+    if xcode:
+        return next((hit for hit in (has(d, ('*.xcworkspace', '*.xcodeproj')) or (d if os.path.exists(os.path.join(d, 'Package.swift')) else None) for d in dirs) if hit), None)
+    return next((d for pats in (PROJECT_TOP, PROJECT_ANY) for d in dirs if has(d, pats)), root)
+
+
+def editor_command(path, line=0, root=None, find=None):
+    """이 파일을 열 방법: dict(editor=보여 줄 이름, cmds=차례로 실행할 명령들, line=그 줄까지 가는지, project=함께 여는 프로젝트, env=더할 환경 변수).
+
+    프로젝트를 함께 넘겨서, 그 프로젝트가 열려 있으면 그 창에서 열리고 아니면 프로젝트부터 열린다.
+    아는 편집기를 찾지 못하면 OS 의 기본 편집기를 쓴다. 이때 파일을 '실행'하는 연결(스크립트를 돌리는 프로그램 등)을 타지 않도록
+    편집으로만 열고, 프로젝트와 줄 번호는 넘기지 못한다. Windows 는 명령이 아니라 os.startfile 로 열어서 cmds 가 None 이다."""
+    root = root or os.path.dirname(path)
+    for key in editor_order(path, root):
+        exe = (find or editor_find)(key)
+        if exe:
+            name, how = EDITORS[key][:2]
+            proj, last = editor_project(path, root, how == 'xed'), EDITOR_ARGS[how](path, line) if line > 0 else [path]
+            cmds = [[exe] + last] if not proj else [[exe, proj], [exe] + last] if how == 'xed' else [[exe, proj] + last]      # Xcode 는 프로젝트를 먼저 열고, 이어서 그 안의 파일을 연다
+            env = dict(DEVELOPER_DIR=os.path.dirname(os.path.dirname(os.path.dirname(exe)))) if how == 'xed' else {}      # xcode-select 가 다른 곳을 가리켜도 이 Xcode 로 연다
+            return dict(editor=name, cmds=cmds, line=line > 0, project=proj or '', env=env)
+    cmds = [['open', '-t', path]] if sys.platform == 'darwin' else None if os.name == 'nt' else [['xdg-open', path]]
+    return dict(editor='기본 편집기', cmds=cmds, line=False, project='', env={})
+
+
+def editor_launch(how, path):
+    """편집기를 띄운다. 띄우는 명령이 곧바로 실패로 끝나면 그 사실을 알린다(오래 떠 있는 것은 편집기 자신이라 기다리지 않는다)."""
+    if how['cmds'] is None:
+        try:
+            os.startfile(path, 'edit')
+        except OSError:
+            subprocess.Popen(['notepad', path])
+        return
+    for i, argv in enumerate(how['cmds']):
+        try:
+            p = subprocess.Popen(argv, env=dict(os.environ, **how['env']), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=os.name != 'nt')
+        except OSError as e:
+            raise SystemExit(f'{how["editor"]} 을(를) 띄우지 못했습니다: {e.strerror or e}')
+        try:
+            if p.wait(timeout=1.5 if i == len(how['cmds']) - 1 else 15):      # 앞 명령(프로젝트 열기)은 끝나야 다음으로 간다
+                raise SystemExit(f'{how["editor"]} 이(가) 파일을 열지 못했습니다(종료 코드 {p.returncode}).')
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def make_server(cfg, port=0):
     """작업 공간의 지도를 보여 줄 로컬 서버. 이 컴퓨터(127.0.0.1)에서만 열리고, 데이터 파일은 작업 공간에서 바로 읽어 sync 결과가 곧장 보인다.
 
@@ -3811,6 +3924,22 @@ def make_server(cfg, port=0):
                 ai_gate.release()
         if name == 'sync':
             return run_job('sync', ['sync'] + ([] if any(x.get('git') for x in c['sources']) else ['--no-fetch']))
+        if name == 'open':                    # 지도의 유닛을 편집기로 연다. 받는 것은 유닛의 이름과 줄 번호뿐이고, 파일은 분석 결과에서 찾는다
+            dpath = os.path.join(live, 'atlas-data.json')
+            recs = json.load(open(dpath, encoding='utf-8')) if os.path.exists(dpath) else []
+            u = next((r for r in recs if r.get('rt') == 'unit' and r.get('id') == str(body.get('id') or '')), None)
+            src = next((x for x in c['sources'] if u and x['name'] == u.get('src')), None)
+            if not u or not u.get('file') or not src:
+                raise SystemExit('소스 파일이 없는 유닛이라 열 수 없습니다.')
+            root = os.path.realpath(source_root(c, src))
+            path = os.path.realpath(os.path.join(root, u['file']))
+            if os.path.commonpath([root, path]) != root or not os.path.isfile(path):
+                raise SystemExit(f'파일을 찾지 못했습니다: {u["file"]}. 분석한 뒤에 옮기거나 지웠다면 다시 분석해 주세요.')
+            line = body.get('line')
+            line = line if isinstance(line, int) and not isinstance(line, bool) and 0 < line < 10_000_000 else int(u.get('line') or 0)
+            how = editor_command(path, line, root)
+            editor_launch(how, path)
+            return dict(editor=how['editor'], line=line if how['line'] else 0, file=u['file'], project=os.path.basename(how['project']), copy=bool(src.get('git')))
         if name == 'live':                    # 실시간 켜고 끄기. 받는 것은 켤지 끌지뿐이다
             if body.get('on'):
                 feed_start(c)
