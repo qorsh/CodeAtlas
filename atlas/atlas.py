@@ -2275,8 +2275,49 @@ INBOX_FILE = 'inbox.json'
 INBOX_SKIP = ('.tmp', '.part', '.partial', '.crdownload', '.download', '.lock', '.swp')
 
 
+# 실시간(ingest --live): 기록을 어디서 끌어오는지는 환경마다 다르다(서버의 파일, 컨테이너, 클라우드의 로그 서비스 …).
+# 이 도구는 그 방법을 알지 못한다. 작업 공간 설정에 "기록을 한 줄씩 내놓는 명령"을 적어 두면 그 명령을 돌려 표준 출력을 따라 읽을 뿐이다.
+#   "runtime": {"live": [{"name": "주문 서버", "command": "ssh web1 tail -n 0 -F /var/log/nginx/access.log", "instance": "api.example.com"},
+#                        {"name": "주문 서버 상세", "command": "…", "values": true}]}
+#   · command   셸에 그대로 넘긴다. 설정을 쓴 사람이 터미널에서 직접 돌리는 것과 같다. 화면에서는 켜고 끌 수만 있고, 명령을 고칠 수 없다.
+#   · instance  이 기록을 받은 주소(기록에 주소가 없을 때). values 를 켜면 값만 읽고 건수에는 더하지 않는다(--values-from 과 같다).
+#   · 명령이 끝나면(연결이 끊기면) 잠시 뒤 다시 돌린다. 오래 돌다가 끊긴 것이면 곧바로, 뜨자마자 끝나기를 되풀이하면 30초까지 늘려 가며 기다린다.
+LIVE_RETRY = (1, 2, 5, 10, 30)
+LIVE_STATES = dict(wait='기다리는 중', up='받는 중', retry='다시 잇는 중', off='꺼짐')
+LIVE_HELP = ('설정(atlas.config.json)의 runtime.live 에 기록을 한 줄씩 내놓는 명령을 적어 주세요. 예:\n'
+             '  "runtime": {"live": [{"name": "주문 서버", "command": "ssh web1 tail -n 0 -F /var/log/nginx/access.log"}]}')
+
+
+def live_sources(cfg, picks=()):
+    """설정의 runtime.live → [dict(name, command, instance, values)]. picks 를 주면 그 이름의 것만 고른다."""
+    out, seen = [], set()
+    rows = cfg.get('runtime', {}).get('live') or []
+    if not isinstance(rows, list):
+        raise SystemExit('runtime.live 는 목록으로 적습니다.\n' + LIVE_HELP)
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict) or not isinstance(row.get('command'), str) or not row['command'].strip():
+            raise SystemExit(f'runtime.live 의 {i + 1}번째에 command(명령)가 없습니다.\n' + LIVE_HELP)
+        name = str(row.get('name') or f'실시간 {i + 1}').strip()[:60]
+        if name.casefold() in seen:
+            raise SystemExit(f"runtime.live 에 같은 이름이 두 번 있습니다: {name}")
+        seen.add(name.casefold())
+        inst = re.sub(r'^https?://', '', str(row.get('instance') or '').strip()).split('/')[0]
+        out.append(dict(name=name, command=row['command'].strip(), instance=norm_host(inst) if inst else '', values=bool(row.get('values'))))
+    if picks:
+        want = {str(w).casefold() for w in picks}
+        miss = want - {s['name'].casefold() for s in out}
+        if miss:
+            raise SystemExit(f"runtime.live 에 그런 이름이 없습니다: {', '.join(sorted(miss))}" + (f" (있는 이름: {', '.join(s['name'] for s in out)})" if out else '\n' + LIVE_HELP))
+        out = [s for s in out if s['name'].casefold() in want]
+    return out
+
+
 def cmd_ingest(cfg, args):
     """기록 읽기의 들머리. 폴더를 주면 그 안의 파일을 기록 폴더로 읽고(ingest_folder), 아니면 준 파일들을 한 번에 읽는다(ingest_files)."""
+    if getattr(args, 'live', False) and not (args.clear or args.clear_trend):
+        if getattr(args, 'watch', False):
+            raise SystemExit('--live 와 --watch 는 함께 쓰지 않습니다. --live 는 설정에 적은 명령을, --watch 는 폴더를 봅니다.')
+        return ingest_files(cfg, args)
     if not (args.clear or args.clear_trend) and (getattr(args, 'watch', False) or any(os.path.isdir(p) for p in args.logs or [])):
         return ingest_folder(cfg, args)
     return ingest_files(cfg, args)
@@ -2369,17 +2410,27 @@ def ingest_files(cfg, args):
     dpath = os.path.join(out_dir, 'atlas-data.json')
     if not os.path.exists(dpath):
         raise SystemExit('아직 분석 결과가 없습니다. 먼저 sync 를 실행하세요.')
+    cmds = {}                                          # 실시간: '실시간:이름' → 설정에 적은 명령. 파일 자리에 이 이름을 넣어 따라 읽기와 같은 길로 보낸다
+    if getattr(args, 'live', False):
+        found = live_sources(cfg, args.logs)
+        if not found:
+            raise SystemExit('실시간으로 읽을 명령이 없습니다. ' + LIVE_HELP)
+        if all(s['values'] for s in found):
+            raise SystemExit('값만 읽는 명령(values)뿐입니다. 건수를 셀 기록의 명령이 하나는 있어야 합니다.')
+        cmds = {'실시간:' + s['name']: s for s in found}
+        args.logs, args.follow = [k for k, s in cmds.items() if not s['values']], True
     if not args.logs:
         raise SystemExit('로그나 캡처 파일을 주세요. 표준 입력은 - 로 적습니다 (예: tail -f access.log | atlas.py -w <이름> ingest - --follow).')
     for p in args.logs:
-        if p != '-' and not os.path.isfile(p):
+        if p != '-' and p not in cmds and not os.path.isfile(p):
             raise SystemExit(f'파일이 없습니다: {p}')
     # 요청·응답 값(--values): 읽는 기록에 든 값을 남긴다. --values-from 으로 따로 준 기록은 값만 읽고 건수에는 더하지 않는다
     # (접속 로그로 건수를 세고, 서버가 비정상 응답만 따로 남긴 상세 로그에서 값을 읽을 때 쓴다. 같은 요청을 두 번 세지 않으려는 것이다).
-    vfiles = list(getattr(args, 'values_from', None) or [])
+    vfiles = list(getattr(args, 'values_from', None) or []) + [k for k, s in cmds.items() if s['values']]
     keep_values = bool(getattr(args, 'values', False) or vfiles)
+    short = lambda p: '표준 입력' if p == '-' else cmds[p]['name'] if p in cmds else os.path.basename(p)
     for p in vfiles:
-        if not os.path.isfile(p):
+        if p not in cmds and not os.path.isfile(p):
             raise SystemExit(f'파일이 없습니다: {p}')
     records = json.load(open(dpath, encoding='utf-8'))
     table, code_callers = route_table(records), route_callers(records)
@@ -2387,7 +2438,7 @@ def ingest_files(cfg, args):
     mask_extra = {re.sub(r'[^0-9a-z가-힣]', '', str(w).lower()) for w in rt_cfg.get('mask', [])}      # 더 가릴 칸의 이름 (설정의 runtime.mask)
     custom = re.compile(args.regex or rt_cfg['regex']) if (args.regex or rt_cfg.get('regex')) else None
     strip = tuple(args.strip_prefix or rt_cfg.get('strip_prefix', []))
-    source = args.label or ', '.join('표준 입력' if p == '-' else os.path.basename(p) for p in args.logs)
+    source = args.label or ', '.join(short(p) for p in args.logs)
     name_of = {s['id']: s['name'] for s in cfg['systems']}
     classes = {s['id']: system_class(s) for s in cfg['systems']}
 
@@ -2427,7 +2478,9 @@ def ingest_files(cfg, args):
         if rec is None:
             return None
         name = os.path.basename(p)
-        told = next((h for pat, h in inst_rules if pat and (fnmatch.fnmatchcase(name, pat) or fnmatch.fnmatchcase(p, pat))), None)
+        told = (cmds[p]['instance'] or None) if p in cmds else None       # 실시간: 그 명령에 적어 둔 주소
+        if told is None:
+            told = next((h for pat, h in inst_rules if pat and (fnmatch.fnmatchcase(name, pat) or fnmatch.fnmatchcase(p, pat))), None)
         if told is None and not rec['host']:
             told = next((h for pat, h in inst_rules if not pat), None)
         inst = told or rec['host']
@@ -2546,7 +2599,7 @@ def ingest_files(cfg, args):
             if os.path.exists(vpath):
                 os.remove(vpath)
             return None
-        doc = values_summary(events, ', '.join(dict.fromkeys(os.path.basename(p) for p in vfiles)) if vfiles else source, args.abnormal, mask_extra)
+        doc = values_summary(events, ', '.join(dict.fromkeys(short(p) for p in vfiles)) if vfiles else source, args.abnormal, mask_extra)
         if doc['routes'] != written[0]:                    # 따라 읽을 때 같은 내용을 되풀이해 쓰지 않는다(화면이 펼쳐 둔 값을 접지 않게)
             write_atomic(vpath, json.dumps(doc, ensure_ascii=False, indent=1))
             written[0] = doc['routes']
@@ -2620,10 +2673,54 @@ def ingest_files(cfg, args):
         print('\n'.join(keep_trend(by_source) + [f'{rpath} 에 적었습니다. 열려 있는 화면은 10초 안에 반영합니다.']))
         return
     # 따라가기: 새로 들어오는 줄을 읽으며 최근 N초 창을 몇 초마다 다시 적는다
+    import signal
     import threading
-    queue, done = collections.deque(), threading.Event()
+    queue, done, stop = collections.deque(), threading.Event(), threading.Event()
+    procs, lstate = {}, {k: dict(name=s['name'], state='wait', n=0) for k, s in cmds.items()}
+    say = lambda text: print(text, flush=True)             # 화면에서 켠 실시간은 출력이 파이프로 간다. 곧바로 보이게 밀어낸다
+
+    def run_command(p):
+        """설정에 적은 명령을 돌려 표준 출력을 한 줄씩 읽는다. 명령이 끝나면 잠시 뒤 다시 돌린다."""
+        src, st, tries = cmds[p], lstate[p], 0
+        while not stop.is_set():
+            began, tail, rc = time.time(), collections.deque(maxlen=3), None
+            try:
+                proc = subprocess.Popen(src['command'], shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                        encoding='utf-8', errors='replace', bufsize=1, start_new_session=os.name == 'posix')
+            except OSError as e:
+                tail.append(str(e))
+            else:
+                procs[p], st['state'] = proc, 'wait'
+                threading.Thread(target=lambda: tail.extend(x.strip() for x in proc.stderr if x.strip()), daemon=True).start()
+                for line in proc.stdout:
+                    queue.append((p, line))
+                    st['state'], st['n'] = 'up', st['n'] + 1
+                rc = proc.wait()
+            if stop.is_set():
+                return
+            tries = 0 if time.time() - began >= 30 else tries      # 오래 돌다가 끊긴 것이면 처음부터 센다
+            wait = LIVE_RETRY[min(tries, len(LIVE_RETRY) - 1)]
+            st['state'], tries = 'retry', tries + 1
+            if tries <= len(LIVE_RETRY):
+                say(f"  '{src['name']}' 명령이 끝났습니다" + (f'(종료 코드 {rc})' if rc is not None else '') + (f': {tail[-1][:200]}' if tail else '') + f'. {wait}초 뒤 다시 잇습니다.'
+                    + (f' 이후로는 {wait}초마다 조용히 다시 잇습니다.' if tries == len(LIVE_RETRY) else ''))
+            stop.wait(wait)
+
+    def stop_commands():
+        stop.set()
+        for proc in list(procs.values()):
+            if proc.poll() is None:
+                try:                                       # 명령이 띄운 것(ssh, 파이프의 뒤쪽)까지 함께 끝낸다
+                    os.killpg(proc.pid, signal.SIGTERM) if os.name == 'posix' else proc.terminate()
+                except OSError:
+                    pass
+
+    def live_note(on):
+        return dict(on=on, sources=[dict(name=s['name'], state=s['state'] if on else 'off', lines=s['n']) for s in lstate.values()])
 
     def reader(p):
+        if p in cmds:
+            return run_command(p)
         if p == '-':
             for line in sys.stdin:
                 queue.append((p, line))
@@ -2642,10 +2739,20 @@ def ingest_files(cfg, args):
         threading.Thread(target=reader, args=(p,), daemon=True).start()
     recent, vrecent, skipped = collections.deque(), collections.deque(), 0
     live, live_fp, saved, dirty = trend_source(), head_fingerprint(f'follow {os.getpid()} {time.time()}'.encode()), time.time(), False      # 따라 읽는 한 번이 기록 하나다
-    print(f'{source} 를 따라가는 중입니다. 최근 {args.window}초를 {args.every}초마다 적습니다. 끝내려면 Ctrl+C.')
+    say(f'{source} 를 따라가는 중입니다. 최근 {args.window}초를 {args.every}초마다 적습니다. 끝내려면 Ctrl+C.')
+    doc, boss = None, int(os.environ.get('ATLAS_LIVE_PARENT') or 0)
+    if cmds:
+        def ended(*_):
+            raise KeyboardInterrupt
+        try:
+            signal.signal(signal.SIGTERM, ended)           # 화면에서 끄면 SIGTERM 이 온다. Ctrl+C 와 같이 정리하고 끝낸다
+        except (ValueError, OSError):
+            pass
     try:
         while True:
             now = time.time()
+            if boss and os.getppid() != boss:              # 화면(로컬 서버)이 켠 것인데 그 서버가 사라졌다: 혼자 남아 돌지 않는다
+                raise KeyboardInterrupt
             while queue:
                 p, line = queue.popleft()
                 if p in vfiles:                            # 값만 읽는 기록: 건수와 추이에는 더하지 않는다
@@ -2667,6 +2774,8 @@ def ingest_files(cfg, args):
                 while box and box[0][0] < now - args.window:
                     box.popleft()
             doc = runtime_summary(len(table), [e for _, e in recent], source, f'최근 {args.window}초', args.abnormal)
+            if cmds:
+                doc['live'] = live_note(True)              # 명령마다 지금 받고 있는지. 화면이 요약에 보여 준다
             write_atomic(rpath, json.dumps(doc, ensure_ascii=False, indent=1))
             vdoc = write_values([e for _, e in (vrecent if vfiles else recent)])
             if done.is_set() and not queue:
@@ -2677,9 +2786,15 @@ def ingest_files(cfg, args):
                 return
             time.sleep(args.every)
     except KeyboardInterrupt:
+        stop_commands()
         if dirty:
             keep_trend({live_fp: live})
-        print('\n끝냈습니다. 마지막으로 적은 내용은 남아 있습니다 (지우려면 ingest --clear).')
+        if cmds and doc is not None:                       # 꺼졌다고 적어 둔다: 화면이 멈춘 실측을 살아 있는 것으로 보이지 않게
+            doc['live'] = live_note(False)
+            write_atomic(rpath, json.dumps(doc, ensure_ascii=False, indent=1))
+        say('\n끝냈습니다. 마지막으로 적은 내용은 남아 있습니다 (지우려면 ingest --clear).')
+    finally:
+        stop_commands()
 
 
 # ───────────────────────────── 오류 기록 · 보고서 · 자가 점검 ─────────────────────────────
@@ -2997,6 +3112,51 @@ def make_server(cfg, port=0):
         threading.Thread(target=work, daemon=True).start()
         return dict(started=True)
 
+    # 실시간: 설정(runtime.live)에 적어 둔 명령을 돌려 읽는 ingest --live 를 화면에서 켜고 끈다.
+    # 화면은 켜고 끌 수만 있다. 명령은 설정 파일에만 적는다(웹 화면이 이 컴퓨터에서 돌릴 명령을 정하게 두지 않는다).
+    feed = dict(proc=None, log=[], rc=None)
+
+    def feed_on():
+        return feed['proc'] is not None and feed['proc'].poll() is None
+
+    def feed_view(c):
+        try:
+            rows, why = live_sources(c), ''
+        except SystemExit as e:
+            rows, why = [], str(e).split('\n')[0]
+        return dict(running=feed_on(), rc=feed['rc'], log=feed['log'][-12:], error=why,
+                    sources=[dict(name=r['name'], command=r['command'][:300], instance=r['instance'], values=r['values']) for r in rows])
+
+    def feed_stop():
+        p = feed['proc']
+        if p is None or p.poll() is not None:
+            return
+        p.terminate()
+        try:
+            p.wait(8)
+        except subprocess.TimeoutExpired:
+            p.kill()
+
+    def feed_start(c):
+        with lock:
+            if feed_on():
+                return
+            if job['running']:
+                raise SystemExit('다른 작업이 끝난 뒤에 켜 주세요.')
+            if not [r for r in live_sources(c) if not r['values']]:
+                raise SystemExit('실시간으로 읽을 명령이 없습니다. 설정 파일의 runtime.live 에 적어 주세요.')
+            feed.update(log=[], rc=None)
+            p = feed['proc'] = subprocess.Popen([sys.executable, os.path.abspath(__file__), '--config', cfg_path, 'ingest', '--live'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                                text=True, encoding='utf-8', errors='replace', env=dict(os.environ, ATLAS_LIVE_PARENT=str(os.getpid()), PYTHONUNBUFFERED='1', PYTHONIOENCODING='utf-8'))
+
+        def work():
+            for line in p.stdout:
+                if line.strip():
+                    feed['log'].append(line.rstrip())
+                    del feed['log'][:-200]
+            feed['rc'] = p.wait()
+        threading.Thread(target=work, daemon=True).start()
+
     def state():
         c = load_config(cfg_path)
         mpath = os.path.join(live, 'atlas-manifest.json')
@@ -3010,7 +3170,7 @@ def make_server(cfg, port=0):
                     built_at=man.get('built_at', ''), version=man.get('version', ''), summary=man.get('summary', {}), job=dict(job, log=job['log'][-60:]),
                     findings=[dict(kind=k, id=sid, text=t) for k, sid, t in diag_findings(man.get('summary', {}), {y['id']: y['name'] for y in c['systems']})], reads=READS,
                     custom=[dict(id=r.get('id'), role=r.get('role'), **r.get('made', {})) for r in load_custom(c)['rules']],
-                    ai=AI.public(AI.load(cfg['_dir'])))
+                    ai=AI.public(AI.load(cfg['_dir'])), live=feed_view(c))
 
     def words(v, limit=30):
         """화면에서 온 목록 값: 문자열 목록이나 쉼표로 나눈 문자열을 받아 깨끗한 목록으로."""
@@ -3306,7 +3466,15 @@ def make_server(cfg, port=0):
                 ai_gate.release()
         if name == 'sync':
             return run_job('sync', ['sync'] + ([] if any(x.get('git') for x in c['sources']) else ['--no-fetch']))
+        if name == 'live':                    # 실시간 켜고 끄기. 받는 것은 켤지 끌지뿐이다
+            if body.get('on'):
+                feed_start(c)
+            else:
+                feed_stop()
+            return dict(live=feed_view(c))
         if name in ('ingest', 'ingest-file'):      # 접속 로그 · 캡처 읽기. 경로를 받거나(ingest), 화면에서 고른 파일의 내용을 받는다(ingest-file)
+            if feed_on():                         # 실시간이 몇 초마다 실측을 고쳐 쓰고 있다. 읽은 기록이 곧바로 덮이지 않게 막는다
+                raise SystemExit('실시간이 켜져 있습니다. 실시간을 끈 뒤에 기록을 읽혀 주세요.')
             opts = []
             if str(body.get('from') or '').strip():            # 이 기록을 보낸 시스템
                 opts += ['--from', str(body['from']).strip()[:120]]
@@ -3408,6 +3576,7 @@ def make_server(cfg, port=0):
                 self.reply(400, dict(error=f'{type(e).__name__}: {e}', logged=True))
 
     httpd = http.server.ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    httpd.stop_live = feed_stop                     # 서버를 내릴 때 켜 둔 실시간도 함께 끈다
     return httpd, f'http://127.0.0.1:{httpd.server_address[1]}/'
 
 
@@ -3429,6 +3598,7 @@ def cmd_open(cfg, args):
     except KeyboardInterrupt:
         print('\n끝냈습니다.')
     finally:
+        httpd.stop_live()
         httpd.server_close()
 
 
@@ -3450,6 +3620,7 @@ def main():
     p.add_argument('--every', type=float, default=3); p.add_argument('--last', type=int); p.add_argument('--abnormal', type=int, default=400); p.add_argument('--regex')
     p.add_argument('--strip-prefix', action='append'); p.add_argument('--label'); p.add_argument('--clear', action='store_true'); p.add_argument('--clear-trend', action='store_true')
     p.add_argument('--watch', action='store_true')
+    p.add_argument('--live', action='store_true', help='설정의 runtime.live 에 적은 명령을 돌려 그 출력을 따라 읽는다. 이름을 주면 그것만')
     p.add_argument('--values', action='store_true', help='비정상 응답의 요청·응답 값을 API 마다 몇 건씩 남긴다(가려서, 이 컴퓨터에만). 주지 않으면 값은 읽지 않는다')
     p.add_argument('--values-from', action='append', metavar='기록', help='값만 읽을 기록(서버가 비정상 응답의 요청·응답을 적어 둔 JSON 로그, HAR). 건수에는 더하지 않는다')
     p = sub.add_parser('doctor'); p.add_argument('--quick', action='store_true'); p.add_argument('--env', action='store_true')

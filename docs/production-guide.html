@@ -170,6 +170,7 @@ footer{margin-top:56px;color:var(--sub);font-size:13px}
 <tr><th>보고 싶은 것</th><th>서버</th><th>모바일</th><th>이 도구의 설정</th></tr>
 <tr><td>오류 건수 · 추이</td><td><span class="tag ok">변경 없음</span>집계본만 뽑아 줌</td><td><span class="tag ok">변경 없음</span></td><td>운영 도메인을 서버의 주소로 적기</td></tr>
 <tr><td>순서 · 걸린 시간</td><td><span class="tag ok">코드 변경 없음</span>접속 로그가 꺼져 있으면 켜기</td><td><span class="tag ok">변경 없음</span></td><td>웹서버·WAS 구성과 붙는 경로 적기</td></tr>
+<tr><td>실시간</td><td><span class="tag ok">변경 없음</span>로그 줄을 받아 올 길(접속 권한)이 필요</td><td><span class="tag ok">변경 없음</span></td><td>설정의 <code>runtime.live</code> 에 명령, <code>ingest --live</code></td></tr>
 <tr><td>누가 불렀는지</td><td><span class="tag ok">변경 없음</span>로그에 User-Agent 가 남으면 됨</td><td><span class="tag ok">변경 없음</span></td><td>필요하면 <code>--caller '글자꼴=시스템'</code></td></tr>
 <tr><td>실패한 요청의 값</td><td><span class="tag warn">추가</span>비정상 응답만 적는 상세 로그(JSON 한 줄). 개인정보는 남길 때 가리기</td><td><span class="tag ok">변경 없음</span></td><td><code>--values-from</code></td></tr>
 <tr><td>서버에 닿지 못한 요청</td><td><span class="tag ok">변경 없음</span></td><td><span class="tag ok">변경 없음</span>프록시로 HAR 받기<br><span class="tag warn">선택</span>디버그 빌드에 기록 코드</td><td><code>--from</code> · <code>--capture</code></td></tr>
@@ -195,11 +196,13 @@ footer{margin-top:56px;color:var(--sub);font-size:13px}
     <li>같은 시간대의 집계본과 낱줄 로그를 둘 다 읽히면 추이에 두 번 더해집니다. 한 서버에는 한 가지 꼴만 읽힙니다.</li>
     <li>요청 하나를 앱에서 뒤 서버까지 이어 따라가지는 않습니다. 구간마다 건수를 따로 얹습니다.</li>
     <li>웹서버·WAS 의 설정 파일을 읽어 채우지 않습니다. 구성은 손으로 적습니다.</li>
-    <li>인증서 고정이 걸린 앱은 프록시로 잡히지 않습니다.</li></ul></div>
+    <li>인증서 고정이 걸린 앱은 프록시로 잡히지 않습니다.</li>
+    <li>앱 쪽 기록은 파일을 꺼내 와 읽히는 방식이라 실시간이 아닙니다. 실시간은 서버 쪽 로그에서만 됩니다.</li></ul></div>
   <div class="panel"><h3>실제 환경에서 돌려 보지 못한 것</h3><ul class="tight">
     <li>집계본과 주소별 보기는 지어낸 표와 로그로만 확인했습니다. 실제 클라우드 로그로는 아직입니다.</li>
     <li>HAR 도 지어낸 파일로만 확인했습니다. 실제 프록시 도구가 저장한 파일은 아직입니다.</li>
-    <li>실제 서버 로그에 받은 주소가 어떤 이름으로 남는지 확인하지 못했습니다.</li></ul>
+    <li>실제 서버 로그에 받은 주소가 어떤 이름으로 남는지 확인하지 못했습니다.</li>
+    <li>실시간은 이 컴퓨터에서 도는 명령으로만 확인했습니다. <code>ssh</code> 너머의 서버, 컨테이너, 클라우드 로그 서비스의 명령으로는 아직입니다.</li></ul>
     <p class="who">그래서 3단계(집계본 하루치)를 먼저 해 보고 맞는지 확인하는 것이 순서입니다.</p></div>
 </div>
 <footer>명령은 저장소 루트에서 실행합니다. <code>&lt;이름&gt;</code> 은 작업 공간 이름입니다. 자세한 옵션은 README 의 "실측 응답" 절에 있습니다.</footer>
@@ -230,6 +233,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')$('#lb').classList.r
 
 /* ── 내 환경 고르기 ── */
 const pick={srv:store.get('pg-srv')||'cloud',want:store.get('pg-want')||'count'};
+const LIVE_CFG='"runtime": {\n  "live": [\n    {"name": "주문 서버", "command": "ssh web1 tail -n 0 -F /var/log/nginx/access.log", "instance": "api.example.com"}\n  ]\n}';
 const CSV='HourUtc,Method,Path,Status,Host,Count\n2026-12-01 01:00:00,GET,/api/orders,200,api.example.com,60\n2026-12-01 01:00:00,POST,/api/orders,500,api.example.com,9';
 function advise({srv,want}){
   const har={route:'har',title:'시험 기기에서 프록시로 HAR 을 받습니다',change:['서버: 변경 없음','모바일: 변경 없음(시험 기기에 프록시 설정). 인증서 고정이 걸려 있으면 디버그 빌드가 필요합니다'],
@@ -251,10 +255,10 @@ function advise({srv,want}){
     change:['서버: 변경 없음','인프라: 접속 로그를 파일로 내보내기(메서드 · 경로 · 상태 코드 · 걸린 시간)'],
     cmds:[A+'ingest access-1201.log'],
     note:'집계본에는 순서와 걸린 시간이 없습니다. 통째로 받기 어려우면 시험 기기의 HAR 로 한 기기 분량을 봅니다.'};
-  if(srv==='shell')return {route:'log',title:'서버에서 접속 로그를 흘려 실시간으로 봅니다',
-    change:['서버: 코드 변경 없음(접속 로그가 켜져 있어야 함)','모바일: 변경 없음'],
-    cmds:['tail -F /var/log/nginx/access.log | '+A+'ingest - --follow',A+'ingest /var/log/nginx/access.log'],
-    note:'<code>--follow</code> 는 최근 5분을 3초마다 다시 적습니다. 도구를 서버에 두기 어려우면 파일을 가져와 둘째 줄처럼 읽힙니다.'};
+  if(srv==='shell')return {route:'log',title:'로그를 내놓는 명령을 설정에 적고 실시간으로 봅니다',
+    change:['서버: 코드 변경 없음(접속 로그가 켜져 있어야 함)','모바일: 변경 없음','이 도구의 설정: 기록을 한 줄씩 내놓는 명령 한 줄'],
+    cmds:[LIVE_CFG,A+'ingest --live'],
+    note:'명령은 환경에 맞는 것을 적습니다(<code>ssh … tail -F</code>, <code>kubectl logs -f …</code>, 쓰는 클라우드의 로그 따라가기 명령). 끊기면 다시 잇고, 화면의 설정 패널에서 켜고 끌 수 있습니다. 최근 5분을 3초마다 다시 적습니다.'};
   return {route:'log',title:'웹서버·WAS 의 접속 로그 파일을 그대로 읽힙니다',
     change:['서버: 코드 변경 없음(접속 로그가 꺼져 있으면 켜기)','모바일: 변경 없음'],
     cmds:[A+'ingest access-1201.log',A+"ingest app1.log app2.log --instance 'app2*=dev-api.example.com'"],
@@ -279,7 +283,7 @@ const R={
   csv:{name:'집계본',e:['lb-log','log-csv','csv-ing','ing-map'],tags:['ok','서버 · 앱 변경 없음'],
     txt:'로드밸런서나 웹서버가 이미 남기고 있는 접속 로그를, 인프라 쪽이 "1시간 · API · 상태 코드별 건수"로 세어 CSV 한 장으로 넘겨줍니다. 개인정보가 들어가지 않아 받기가 가장 쉽습니다. 공유 폴더에 날마다 떨어뜨려 주면 <code>ingest &lt;폴더&gt;</code> 를 예약 작업에 걸어 둡니다.'},
   log:{name:'접속 로그',e:['lb-log','log-ing','was-err','err-ing','ing-map'],tags:['ok','코드 변경 없음'],
-    txt:'접속 로그 파일을 그대로 읽힙니다. 순서와 걸린 시간까지 보입니다. 실패한 요청의 값이 필요하면 WAS 에 상세 로그를 추가해 <code>--values-from</code> 으로 함께 읽힙니다(그 부분만 서버 변경).'},
+    txt:'접속 로그 파일을 그대로 읽힙니다. 순서와 걸린 시간까지 보입니다. 로그를 한 줄씩 내놓는 명령을 설정에 적어 두면 같은 길로 실시간으로도 읽습니다(<code>ingest --live</code>). 실패한 요청의 값이 필요하면 WAS 에 상세 로그를 추가해 <code>--values-from</code> 으로 함께 읽힙니다(그 부분만 서버 변경).'},
   har:{name:'앱 쪽 HAR',e:['phone-cap','cap-ing','ing-map'],tags:['ok','서버 · 앱 변경 없음'],
     txt:'시험 기기에 프록시 도구(Proxyman, Charles, mitmproxy)를 걸어 통신을 HAR 로 저장합니다. 서버에 닿지 못한 요청도 보입니다. 한 기기 분량입니다.'},
   app:{name:'앱이 남긴 기록',e:['phone-cap','cap-ing','ing-map'],tags:['warn','디버그 빌드에 코드 추가'],
@@ -339,6 +343,14 @@ const STEPS=[
   h:`<p>읽을 때마다 쌓이므로, 둘째 날 것을 읽히면 "언제부터 달라졌나"가 나옵니다.</p>`+cmd(A+'ingest 집계본-1202.csv\n'+A+'ingest ~/기록폴더            # 폴더에 넣어 두면 새로 온 것만 읽는다')+
     `<figure><img src="trend-view.png" alt="추이를 연 화면"><figcaption>새로 생긴 오류와 그 시각이 나옵니다(샘플 데이터).</figcaption></figure>
     <figure><img src="changes-view.png" alt="최근 변경이 붙은 화면"><figcaption>그 요청이 거치는 코드를 그 무렵 건드린 커밋이 함께 나옵니다. 커밋한 시각이고 배포된 시각은 아닙니다(샘플 데이터).</figcaption></figure>`},
+ {t:'실시간으로 보기',who:'분석하는 사람 · 로그 줄을 받아 올 수 있는 환경에서만',
+  h:`<p>기록을 어디서 끌어오는지는 환경마다 다르므로, <b>기록을 한 줄씩 내놓는 명령</b>을 작업 공간의 <code>atlas.config.json</code> 에 적어 둡니다. 도구는 그 명령을 돌려 출력을 따라 읽을 뿐입니다.</p>`+cmd(LIVE_CFG)+cmd(A+'ingest --live')+
+    `<ul class="tight"><li>명령은 환경에 맞는 것을 적습니다: <code>ssh … tail -F</code>, <code>kubectl logs -f …</code>, 쓰는 클라우드의 로그 따라가기 명령.</li>
+    <li>연결이 끊겨 명령이 끝나면 까닭을 알리고 다시 잇습니다.</li>
+    <li><code>open</code> 으로 연 화면의 설정 패널 "실시간"에서 켜고 끌 수 있고, 왼쪽 위 요약에 명령마다 받는 중인지가 나옵니다.</li>
+    <li>화면에서는 명령을 고칠 수 없습니다. 남에게 받은 설정이라면 켜기 전에 무엇이 적혀 있는지 봅니다.</li>
+    <li>서버 이름과 경로는 작업 공간에만 남고 저장소에는 올라가지 않습니다.</li></ul>
+    <p class="who">로그 줄을 받아 올 길이 없는 환경이면 건너뜁니다. 집계본이나 파일로도 지도와 추이는 같습니다.</p>`},
  {t:'시험 기기 한 대로 재현하기',who:'앱 담당 · 시험 기기에 프록시 설정',
   h:`<p>서버 기록에 없는 것(서버에 닿지 못한 요청, 한 사용자의 요청 순서)을 볼 때 합니다.</p>`+cmd(A+'ingest capture.har --from "앱 이름"')+
     `<ul class="tight"><li>읽는 것은 시각, 메서드, 주소, 상태 코드, 걸린 시간입니다. 본문 · 쿠키 · 쿼리 문자열은 읽지 않습니다.</li>
@@ -349,7 +361,7 @@ const STEPS=[
     <li>실패 원인이 필요하면: 서버에 상세 로그를 넣고 <code>--values-from</code>.</li>
     <li>프록시 없이 앱 쪽을 보려면: 디버그 빌드에 기록 코드.</li></ul>`+cmd(A+'ingest access.log --values-from errors.jsonl')+
     `<p class="who">한 서버에는 집계본과 낱줄 로그 가운데 한 가지만 읽힙니다. 바꿀 때는 <code>ingest --clear-trend</code> 로 쌓인 추이를 지우고 시작합니다.</p>`}];
-let cur=+(store.get('pg-step')||0), done=new Set((store.get('pg-done')||'').split(',').filter(Boolean).map(Number));
+let cur=+(store.get('pg2-step')||0), done=new Set((store.get('pg2-done')||'').split(',').filter(Boolean).map(Number));
 function renderSteps(){
   $('#steplist').innerHTML=STEPS.map((s,i)=>`<li><button class="${i===cur?'on':''} ${done.has(i)?'done':''}" data-i="${i}"><span class="no">${done.has(i)?'✓':i+1}</span>${s.t}</button></li>`).join('');
   const s=STEPS[cur];
@@ -360,7 +372,7 @@ function renderSteps(){
   $('#prev').onclick=()=>{cur=Math.max(0,cur-1);save()};
   $('#mark').onclick=()=>{if(done.has(cur))done.delete(cur);else{done.add(cur);cur=Math.min(STEPS.length-1,cur+1)}save()};
 }
-function save(){store.set('pg-step',cur);store.set('pg-done',[...done].join(','));renderSteps()}
+function save(){store.set('pg2-step',cur);store.set('pg2-done',[...done].join(','));renderSteps()}
 $('#steplist').addEventListener('click',e=>{const b=e.target.closest('button');if(b){cur=+b.dataset.i;save()}});
 
 /* 목차 강조 */

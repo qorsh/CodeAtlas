@@ -506,6 +506,23 @@ setTimeout(() => { console.log(out.join('\n')); console.log('시간 초과'); do
   atlas('ingest', '--clear'); atlas('ingest', '--clear-trend'); await ev('__T.checkRuntime()'); await sleep(300);
   if (await ev('__T.state.nav')){ await tap('#level .lvnav'); await sleep(300); }
 
+  // 7l) 실시간: 설정 파일에 적어 둔 명령을 화면에서 켜고 끈다. 화면은 무엇이 도는지 보여 주기만 하고 명령을 고치지 못한다
+  const liveCfg = JSON.parse(fs.readFileSync(cfg, 'utf8'));
+  liveCfg.runtime = Object.assign(liveCfg.runtime || {}, {live:[{name:'쇼핑 서버', command:`cat '${path.join(REPO, 'fixtures', 'shop', 'logs', 'access-nginx.txt')}'; sleep 600`}]});
+  fs.writeFileSync(cfg, JSON.stringify(liveCfg, null, 2));
+  await tap('#level .lvnav'); await sleep(300); await tap('#trace [data-act="cfg"]'); await sleep(500);
+  const l0 = await text('#live-sec');
+  ok('실시간: 설정에 적은 명령이 보이고 켜는 단추가 있다', l0.includes('쇼핑 서버') && l0.includes('access-nginx.txt') && l0.includes('실시간 켜기') && await ev(`!document.querySelector('#live-sec input, #live-sec textarea')`), l0);
+  await ev(`document.querySelector('#live-sec [data-c="live"]').click()`);
+  ok('실시간: 켜면 지도에 얹히고 요약에 받는 중이라고 나온다', await ready(`document.querySelector('#rtbox').innerText.includes('실시간 · 쇼핑 서버 받는 중')`, 25000), await text('#rtbox'));
+  ok('실시간: 켜져 있는 동안 패널에 상태와 끄는 단추가 나온다', await ready(`/켜져 있음/.test(document.querySelector('#live-sec').innerText) && /실시간 끄기/.test(document.querySelector('#live-sec').innerText)`, 8000), await text('#live-sec'));
+  await snap('16-live');
+  await ev(`document.querySelector('#live-sec [data-c="live"]').click()`);
+  ok('실시간: 끄면 꺼졌다고 나오고 마지막으로 받은 내용은 남는다', await ready(`document.querySelector('#rtbox').innerText.includes('실시간 꺼짐') && /요청 [0-9]/.test(document.querySelector('#rtbox').innerText)`, 25000) && (await text('#live-sec')).includes('실시간 켜기'), await text('#rtbox'));
+  await ev(`document.querySelector('#cfg [data-c="close"]').click()`); await sleep(300);
+  atlas('ingest', '--clear'); atlas('ingest', '--clear-trend'); await ev('__T.checkRuntime()'); await sleep(300);
+  if (await ev('__T.state.nav')){ await tap('#level .lvnav'); await sleep(300); }
+
   // 8) 자동 정렬로 되돌리기
   await tap('#level .lvnav'); await sleep(300);
   await tap('#trace [data-act="arrange-reset"]'); await sleep(400);

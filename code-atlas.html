@@ -1904,7 +1904,7 @@ async function call(name, body){          // 실패하면 서버가 알려 준 �
   } catch (e){ CFG.err = '로컬 서버에 닿지 않습니다. atlas.py open 이 실행 중인지 확인하세요.'; return null; }
 }
 async function refreshState(){ try { const r = await fetch('api/state', {cache:'no-store'}); if (r.ok) API.st = await r.json(); } catch (e){} }
-async function openConfig(view, kind){ if (!API.ok) return; await refreshState(); CFG.view = view || 'main'; CFG.err = CFG.msg = ''; CFG.inf = kind ? newInfra(kind) : null; CFG.aif = null; $('#cfg').hidden = false; renderConfig(); if (API.st.job.running) pollJob(); if (kind){ const n = $('#n-name'); if (n) n.focus(); } }
+async function openConfig(view, kind){ if (!API.ok) return; await refreshState(); CFG.view = view || 'main'; CFG.err = CFG.msg = ''; CFG.inf = kind ? newInfra(kind) : null; CFG.aif = null; $('#cfg').hidden = false; renderConfig(); if (API.st.job.running) pollJob(); pollLive(); if (kind){ const n = $('#n-name'); if (n) n.focus(); } }
 function closeConfig(){ $('#cfg').hidden = true; clearTimeout(CFG.timer); }
 function jobStatus(){
   const j = API.st.job, what = j.kind === 'ingest' ? '접속 로그 읽기' : '분석';
@@ -1996,6 +1996,21 @@ function snapForms(){
     CFG.aif = CFG.aif || {}; for (const k in cur) if (cur[k] != null) CFG.aif[k] = cur[k];
   }
 }
+/* 실시간: 설정 파일(runtime.live)에 적어 둔 명령을 돌려 읽는다. 화면에서는 켜고 끌 수만 있고, 무엇이 도는지 보여 준다 */
+function liveSection(){
+  const lv = (API.st && API.st.live) || {sources:[], log:[]}, n = lv.sources.length, can = lv.sources.some(x => !x.values);
+  const rows = lv.sources.map(x => `<div class="crow"><span class="nm">${esc(x.name)}${x.values ? ' · 값만 읽음' : ''}${x.instance ? ' · 받은 주소 ' + esc(x.instance) : ''}<small>${esc(x.command)}</small></span></div>`).join('');
+  return `<h3${lv.running ? ' style="color:var(--holo)"' : ''}>실시간 <em>${lv.running ? '켜져 있음' : n ? `설정에 적은 명령 ${n}개` : '설정에 명령을 적으면 켤 수 있습니다'}</em></h3>
+    ${lv.error ? `<div class="aibar err"><span>${esc(lv.error)}</span></div>` : ''}${rows}
+    ${can ? `<div class="acts" style="margin-top:8px"><button class="act" data-c="live" data-v="${lv.running ? 'off' : 'on'}">${lv.running ? '실시간 끄기' : '실시간 켜기'}</button></div>` : ''}
+    ${(lv.running || lv.rc) && lv.log.length ? `<pre class="log">${esc(lv.log.slice(-6).join('\n'))}</pre>` : ''}
+    <p class="note" style="margin-top:6px">${n ? '켜면 위 명령을 이 컴퓨터에서 돌려 그 출력을 따라 읽고, 최근 몇 분의 응답을 지도에 얹습니다. 명령이 끝나면 다시 잇습니다. ' : '기록을 어디서 끌어오는지는 환경마다 다르므로, 기록을 한 줄씩 내놓는 명령을 적어 두면 그것을 돌려 읽습니다. '}명령은 이 작업 공간의 <code>atlas.config.json</code> 에 <code>"runtime": {"live": [{"name": "…", "command": "…"}]}</code> 로 적습니다. 화면에서는 고칠 수 없습니다.</p>`;
+}
+function pollLive(){
+  clearTimeout(CFG.ltimer);
+  if ($('#cfg').hidden || !API.st.live || !API.st.live.running) return;
+  CFG.ltimer = setTimeout(async () => { await refreshState(); const box = $('#live-sec'); if (box) box.innerHTML = liveSection(); pollLive(); }, 3000);
+}
 function renderConfig(){
   const st = API.st, el = $('#cfgbox'), M = META || {};
   const sysName = id => { const y = st.systems.find(y => y.id === id) || (st.external || []).find(x => x.id === id) || (st.infra || []).find(n => n.id === id); return y ? y.name : id; };
@@ -2063,6 +2078,7 @@ function renderConfig(){
       <div class="cform" style="margin-top:10px"><input type="text" id="x-name" value="${esc(X.name || '')}" placeholder="이름 (예: 레거시 ERP)"><input type="text" id="x-hosts" value="${esc(X.hosts || '')}" placeholder="주소 (예: erp.example.com)" spellcheck="false">
         <input type="text" id="x-paths" value="${esc(X.paths || '')}" placeholder="경로 꼴 (예: /erp/**)" spellcheck="false"><input type="text" id="x-clients" value="${esc(X.clients || '')}" placeholder="클라이언트 이름 꼴 (예: Erp.*Client)" spellcheck="false"><button class="act" data-c="ext-add">레거시 등록</button></div>
       <p class="note" style="margin-top:6px">주소, 경로 꼴, 클라이언트 이름 가운데 하나만 적어도 됩니다. 우리 코드가 그쪽으로 보내는 요청이 지도에 선으로 나옵니다.</p></section>
+    <section id="live-sec">${liveSection()}</section>
     <section><h3>접속 로그 · 캡처 <em>실측 응답</em></h3>
       <div class="cform"><input type="file" id="log-file" accept=".har,.json,.jsonl,.log,.txt" aria-label="기록 파일 고르기" style="flex:1 1 220px"><input type="text" id="log-path" placeholder="또는 파일 경로 (예: /var/log/nginx/access.log)" spellcheck="false"></div>
       <div class="cform" style="margin-top:6px"><select id="log-from" aria-label="이 기록을 보낸 시스템"><option value="">보낸 쪽: 가리지 않음</option>${st.systems.map(y => `<option value="${esc(y.id)}">보낸 쪽: ${esc(y.name)}</option>`).join('')}</select>
@@ -2148,6 +2164,7 @@ function bindConfig(){
     else if (c === 'link-clear'){ if (await call('link', {from:t.dataset.from, to:t.dataset.to, mode:'drop'})) CFG.dirty = true; }
     else if (c === 'sync'){ CFG.dirty = false; await startJob('sync'); }
     else if (c === 'trend-clear'){ if (confirm('쌓아 둔 추이를 모두 지웁니다. 지도에 얹은 실측은 그대로 둡니다. 되돌릴 수 없습니다.') && await call('trend-clear', {})){ CFG.msg = '쌓아 둔 추이를 지웠습니다.'; await checkRuntime(); } }
+    else if (c === 'live'){ if (await call('live', {on:v === 'on'})){ CFG.msg = v === 'on' ? '실시간을 켰습니다. 지도에 곧 반영됩니다.' : '실시간을 껐습니다. 마지막으로 받은 내용은 지도에 남아 있습니다.'; setTimeout(checkRuntime, 1500); } }
     else if (c === 'ingest'){
       const file = (($('#log-file') || {}).files || [])[0], opt = {from:val('log-from') || '', instance:val('log-inst') || ''};
       if (!file) await startJob('ingest', {path:val('log-path'), ...opt});
@@ -2160,7 +2177,7 @@ function bindConfig(){
       }
     }
     if (CFG.ls) lastDir(CFG.ls.path);
-    const keep = CFG.err; await refreshState(); CFG.err = keep; renderConfig();
+    const keep = CFG.err; await refreshState(); CFG.err = keep; renderConfig(); pollLive();
     if (c.startsWith('ai-')){ await initAI(); renderTrace(); }      // AI 를 켜고 끈 것이 TRACE 에 바로 반영되게
     if (c === 'ext-from'){ const n = $('#x-name'); if (n) n.focus(); }
     if (c === 'n-new'){ const n = $('#n-name'); if (n) n.focus(); }
@@ -2271,10 +2288,20 @@ function applyRuntime(d){
           callers:d.callers && typeof d.callers === 'object' ? Object.entries(d.callers).map(([k,n]) => [SYS[k] ? SYS[k].name : '가리지 못함', +n || 0]) : null,
           steps:steps && steps.length ? steps : null, stepsTotal:+d.steps_total || 0, off:Array.isArray(d.off_hosts) ? d.off_hosts.filter(x => Array.isArray(x)).slice(0, 8) : [],
           insts:RT_RAW && RT_RAW.instances && typeof RT_RAW.instances === 'object' ? Object.keys(RT_RAW.instances).filter(k => k !== '?' && k !== '*').length : 0,
-          source:String(d.source||''), window:String(d.window||''), at:String(d.generated||'')};
+          source:String(d.source||''), window:String(d.window||''), at:String(d.generated||''),
+          live:d.live && typeof d.live === 'object' && Array.isArray(d.live.sources) ? {on:!!d.live.on, sources:d.live.sources.filter(x => x && typeof x === 'object').slice(0, 12).map(x => ({name:String(x.name||''), state:String(x.state||''), lines:+x.lines||0}))} : null};
   }
   if (state.cap){ capStop(); if (RT && RT.steps) state.cap.cur = null; else state.cap = null; computeFocus(); renderTrace(); }   // 기록이 바뀌면 따라가던 자리는 처음으로
   renderRuntime(); if (state.sel) renderInspector(); invalidate();
+}
+/* 실시간(ingest --live): 설정에 적은 명령을 돌려 읽는 중인지, 명령마다 받고 있는지. 적힌 지 오래됐으면 멈춘 것으로 본다(끄지 않고 죽은 경우) */
+const LIVE_TXT = {wait:'기다리는 중', up:'받는 중', retry:'다시 잇는 중', off:'꺼짐'}, LIVE_STALE = 30000;
+function liveLine(){
+  const L = RT && RT.live; if (!L) return '';
+  if (!L.on) return `<span class="lens" style="color:var(--ink-dim)">실시간 꺼짐 · 마지막으로 받은 내용</span><br>`;
+  const t = Date.parse(RT.at);
+  if (Number.isFinite(t) && Date.now() - t > LIVE_STALE) return `<b>실시간 멈춤</b> · ${esc(RT.at.slice(11, 19))} 뒤로 새로 적힌 것이 없습니다<br>`;
+  return `<span class="lens">실시간 · ${L.sources.map(x => `${esc(x.name)} ${x.state === 'retry' ? `<b>${LIVE_TXT.retry}</b>` : esc(LIVE_TXT[x.state] || x.state)}`).join(' · ')}</span><br>`;
 }
 function renderRuntime(){
   const el = $('#rtbox'); if (!el) return;
@@ -2285,7 +2312,7 @@ function renderRuntime(){
   }
   const bad = RT.list.reduce((a,x) => a + x.bad, 0), nb = RT.badUnits.length;
   const lens = state.inst && state.inst.narrow && state.inst.row ? state.inst.row : null;
-  el.innerHTML = `실측 응답 · ${esc(RT.source)} · ${esc(RT.window)}<br>${lens ? `<span class="lens">인스턴스 · ${esc(instLabel(lens))} 만 보는 중</span><br>` : ''}요청 ${RT.matched.toLocaleString()}건 · ${bad ? `<b>비정상 ${bad.toLocaleString()}건 · ${nb}곳</b>` : '<span class="ok">비정상 없음</span>'}<br>${bad ? `<span class="kinds">${esc(kindText(RT.kinds))}</span><br>` : ''}`
+  el.innerHTML = `실측 응답 · ${esc(RT.source)} · ${esc(RT.window)}<br>${liveLine()}${lens ? `<span class="lens">인스턴스 · ${esc(instLabel(lens))} 만 보는 중</span><br>` : ''}요청 ${RT.matched.toLocaleString()}건 · ${bad ? `<b>비정상 ${bad.toLocaleString()}건 · ${nb}곳</b>` : '<span class="ok">비정상 없음</span>'}<br>${bad ? `<span class="kinds">${esc(kindText(RT.kinds))}</span><br>` : ''}`
     + (RT.callers ? `부르는 쪽 · ${RT.callers.slice(0,4).map(([k,n]) => `${esc(k)} ${n.toLocaleString()}`).join(' · ')}${RT.callers.length > 4 ? ' …' : ''}<br>` : '')
     + tr + (lens ? `<button class="mini-act" data-act="inst-all" style="color:var(--trace);border-color:var(--trace)">전체 보기</button>` : '')
     + (RT.insts && !state.inst ? `<button class="mini-act" data-act="inst">인스턴스별로 보기 ${RT.insts}곳</button>` : '')
@@ -2748,7 +2775,7 @@ async function checkRuntime(){
   try {
     const r = await fetch('atlas-runtime.json', {cache:'no-store'});
     if (!r.ok){ if (RT_RAW){ RT_RAW = null; showRuntime(); } }
-    else { const d = await r.json(); if (!RT_RAW || d.generated !== RT_RAW.generated){ RT_RAW = d; showRuntime(); } }
+    else { const d = await r.json(); if (!RT_RAW || d.generated !== RT_RAW.generated){ RT_RAW = d; showRuntime(); } else if (RT && RT.live && RT.live.on) renderRuntime(); }      // 새로 적힌 것이 없으면 멈췄는지 다시 본다
   } catch (e){}
   await checkTrend();
   await checkValues();
