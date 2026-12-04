@@ -1180,6 +1180,16 @@ with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as src:
     finally:
         if live.poll() is None:
             live.kill()
+    edit(cfg, lambda d: d['runtime'].update(live=[dict(name='죽는 서버', command='kill -TERM $$'), dict(name='죽은 것을 알리는 서버', command='exit 143')]))
+    live = subprocess.Popen(me + ['ingest', '--live', '--every', '0.3'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        time.sleep(2.5)
+        live.send_signal(signal.SIGTERM)
+        out = live.communicate(timeout=15)[0]
+        check('실시간: 신호로 끝난 명령은 종료 코드 대신 어느 신호인지 알려 준다', "'죽는 서버' 명령이 끝났습니다(신호로 끝남: SIGTERM)" in out and "'죽은 것을 알리는 서버' 명령이 끝났습니다(종료 코드 143 · 신호로 끝난 듯함: SIGTERM)" in out and '-15' not in out, out)
+    finally:
+        if live.poll() is None:
+            live.kill()
     r = subprocess.run(me + ['ingest', '--live', '--watch'], capture_output=True, text=True)
     check('실시간: 폴더 지켜보기(--watch)와는 함께 쓰지 않는다', r.returncode != 0 and '--watch' in r.stdout + r.stderr, r.stdout + r.stderr)
     edit(cfg, lambda d: d['runtime'].update(live=[dict(name='값만', command='true', values=True)]))

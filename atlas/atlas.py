@@ -2679,6 +2679,19 @@ def ingest_files(cfg, args):
     procs, lstate = {}, {k: dict(name=s['name'], state='wait', n=0) for k, s in cmds.items()}
     say = lambda text: print(text, flush=True)             # 화면에서 켠 실시간은 출력이 파이프로 간다. 곧바로 보이게 밀어낸다
 
+    def ended_how(rc):
+        """명령이 어떻게 끝났는지를 사람이 읽을 말로. 신호로 죽었으면 종료 코드가 음수(-15)이거나, 셸이 대신 알리는 128+신호(143)로 온다."""
+        if rc is None:
+            return ''
+        sig = -rc if rc < 0 else rc - 128 if rc > 128 else 0
+        try:
+            name = signal.Signals(sig).name if sig else ''
+        except ValueError:
+            name = ''
+        if rc < 0:
+            return f'(신호로 끝남: {name or sig})'
+        return f'(종료 코드 {rc} · 신호로 끝난 듯함: {name})' if name else f'(종료 코드 {rc})'
+
     def run_command(p):
         """설정에 적은 명령을 돌려 표준 출력을 한 줄씩 읽는다. 명령이 끝나면 잠시 뒤 다시 돌린다."""
         src, st, tries = cmds[p], lstate[p], 0
@@ -2702,7 +2715,7 @@ def ingest_files(cfg, args):
             wait = LIVE_RETRY[min(tries, len(LIVE_RETRY) - 1)]
             st['state'], tries = 'retry', tries + 1
             if tries <= len(LIVE_RETRY):
-                say(f"  '{src['name']}' 명령이 끝났습니다" + (f'(종료 코드 {rc})' if rc is not None else '') + (f': {tail[-1][:200]}' if tail else '') + f'. {wait}초 뒤 다시 잇습니다.'
+                say(f"  '{src['name']}' 명령이 끝났습니다" + ended_how(rc) + (f': {tail[-1][:200]}' if tail else '') + f'. {wait}초 뒤 다시 잇습니다.'
                     + (f' 이후로는 {wait}초마다 조용히 다시 잇습니다.' if tries == len(LIVE_RETRY) else ''))
             stop.wait(wait)
 
