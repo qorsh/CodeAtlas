@@ -1180,6 +1180,16 @@ with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as src:
     finally:
         if live.poll() is None:
             live.kill()
+    edit(cfg, lambda d: d['runtime'].update(live=[dict(name='죽는 서버', command='kill -TERM $$'), dict(name='죽은 것을 알리는 서버', command='exit 143')]))
+    live = subprocess.Popen(me + ['ingest', '--live', '--every', '0.3'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        time.sleep(2.5)
+        live.send_signal(signal.SIGTERM)
+        out = live.communicate(timeout=15)[0]
+        check('실시간: 신호로 끝난 명령은 종료 코드 대신 어느 신호인지 알려 준다', "'죽는 서버' 명령이 끝났습니다(신호로 끝남: SIGTERM)" in out and "'죽은 것을 알리는 서버' 명령이 끝났습니다(종료 코드 143 · 신호로 끝난 듯함: SIGTERM)" in out and '-15' not in out, out)
+    finally:
+        if live.poll() is None:
+            live.kill()
     r = subprocess.run(me + ['ingest', '--live', '--watch'], capture_output=True, text=True)
     check('실시간: 폴더 지켜보기(--watch)와는 함께 쓰지 않는다', r.returncode != 0 and '--watch' in r.stdout + r.stderr, r.stdout + r.stderr)
     edit(cfg, lambda d: d['runtime'].update(live=[dict(name='값만', command='true', values=True)]))
@@ -1188,6 +1198,171 @@ with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as src:
     edit(cfg, lambda d: d['runtime'].update(live=[dict(name='x')]))
     r = subprocess.run(me + ['ingest', '--live'], capture_output=True, text=True)
     check('실시간: 명령이 빠진 줄은 몇 번째인지 알려 준다', r.returncode != 0 and '1번째' in r.stdout + r.stderr, r.stdout + r.stderr)
+
+# 19) 앱 로그: 접속 로그가 없는 서버도 앱 로그는 남긴다. 오류 줄의 스택 추적과 로그를 남긴 클래스로 지도의 유닛 · 메서드를 찾는다
+#   · 스택 추적은 가장 안쪽 원인(Caused by 의 마지막)에서 우리 코드의 첫 프레임이 자리다. 이름만 같은 남의 클래스는 잡지 않는다.
+#   · 남기는 것은 횟수 · 예외의 종류 · 줄 번호 · 시각뿐이다. 접속 로그의 실측과는 따로 둔다.
+print('앱 로그: 클래스 · 메서드로 지도에 얹기')
+with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as src:
+    import signal
+    import time
+    cfg = os.path.join(ws, 'atlas.config.json')
+    atlas(cfg, 'init', 'link-check-applog')
+    for name in ('shop', 'booking', 'backoffice'):
+        atlas(cfg, 'add', os.path.join(REPO, 'fixtures', name))
+    atlas(cfg, 'sync', '--no-fetch')
+    me = [sys.executable, os.path.join(REPO, 'atlas', 'atlas.py'), '--config', cfg]
+    run = lambda *a, **k: subprocess.run(me + list(a), capture_output=True, text=True, env={**os.environ, 'TZ': 'Asia/Seoul'}, **k)
+    apath, rpath = os.path.join(ws, 'atlas-applog.json'), os.path.join(ws, 'atlas-runtime.json')
+    adoc = lambda: json.load(open(apath, encoding='utf-8'))
+    place = lambda d=None: {(x['id'], x['m']): x for x in (d or adoc())['places']}
+
+    def write(name, text):
+        path = os.path.join(src, name)
+        open(path, 'w', encoding='utf-8').write(text)
+        return path
+
+    java = write('service.log', "\n".join([
+        '2026-12-01T10:00:00.100+09:00  INFO 71 --- [order-service] [nio-8080-exec-1] c.shop.order.OrderController             : 주문 접수 applog-secret-7',
+        '2026-12-01T10:00:01.200+09:00 ERROR 71 --- [order-service] [nio-8080-exec-1] c.shop.order.OrderController             : 주문 실패 card=applog-secret-7',
+        'com.shop.order.OrderFailedException: payment failed for applog-secret-7',
+        '\tat com.shop.order.OrderService.place(OrderService.java:26)',
+        '\tat com.shop.order.OrderController.create(OrderController.java:21)',
+        '\tat org.springframework.web.servlet.FrameworkServlet.service(FrameworkServlet.java:897)',
+        'Caused by: java.net.SocketTimeoutException: Read timed out',
+        '\tat java.base/sun.nio.ch.NioSocketImpl.timedRead(NioSocketImpl.java:288)',
+        '\tat org.other.PaymentClient.requestPayment(PaymentClient.java:12)',
+        '\tat com.shop.order.PaymentClient.requestPayment(PaymentClient.java:12)',
+        '\tat com.shop.order.OrderService.lambda$place$0(OrderService.java:25)',
+        '\t... 31 common frames omitted',
+        '2026-12-01T10:00:02.300+09:00 ERROR 71 --- [order-service] [nio-8080-exec-2] c.shop.order.OrderController             : 주문 실패',
+        'com.shop.order.OrderFailedException: payment failed',
+        '\tat com.shop.order.OrderService.place(OrderService.java:26)',
+        'Caused by: java.net.SocketTimeoutException: Read timed out',
+        '\tat com.shop.order.PaymentClient.requestPayment(PaymentClient.java:13)',
+        '2026-12-01T10:00:03.400+09:00  WARN 71 --- [order-service] [nio-8080-exec-3] c.shop.order.InventoryClient             : 재고 응답이 늦습니다',
+        '2026-12-01T10:00:04.500+09:00  WARN 71 --- [order-service] [   scheduling-1] com.zaxxer.hikari.pool.HikariPool        : clock leap detected',
+        '2026-12-01T10:00:05.600+09:00 ERROR 71 --- [order-service] [nio-8080-exec-4] o.s.web.servlet.DispatcherServlet        : 처리 실패',
+        'java.lang.IllegalStateException: boom',
+        '\tat org.other.OrderService.place(OrderService.java:26)',
+        '\tat org.springframework.web.servlet.DispatcherServlet.doDispatch(DispatcherServlet.java:1089)']) + '\n')
+    out = run('ingest', java, '--applog').stdout
+    d, p = adoc(), place()
+    pay = p.get(('order-service:PaymentClient', 'requestPayment'), {})
+    check('앱 로그: 스택 추적의 가장 안쪽 원인에서 우리 코드의 첫 프레임을 자리로 본다', pay.get('err') == 2 and pay.get('ex') == [['SocketTimeoutException', 2]] and pay.get('lines') == [[12, 1], [13, 1]]
+          and ('order-service:OrderService', 'place') not in p and ('order-service:OrderController', 'create') not in p, d['places'])
+    check('앱 로그: 스택 추적이 없으면 로그를 남긴 클래스가 자리다 (줄여 적힌 패키지도 알아본다)', p.get(('order-service:InventoryClient', ''), {}).get('warn') == 1 and '경고 1' in out, (d['places'], out))
+    check('앱 로그: 이름만 같은 남의 클래스와 라이브러리는 우리 것으로 잡지 않는다', d['matched'] == 3 and d['levels'] == dict(ERROR=3, WARN=2) and sorted(k for k, _ in d['unmatched']) == ['DispatcherServlet', 'HikariPool']
+          and '지도에서 찾지 못한 곳' in out, (d['matched'], d['levels'], d['unmatched'], out))
+    check('앱 로그: 오류와 경고만 세고, 처음과 마지막 시각을 적는다', d['events'] == 5 and d['lines'] == 23 and pay.get('first') == '2026-12-01T10:00:01' and pay.get('last') == '2026-12-01T10:00:02', (d['events'], d['lines'], pay))
+    check('앱 로그: 메시지는 남기지 않는다', 'applog-secret-7' not in open(apath, encoding='utf-8').read() and 'payment failed' not in open(apath, encoding='utf-8').read() and 'applog-secret-7' not in out)
+
+    plain = write('service.log.2026-11-30-10-0.log', "\n".join([
+        '10:15:00.001 INFO OrderController [create 21] [http-nio-8080-exec-1] 주문 접수',
+        '10:15:00.120 ERROR OrderService [place 26] [http-nio-8080-exec-1] 결제 실패',
+        '10:15:01.300 ERROR OrderService [nosuch 27] [http-nio-8080-exec-2] 결제 실패',
+        '10:15:02.300 WARN PaymentClient [requestPayment 12] [http-nio-8080-exec-2] 응답 지연',
+        '10:15:02.400 WARN PaymentClient [send 8] [http-nio-8080-exec-2] 응답 지연',
+        '10:15:03.000 ERROR Unknown [x 1] [main] 모르는 클래스']) + '\n')
+    out = run('ingest', plain, '--applog').stdout
+    d, p = adoc(), place()
+    check('앱 로그: "클래스 [메서드 줄]" 꼴의 로그에서 메서드와 줄을 읽는다 (메서드 이름이 틀려도 줄로 찾는다)', p.get(('order-service:OrderService', 'place'), {}).get('err') == 2
+          and p[('order-service:OrderService', 'place')]['lines'] == [[26, 1], [27, 1]], d['places'])
+    check('앱 로그: 시각만 찍힌 줄의 날짜는 파일 이름에서 읽는다', p.get(('order-service:OrderService', 'place'), {}).get('first') == '2026-11-30T10:15:00', p.get(('order-service:OrderService', 'place')))
+    check('앱 로그: 같은 이름의 클래스가 여러 시스템에 있으면 그 메서드를 가진 쪽을 고른다', p.get(('order-service:PaymentClient', 'requestPayment'), {}).get('warn') == 1, d['places'])
+    check('앱 로그: 메서드와 줄로도 가리지 못하면 고르지 않고 알려 준다', ('order-service:PaymentClient', '') not in p and ('booking-server:PaymentClient', '') not in p and ['PaymentClient', 1] in d['unmatched'] and '--system' in out, (d['places'], d['unmatched'], out))
+    run('ingest', plain, '--applog', '--system', 'order-service')
+    p = place()
+    check('앱 로그: --system 으로 그 로그를 남긴 시스템을 알려 주면 고른다', p.get(('order-service:PaymentClient', ''), {}).get('warn') == 1 and adoc()['matched'] == 4, adoc()['places'])
+    r = run('ingest', plain, '--applog', '--system', '없는 시스템')
+    check('앱 로그: 모르는 시스템을 주면 있는 시스템을 알려 준다', r.returncode != 0 and 'order-service' in r.stdout + r.stderr, r.stdout + r.stderr)
+
+    py = write('booking.log', "\n".join([
+        '2026-12-01 09:00:00,120 ERROR [app.routes] 예약 실패',
+        'Traceback (most recent call last):',
+        '  File "/srv/booking/booking-server/app/routes.py", line 27, in create_booking',
+        '    PaymentClient().charge(body)',
+        '  File "/srv/booking/booking-server/app/payment_client.py", line 10, in charge',
+        '    raise TimeoutError("payment timeout")',
+        'TimeoutError: payment timeout',
+        '2026-12-01 09:00:01,000 ERROR [web] 화면 오류',
+        'TypeError: Cannot read properties of undefined',
+        '    at createBooking (/app/booking-web/src/api.ts:12:9)',
+        '    at processTicksAndRejections (node:internal/process/task_queues:95:5)',
+        '2026-12-01 09:00:02,000 ERROR [web] 화면 오류',
+        'TypeError: x is undefined',
+        '    at fetchOrder (src/api.ts:3:1)']) + '\n')
+    run('ingest', py, '--applog')
+    d, p = adoc(), place()
+    check('앱 로그: 파이썬의 스택 추적은 맨 끝 프레임이 가장 안쪽이다', p.get(('booking-server:PaymentClient', 'charge'), {}).get('ex') == [['TimeoutError', 1]] and ('booking-server:routes', 'create_booking') not in p, d['places'])
+    check('앱 로그: 자바스크립트의 프레임은 파일 경로의 끝이 맞는 유닛으로 찾는다', p.get(('booking-web:api', 'createBooking'), {}).get('lines') == [[12, 1]], d['places'])
+    check('앱 로그: 경로의 끝이 여러 시스템의 파일과 똑같이 맞으면 고르지 않는다', d['matched'] == 2 and ['api.ts', 1] in d['unmatched'], (d['matched'], d['unmatched']))
+
+    js = write('app.jsonl', "\n".join(json.dumps(x) for x in [
+        {'@timestamp': '2026-12-01T11:00:00.000+09:00', 'level': 'ERROR', 'logger_name': 'com.shop.order.OrderController', 'message': 'applog-secret-7',
+         'stack_trace': 'java.lang.IllegalArgumentException: bad sku\n\tat com.shop.order.OrderService.find(OrderService.java:18)\n\tat com.shop.order.OrderController.find(OrderController.java:16)'},
+        {'@timestamp': '2026-12-01T11:00:01.000+09:00', 'level': 'WARN', 'logger_name': 'com.shop.order.InventoryClient', 'message': 'slow', 'caller_method_name': 'reserve', 'caller_line_number': 12},
+        {'@timestamp': '2026-12-01T11:00:02.000+09:00', 'level': 'INFO', 'logger_name': 'com.shop.order.OrderController', 'message': 'ok'}]) + '\n')
+    run('ingest', js, '--applog')
+    p = place()
+    check('앱 로그: JSON 한 줄로 남긴 로그도 읽는다 (스택 추적 · 남긴 곳의 메서드와 줄)', p.get(('order-service:OrderService', 'find'), {}).get('ex') == [['IllegalArgumentException', 1]]
+          and p.get(('order-service:InventoryClient', 'reserve'), {}).get('lines') == [[12, 1]] and adoc()['events'] == 2, adoc()['places'])
+    odd = write('odd.log', '[E] 2026-12-01 12:00:00 |OrderService|place|26| 실패\n[I] 2026-12-01 12:00:01 |OrderService|find|18| 조회\n')
+    run('ingest', odd, '--applog', '--regex', r'^\[(?P<lv>[EWI])\] (?P<time>\S+ \S+) \|(?P<cls>\w+)\|(?P<method>\w+)\|(?P<line>\d+)\|')
+    bad = run('ingest', odd, '--applog', '--regex', r'^\[E\] (?P<time>\S+ \S+) \|(?P<cls>\w+)\|(?P<method>\w+)\|(?P<line>\d+)\|(?P<level>)')
+    run('ingest', odd, '--applog', '--regex', r'^\[(?:E(?P<level>)|[WI])\] (?P<time>\S+ \S+) \|(?P<cls>\w+)\|(?P<method>\w+)\|(?P<line>\d+)\|')
+    check('앱 로그: 알아보지 못하는 꼴은 글자꼴(--regex)로 알려 준다 (level 이 있어야 사건의 첫 줄이다)', bad.returncode == 0 and adoc()['events'] == 0, (bad.stdout, adoc()))
+    run('ingest', odd, '--applog', '--regex', r'^\[(?P<level>E)RROR\]|^\[E\] (?P<time>\S+ \S+) \|(?P<cls>\w+)\|(?P<method>\w+)\|(?P<line>\d+)\|')
+    odd2 = write('odd2.log', 'ERROR|2026-12-01 12:00:00|OrderService|place|26|실패\nINFO|2026-12-01 12:00:01|OrderService|find|18|조회\n')
+    run('ingest', odd2, '--applog', '--regex', r'^(?P<level>\w+)\|(?P<time>[^|]+)\|(?P<cls>\w+)\|(?P<method>\w+)\|(?P<line>\d+)\|')
+    p = place()
+    check('앱 로그: 글자꼴로 알려 준 칸(level · time · cls · method · line)을 읽는다', p.get(('order-service:OrderService', 'place'), {}).get('err') == 1 and p[('order-service:OrderService', 'place')]['first'] == '2026-12-01T12:00:00' and adoc()['events'] == 1, adoc()['places'])
+
+    atlas(cfg, 'ingest', os.path.join(REPO, 'fixtures', 'shop', 'logs', 'access-nginx.txt'))
+    before = open(rpath, encoding='utf-8').read()
+    run('ingest', java, '--applog')
+    check('앱 로그: 접속 로그의 실측과 따로 둔다 (한쪽을 읽어도 다른 쪽은 그대로다)', open(rpath, encoding='utf-8').read() == before and adoc()['matched'] == 3)
+    atlas(cfg, 'ingest', os.path.join(REPO, 'fixtures', 'shop', 'logs', 'access-nginx.txt'))
+    check('앱 로그: 접속 로그를 다시 읽어도 앱 로그의 오류는 남는다', os.path.exists(apath) and adoc()['matched'] == 3)
+    atlas(cfg, 'site')
+    check('앱 로그: 공유용 폴더에 함께 내보낸다', os.path.exists(os.path.join(ws, 'site', 'atlas-applog.json')))
+    before = open(rpath, encoding='utf-8').read()
+    r = run('ingest', '-', '--applog', '--follow', '--every', '0.2', input=open(java, encoding='utf-8').read())
+    check('앱 로그: 따라 읽을 때도 사건으로 묶어 자리를 찾고, 접속 로그의 실측은 건드리지 않는다', r.returncode == 0 and '지도에 맞은 것 3건' in r.stdout and adoc()['source'] == '표준 입력' and adoc()['window'].startswith('최근')
+          and place().get(('order-service:PaymentClient', 'requestPayment'), {}).get('err') == 2 and open(rpath, encoding='utf-8').read() == before, (r.stdout, r.stderr))
+    r = run('ingest', src, '--applog')
+    check('앱 로그: 기록 폴더와는 함께 쓰지 않는다', r.returncode != 0 and '--applog' in r.stdout + r.stderr, r.stdout + r.stderr)
+
+    import shlex
+    feed = write('feed.py', "import sys, time\nsys.stdout.write(open(sys.argv[1], encoding='utf-8').read())\nsys.stdout.flush()\nwhile True:\n    time.sleep(1)\n")
+    command = lambda path: ' '.join(shlex.quote(x) for x in (sys.executable, feed, path))
+    edit(cfg, lambda c: c.setdefault('runtime', {}).update(live=[dict(name='주문 서버', command=command(os.path.join(REPO, 'fixtures', 'shop', 'logs', 'access-nginx.txt'))),
+                                                                  dict(name='주문 서버 앱 로그', command=command(plain), applog=True, system='order-service')]))
+    atlas(cfg, 'ingest', '--clear')
+    check('앱 로그: --clear 는 앱 로그의 오류도 함께 지운다', not os.path.exists(apath) and not os.path.exists(rpath))
+    live = subprocess.Popen(me + ['ingest', '--live', '--every', '0.3', '--window', '120'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        ok = False
+        for _ in range(100):
+            time.sleep(0.2)
+            try:
+                ok = adoc()['matched'] == 4 and json.load(open(rpath, encoding='utf-8'))['total'] > 100
+            except (OSError, ValueError, KeyError):
+                ok = False
+            if ok:
+                break
+        d, rd = adoc() if ok else {}, json.load(open(rpath, encoding='utf-8')) if ok else {}
+        check('앱 로그: 실시간에서는 applog 를 켠 명령만 앱 로그로 읽고 나머지는 접속 로그로 읽는다', ok and d['source'] == '주문 서버 앱 로그' and rd['source'] == '주문 서버'
+              and place(d).get(('order-service:PaymentClient', 'requestPayment'), {}).get('warn') == 1 and [x['name'] for x in d['live']['sources']] == ['주문 서버', '주문 서버 앱 로그'] and d['live']['on'], (d, rd.get('source')))
+        live.send_signal(signal.SIGTERM)
+        live.communicate(timeout=15)
+        check('앱 로그: 실시간을 끄면 앱 로그 쪽에도 꺼졌다고 적어 둔다', adoc()['live']['on'] is False and adoc()['matched'] == 4, adoc().get('live'))
+    finally:
+        if live.poll() is None:
+            live.kill()
+    edit(cfg, lambda c: c['runtime'].update(live=[dict(name='x', command='true', applog=True, values=True)]))
+    r = run('ingest', '--live')
+    check('앱 로그: 값만 읽기와 앱 로그를 한 명령에 함께 켜면 받지 않는다', r.returncode != 0 and 'applog' in r.stdout + r.stderr, r.stdout + r.stderr)
 
 print('실패 %d건: %s' % (len(fails), ', '.join(fails)) if fails else '통과')
 sys.exit(1 if fails else 0)

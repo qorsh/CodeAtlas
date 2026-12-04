@@ -447,7 +447,7 @@ with tempfile.TemporaryDirectory() as ws:
     command = f'cat {line}; sleep 600 & echo $! > {shlex.quote(mark)}; wait'
     set_live([dict(name='쇼핑 서버', command=command)])
     lv = req('api/state')[1]['live']
-    check('실시간: 설정에 적어 둔 명령을 무엇이 돌지 알 수 있게 보여 준다', lv['sources'] == [dict(name='쇼핑 서버', command=command, instance='', values=False)] and not lv['running'], lv)
+    check('실시간: 설정에 적어 둔 명령을 무엇이 돌지 알 수 있게 보여 준다', lv['sources'] == [dict(name='쇼핑 서버', command=command, instance='', values=False, applog=False, system='')] and not lv['running'], lv)
     check('실시간: 토큰이 없으면 켜지 못한다', req('api/live', dict(on=True))[0] == 403 and not req('api/state')[1]['live']['running'])
     code, out = post('live', dict(on=True, command='touch ' + shlex.quote(os.path.join(ws, 'pwned')), sources=[dict(name='x', command='touch ' + shlex.quote(os.path.join(ws, 'pwned')))]))
     on = until(lambda: rdoc()['live']['on'] and rdoc()['total'] > 100 and os.path.getsize(mark) > 0)
@@ -468,6 +468,19 @@ with tempfile.TemporaryDirectory() as ws:
     httpd.stop_live()
     check('실시간: 서버를 내릴 때 켜 둔 실시간도 함께 끈다', pid2 != pid and until(lambda: not alive(pid2), 8) and not req('api/state')[1]['live']['running'], pid2)
     set_live([])
+
+    print('앱 로그: 화면에 내주기')
+    afile = os.path.join(ws, 'atlas-applog.json')
+    check('앱 로그: 읽힌 적이 없으면 내줄 것이 없다', status('atlas-applog.json') == 404)
+    json.dump(dict(generated='2026-12-01T10:00:00.000', source='service.log', window='3건', lines=9, events=3, levels=dict(ERROR=2, WARN=1), matched=3, unmatched=[],
+                   places=[dict(id='order-service:PaymentClient', m='requestPayment', n=2, err=2, warn=0, ex=[['SocketTimeoutException', 2]], lines=[[12, 2]], first='', last='')]), open(afile, 'w', encoding='utf-8'), ensure_ascii=False)
+    code, served = req('atlas-applog.json')
+    check('앱 로그: 오류가 남은 자리를 화면 쪽 주소로 내준다', code == 200 and served['places'][0]['id'] == 'order-service:PaymentClient', (code, served))
+    set_live([dict(name='주문 서버 앱 로그', command='true', applog=True, system='order-service')])
+    lv = req('api/state')[1]['live']
+    check('앱 로그: 실시간 명령이 앱 로그인지와 어느 시스템의 것인지를 화면에 알려 준다', lv['sources'] == [dict(name='주문 서버 앱 로그', command='true', instance='', values=False, applog=True, system='order-service')], lv)
+    set_live([])
+    os.remove(afile)
 
     mock.shutdown()
     httpd.shutdown()

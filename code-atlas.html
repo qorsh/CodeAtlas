@@ -874,11 +874,11 @@ function draw(now){
           const m = u.m[i], y = u.y + CH + i*MR;
           const on = sm && sm.u === u.i && sm.m === i, tr = u.tstep && u.tstep.has(i);
           if (on || tr){ ctx.fillStyle = rgba(TRACE, on ? 0.32 : 0.2); ctx.fillRect(u.x+3, y+2, u.w-6, MR-1); }
-          const hotRt = rtOn && m.rt && m.rt.bad;
+          const hotLg = show.rt && LG && m.lg ? m.lg : null, hotRt = (rtOn && m.rt && m.rt.bad) || (hotLg && hotLg.err);
           if (hotRt){ ctx.fillStyle = rgba(RED, 0.14 + 0.24*pulse); ctx.fillRect(u.x+3, y+2, u.w-6, MR-1); }
           if (m.st && m.st.some(c => c[0] >= 400)){ ctx.fillStyle = RED; ctx.fillRect(u.x+u.w-5, y+4, 2.5, MR-7); }
           const nameW = Math.min((m.n.length + 2)*6.5, u.w*0.4), rightMax = hotRt ? u.w - 28 - nameW : 140;
-          const right = fit((hotRt ? badText(m.rt, RT.from) + ' · ' : '') + (m.route || `L${m.l}`), rightMax, 10.5, 0.6);
+          const right = fit((rtOn && m.rt && m.rt.bad ? badText(m.rt, RT.from) + ' · ' : '') + (hotLg ? '로그 ' + lgText(hotLg) + ' · ' : '') + (m.route || `L${m.l}`), rightMax, 10.5, 0.6);
           ctx.fillStyle = m.route || m.h ? '#FFD166' : m.db ? '#D7A6FF' : '#BFE9F8';
           ctx.fillText(fit(m.n + (m.k ? '' : '()'), u.w - 30 - Math.min(right.length, hotRt ? 40 : 22)*6.3, 10.5, 0.6), u.x+12, y+12.5);
           ctx.fillStyle = hotRt ? '#FF7A88' : m.route ? '#FFD166' : '#4F7F95'; ctx.textAlign = 'right';
@@ -990,10 +990,12 @@ function drawAlarms(now, pulse){
       if (label) labels.push([x - 2, y - 21, label, RED]);
     }
   };
+  const lgTag = u => u.lg ? ('로그 ' + lgText(u.lg) + (u.lg.ex.size ? ' ' + lgEx(u.lg.ex, 1) : '')) : '';
   if (RT && show.rt) for (const u of RT.badUnits){
     const by = {none:new Map(), srv:new Map(), req:new Map()}; for (const x of u.rt.routes) for (const [c,n] of x.codes) if (isBad(c, RT.from)){ const m = by[errKind(c)]; m.set(c, (m.get(c) || 0) + n); }
-    neon(SX(u.x), SY(u.y), u.w*z, u.h*z, `${u.name} · ` + KIND_ORDER.filter(k => by[k].size).map(k => (k === 'none' ? '' : EKIND[k][0] + ' ') + [...by[k]].map(([c,n]) => `${codeName(c)}×${n}`).join(' ')).join(' · '), kindColor(u.rt.kinds));
+    neon(SX(u.x), SY(u.y), u.w*z, u.h*z, `${u.name} · ` + KIND_ORDER.filter(k => by[k].size).map(k => (k === 'none' ? '' : EKIND[k][0] + ' ') + [...by[k]].map(([c,n]) => `${codeName(c)}×${n}`).join(' ')).join(' · ') + (LG && u.lg ? ' · ' + lgTag(u) : ''), kindColor(u.rt.kinds));
   }
+  if (LG && show.rt) for (const u of LG.units) if (!(RT && u.rt && u.rt.bad)) neon(SX(u.x), SY(u.y), u.w*z, u.h*z, `${u.name} · ${lgTag(u)}`, u.lg.err ? RED : AMBER);      // 앱 로그에 오류가 남은 유닛(실측으로 이미 표시한 것은 그 이름표에 붙였다)
   if (state.sel && state.sel.m != null) for (const x of selExits()){
     const u = UNITS[x.u], rows = z >= 0.74 && x.mi < MAXM; if (!rows && x.u === state.sel.u) continue;
     const r = rows ? memberRect(u, x.mi) : u; neon(SX(r.x), SY(r.y), r.w*z, r.h*z, rows || x.u === state.sel.u ? '' : `${x.code} ${u.name}`);
@@ -1317,6 +1319,7 @@ function unitCard(u, maxM, kw){
     if (m.db) ex.push('DB→ ' + m.db.map(([t,op]) => `#${t} ${UNITS[t].name}(${op === 'w' ? '쓰기' : '읽기'})`).join(', '));
     if (m.lit) ex.push('문자열: ' + m.lit.slice(0,6).join(' | '));
     if (m.open) ex.push('분석 범위 안에 호출자 없음');
+    if (m.lg && LG) ex.push('앱 로그: ' + lgText(m.lg) + (m.lg.ex.length ? ' · 예외 ' + lgEx(m.lg.ex, 3) : ''));
     if (m.rt && RT) ex.push('실측 응답: ' + m.rt.codes.map(([c,n]) => `${codeName(c)}×${n}`).join(' ') + (m.rt.bad ? ` (오류: ${kindText(m.rt.kinds)})` : ''));
     { const tr = trendOf(u.i, mi); if (tr && tr.ch.length) ex.push('추이: ' + tr.ch.slice(0, 3).map(trendText).join(' / ')); }
     if (ex.length) s += `\n      ${ex.join(' ; ')}`;
@@ -1709,6 +1712,7 @@ function renderInspector(){
   <div class="side-body">
     <section><p class="path"><span class="badge" style="color:${K[3]}">${K[0]}</span> ${u.file ? `${esc(u.file)}:${u.line} · ${u.loc}줄` : u.kind === 'infra' ? '요청이 서버 코드에 닿기 전에 거치는 곳' : '저장소 밖의 서비스'}${u.conf ? ` · ${u.conf.slice(0,4).map(esc).join(', ')}` : ''}</p></section>
     ${infraSec || roleSec}${CHG ? chgUnitSec(u) : ''}
+    ${lgUnitSec(u)}
     ${u.rt && RT ? `<section><h3>실측 응답 <em>${esc(RT.source)} · ${esc(RT.window)}</em></h3><div class="xlink">${u.rt.routes.map(x => `<button class="xrow" data-u="${u.i}" data-um="${x.mi}" style="--c:${x.bad ? RED : OKC}"><span class="k">${x.bad ? '비정상' : '정상'}</span><span class="n">${esc(x.route)}<span class="r codes">${codeChips(x.codes, RT.from)}${x.p95 ? `<span class="code">p95 ${x.p95}ms</span>` : ''}</span></span></button>`).join('')}</div></section>` : ''}
     ${lits.length ? `<section><h3>화면 문구·오류 코드 <em>코드 속 문자열</em></h3><div class="lits">${lits.map(t => `<span class="lit">${esc(t)}</span>`).join('')}</div></section>` : ''}
     ${xr ? `<section><h3>시스템을 넘는 연결</h3><div class="xlink">${xr}</div></section>` : ''}
@@ -1735,7 +1739,8 @@ function handoffText(u, mi){
     if (x.by) L.push('  부른 쪽: ' + x.by.map(b => `${b.who ? SYS[b.who].name : '가리지 못한 요청'} ${b.n}건${b.bad ? ` (${badCodes(b.codes)})` : ''}`).join(' · '));
     if (x.at) L.push('  받은 주소: ' + x.at.map(a => `${instLabel(a)} ${a.n}건${a.bad ? ` (${badCodes(a.codes)})` : ''}`).join(' · '));
     if (x.bad) for (const k of KIND_ORDER) if (x.kinds[k]) L.push(`  ${EKIND[k][0]}: ${EKIND[k][1]}`);
-  } else L.push('실측: 이 API 의 접속 기록은 없습니다.');
+  } else if (m.route) L.push('실측: 이 API 의 접속 기록은 없습니다.');
+  if (m.lg && LG) L.push(`앱 로그: ${LG.source} · ${LG.window} · ${lgText(m.lg)}${m.lg.ex.length ? ' · 예외 ' + lgEx(m.lg.ex, 3) : ''}${m.lg.lines.length ? ' · 줄 ' + m.lg.lines.slice(0,3).map(l => l[0]).join(', ') : ''}`);
   const tr = trendOf(u.i, mi);
   if (tr && tr.ch.length){ L.push(`추이 (쌓아 둔 기록 ${tLabel(TREND.first)} ~ ${tLabel(TREND.last)}, 오류/요청):`); for (const c of tr.ch) L.push('  ' + trendText(c)); }
   L.push(...chgLines(u, mi, tr));
@@ -1788,8 +1793,8 @@ function memberDetail(u, m){
     ${callers ? `<div><h3>이 메서드를 부르는 곳</h3><div class="chips">${callers}</div></div>` : ''}
     ${calls ? `<div><h3>이 메서드가 부르는 곳</h3><div class="chips">${calls}</div></div>` : ''}
     ${db ? `<div><h3>건드리는 테이블</h3><div class="chips">${db}</div></div>` : ''}
-    ${rtm}${valsBlock(u.i, u.m.indexOf(m))}${trendBlock(u.i, u.m.indexOf(m))}${chgBlock(u.i, u.m.indexOf(m))}${exits}
-    ${m.route || m.rt ? `<div><div class="acts"><button class="mini-act" style="margin-left:0" data-act="handoff">${state.sel && state.sel.handoff ? '전달용 글 닫기' : '전달용 글'}</button>${state.sel && state.sel.handoff ? `<button class="mini-act" style="margin-left:6px" data-act="copy-pre">복사</button>` : ''}</div>${state.sel && state.sel.handoff ? `<pre class="copyable">${esc(handoffText(u, u.m.indexOf(m)))}</pre>` : ''}</div>` : ''}
+    ${rtm}${lgMethodBlock(m)}${valsBlock(u.i, u.m.indexOf(m))}${trendBlock(u.i, u.m.indexOf(m))}${chgBlock(u.i, u.m.indexOf(m))}${exits}
+    ${m.route || m.rt || m.lg ? `<div><div class="acts"><button class="mini-act" style="margin-left:0" data-act="handoff">${state.sel && state.sel.handoff ? '전달용 글 닫기' : '전달용 글'}</button>${state.sel && state.sel.handoff ? `<button class="mini-act" style="margin-left:6px" data-act="copy-pre">복사</button>` : ''}</div>${state.sel && state.sel.handoff ? `<pre class="copyable">${esc(handoffText(u, u.m.indexOf(m)))}</pre>` : ''}</div>` : ''}
     ${m.k === 'inst' ? `<p class="note">이 주소로 가는 호출은 뒤에 있는 서버로 이어집니다.</p>` : !http && !callers && !calls && !db && !m.open && !exits ? `<p class="note">정적 분석으로 잡힌 호출 관계가 없습니다.</p>` : ''}</div>`;
 }
 function selectUnit(ui, mi=null, fly=false){
@@ -1999,7 +2004,7 @@ function snapForms(){
 /* 실시간: 설정 파일(runtime.live)에 적어 둔 명령을 돌려 읽는다. 화면에서는 켜고 끌 수만 있고, 무엇이 도는지 보여 준다 */
 function liveSection(){
   const lv = (API.st && API.st.live) || {sources:[], log:[]}, n = lv.sources.length, can = lv.sources.some(x => !x.values);
-  const rows = lv.sources.map(x => `<div class="crow"><span class="nm">${esc(x.name)}${x.values ? ' · 값만 읽음' : ''}${x.instance ? ' · 받은 주소 ' + esc(x.instance) : ''}<small>${esc(x.command)}</small></span></div>`).join('');
+  const rows = lv.sources.map(x => `<div class="crow"><span class="nm">${esc(x.name)}${x.values ? ' · 값만 읽음' : ''}${x.applog ? ' · 앱 로그' + (x.system ? ' (' + esc(x.system) + ')' : '') : ''}${x.instance ? ' · 받은 주소 ' + esc(x.instance) : ''}<small>${esc(x.command)}</small></span></div>`).join('');
   return `<h3${lv.running ? ' style="color:var(--holo)"' : ''}>실시간 <em>${lv.running ? '켜져 있음' : n ? `설정에 적은 명령 ${n}개` : '설정에 명령을 적으면 켤 수 있습니다'}</em></h3>
     ${lv.error ? `<div class="aibar err"><span>${esc(lv.error)}</span></div>` : ''}${rows}
     ${can ? `<div class="acts" style="margin-top:8px"><button class="act" data-c="live" data-v="${lv.running ? 'off' : 'on'}">${lv.running ? '실시간 끄기' : '실시간 켜기'}</button></div>` : ''}
@@ -2236,6 +2241,48 @@ function responseExits(ui, mi){
   }
   return out;
 }
+/* ───────────── 앱 로그: 오류와 경고가 남은 자리(atlas-applog.json). 접속 로그의 실측과 따로 온다 ─────────────
+   ingest --applog 가 스택 추적과 로그를 남긴 클래스로 유닛 · 메서드를 찾아 횟수, 예외의 종류, 줄 번호를 적어 둔 것이다. 메시지는 들어 있지 않다. */
+let LG = null, LG_RAW = null;
+function applyAppLog(d){
+  for (const u of UNITS){ u.lg = null; for (const m of u.m) m.lg = null; }
+  LG = null;
+  if (d && Array.isArray(d.places) && SCALE === 1){
+    const list = [], units = [], pairs = a => (Array.isArray(a) ? a : []).filter(x => Array.isArray(x)).map(x => [String(x[0]), +x[1] || 0]);
+    for (const p of d.places){
+      const u = byId.get(p.id); if (!u) continue;
+      const mi = p.m ? u.m.findIndex(m => m.n === p.m) : -1;
+      const x = {u:u.i, mi:mi >= 0 ? mi : null, n:+p.n || 0, err:+p.err || 0, warn:+p.warn || 0, ex:pairs(p.ex), lines:pairs(p.lines), first:String(p.first || ''), last:String(p.last || '')};
+      if (!x.n) continue;
+      if (mi >= 0) u.m[mi].lg = x;
+      if (!u.lg){ u.lg = {n:0, err:0, warn:0, places:[], ex:new Map()}; units.push(u); }
+      u.lg.n += x.n; u.lg.err += x.err; u.lg.warn += x.warn; u.lg.places.push(x); for (const [k,n] of x.ex) u.lg.ex.set(k, (u.lg.ex.get(k) || 0) + n);
+      list.push(x);
+    }
+    const L = d.live && typeof d.live === 'object' && Array.isArray(d.live.sources) ? {on:!!d.live.on, sources:d.live.sources.filter(x => x && typeof x === 'object').slice(0, 12).map(x => ({name:String(x.name||''), state:String(x.state||'')}))} : null;
+    LG = {list:list.sort((a,b) => b.err-a.err || b.n-a.n), units:units.sort((a,b) => b.lg.err-a.lg.err || b.lg.n-a.lg.n), err:+(d.levels || {}).ERROR || 0, warn:+(d.levels || {}).WARN || 0, matched:+d.matched || 0,
+          unmatched:pairs(d.unmatched), source:String(d.source || ''), window:String(d.window || ''), at:String(d.generated || ''), live:L};
+  }
+  renderRuntime(); if (state.sel) renderInspector(); invalidate();
+}
+const lgText = x => [x.err ? `오류 ${x.err.toLocaleString()}` : '', x.warn ? `경고 ${x.warn.toLocaleString()}` : ''].filter(Boolean).join(' · ');
+const lgEx = (ex, k=2) => [...ex].slice(0, k).map(([e,n]) => `${e}×${n}`).join(' ');
+const lgWhen = x => x.last ? (x.first && x.first !== x.last ? `${x.first.slice(5,16).replace('T',' ')} ~ ${x.last.slice(11,16)}` : x.last.slice(5,16).replace('T',' ')) : '';
+function showAppLog(){
+  if (!LG || !LG.list.length) return;
+  const list = LG.list.slice(0, 60).map(x => ({u:x.u, m:x.mi, s:x.n, why:[lgText(x), ...(x.ex.length ? [lgEx(x.ex, 3)] : []), ...(x.lines.length ? ['줄 ' + x.lines.slice(0,3).map(l => l[0]).join(' · ')] : []), ...(lgWhen(x) ? [lgWhen(x)] : [])]}));
+  cancelAI(); state.trace = null; state.impact = null; state.sel = null; state.edge = null;
+  state.hits = {q:'앱 로그에 오류가 남은 곳', kind:'앱 로그', note:`${LG.source} · ${LG.window} 의 앱 로그에서 오류나 경고를 남긴 코드입니다. 스택 추적이 있으면 가장 안쪽 원인에서 우리 코드의 첫 자리를, 없으면 로그를 남긴 클래스를 짚습니다. 횟수 · 예외의 종류 · 줄 번호만 읽고 메시지는 읽지 않습니다.${LG.unmatched.length ? ` 지도에서 찾지 못한 곳: ${LG.unmatched.slice(0,5).map(([k,n]) => `${k} ${n}건`).join(', ')}.` : ''}`, list, units:new Set(list.map(x => x.u)), edges:new Set()};
+  computeFocus(); renderTrace(); renderInspector(); $('#qclear').hidden = false; fitUnits(list.map(x => x.u), 0.5);
+}
+function lgUnitSec(u){
+  if (!u.lg || !LG) return '';
+  return `<section><h3>앱 로그 <em>${esc(LG.source)} · ${esc(LG.window)}</em></h3><div class="xlink">${u.lg.places.map(x => `<${x.mi != null ? `button data-u="${u.i}" data-um="${x.mi}"` : 'div'} class="xrow" style="--c:${x.err ? RED : AMBER}"><span class="k">${x.err ? '오류' : '경고'}</span><span class="n">${x.mi != null ? esc(u.m[x.mi].n) + '()' : '메서드를 가리지 못함'}<span class="r">${esc([lgText(x), lgEx(x.ex), x.lines.length ? '줄 ' + x.lines.slice(0,3).map(l => l[0]).join('·') : ''].filter(Boolean).join(' · '))}</span></span></${x.mi != null ? 'button' : 'div'}>`).join('')}</div></section>`;
+}
+function lgMethodBlock(m){
+  const x = m.lg; if (!x || !LG) return '';
+  return `<div><h3>앱 로그 <em>${esc(LG.window)} · ${esc(lgText(x))}</em></h3><div class="codes">${x.ex.map(([e,n]) => `<span class="code bad">${esc(e)}×${n}</span>`).join('')}${x.lines.map(([l,n]) => `<span class="code">줄 ${esc(l)}×${n}</span>`).join('')}</div>${lgWhen(x) ? `<p class="note">${esc(lgWhen(x))} · 스택 추적과 로그를 남긴 곳으로 찾은 자리입니다. 메시지는 읽지 않습니다.</p>` : ''}</div>`;
+}
 function selExits(){ const s = state.sel; if (!s || s.m == null) return []; return s.exits || (s.exits = responseExits(s.u, s.m).filter(x => x.code >= 400)); }
 function applyRuntime(d){
   for (const u of UNITS){ u.rt = null; for (const m of u.m) m.rt = null; }
@@ -2306,15 +2353,18 @@ function liveLine(){
 function renderRuntime(){
   const el = $('#rtbox'); if (!el) return;
   const tr = TREND ? trendBrief() : '', trBtn = TREND && !state.trend ? `<button class="mini-act" data-act="trend">추이 보기</button>` : '';
-  if (!RT){          // 지도에 얹은 실측은 없어도, 쌓아 둔 추이는 볼 수 있다
-    if (!TREND){ el.hidden = true; el.innerHTML = ''; return; }
-    el.innerHTML = `지도에 얹은 실측 응답 없음<br>${tr}${trBtn}`; el.hidden = false; return;
+  const lgLive = LG && LG.live && LG.live.on && !(RT && RT.live && RT.live.on) ? (Date.now() - Date.parse(LG.at) > LIVE_STALE ? `<b>실시간 멈춤</b><br>` : `<span class="lens">실시간 · ${LG.live.sources.map(x => `${esc(x.name)} ${esc(LIVE_TXT[x.state] || x.state)}`).join(' · ')}</span><br>`) : '';
+  const lg = LG ? `앱 로그 · ${esc(LG.source)} · ${esc(LG.window)}<br>${lgLive}${LG.err || LG.warn ? `<b${LG.err ? '' : ' style="color:#FFB454"'}>${[LG.err ? `오류 ${LG.err.toLocaleString()}건` : '', LG.warn ? `경고 ${LG.warn.toLocaleString()}건` : ''].filter(Boolean).join(' · ')} · ${LG.units.length}곳</b>` : '<span class="ok">오류 없음</span>'}<br>` : '';
+  const lgBtn = LG && LG.list.length ? `<button class="mini-act" data-act="lg-list" style="color:#FF5A6A;border-color:#FF3B4E">앱 로그 오류 위치 보기</button>` : '';
+  if (!RT){          // 지도에 얹은 실측은 없어도, 쌓아 둔 추이와 앱 로그는 볼 수 있다
+    if (!TREND && !LG){ el.hidden = true; el.innerHTML = ''; return; }
+    el.innerHTML = `지도에 얹은 실측 응답 없음<br>${lg}${tr}${lgBtn}${trBtn}${LG ? `<button class="mini-act" data-act="rt-toggle">${show.rt ? '지도에서 숨기기' : '지도에 표시'}</button>` : ''}`; el.hidden = false; return;
   }
   const bad = RT.list.reduce((a,x) => a + x.bad, 0), nb = RT.badUnits.length;
   const lens = state.inst && state.inst.narrow && state.inst.row ? state.inst.row : null;
   el.innerHTML = `실측 응답 · ${esc(RT.source)} · ${esc(RT.window)}<br>${liveLine()}${lens ? `<span class="lens">인스턴스 · ${esc(instLabel(lens))} 만 보는 중</span><br>` : ''}요청 ${RT.matched.toLocaleString()}건 · ${bad ? `<b>비정상 ${bad.toLocaleString()}건 · ${nb}곳</b>` : '<span class="ok">비정상 없음</span>'}<br>${bad ? `<span class="kinds">${esc(kindText(RT.kinds))}</span><br>` : ''}`
     + (RT.callers ? `부르는 쪽 · ${RT.callers.slice(0,4).map(([k,n]) => `${esc(k)} ${n.toLocaleString()}`).join(' · ')}${RT.callers.length > 4 ? ' …' : ''}<br>` : '')
-    + tr + (lens ? `<button class="mini-act" data-act="inst-all" style="color:var(--trace);border-color:var(--trace)">전체 보기</button>` : '')
+    + lg + tr + lgBtn + (lens ? `<button class="mini-act" data-act="inst-all" style="color:var(--trace);border-color:var(--trace)">전체 보기</button>` : '')
     + (RT.insts && !state.inst ? `<button class="mini-act" data-act="inst">인스턴스별로 보기 ${RT.insts}곳</button>` : '')
     + (RT.steps ? `<button class="mini-act" data-act="rt-steps">동작 따라가기 ${RT.steps.length}단계</button>` : '')
     + (nb ? `<button class="mini-act" data-act="rt-list" style="color:#FF5A6A;border-color:#FF3B4E">비정상 응답 위치 보기${VALS && VALS.total ? ` · 요청·응답 값 ${VALS.total}건` : ''}</button>` : '') + trBtn
@@ -2777,6 +2827,11 @@ async function checkRuntime(){
     if (!r.ok){ if (RT_RAW){ RT_RAW = null; showRuntime(); } }
     else { const d = await r.json(); if (!RT_RAW || d.generated !== RT_RAW.generated){ RT_RAW = d; showRuntime(); } else if (RT && RT.live && RT.live.on) renderRuntime(); }      // 새로 적힌 것이 없으면 멈췄는지 다시 본다
   } catch (e){}
+  try {
+    const r = await fetch('atlas-applog.json', {cache:'no-store'});
+    if (!r.ok){ if (LG_RAW){ LG_RAW = null; applyAppLog(null); } }
+    else { const d = await r.json(); if (!LG_RAW || d.generated !== LG_RAW.generated){ LG_RAW = d; applyAppLog(d); } else if (LG && LG.live && LG.live.on) renderRuntime(); }
+  } catch (e){}
   await checkTrend();
   await checkValues();
 }
@@ -2917,6 +2972,7 @@ function bindInput(){
     else if (t.dataset.act === 'ai-stop') cancelAI(true);
     else if (t.dataset.act === 'changes') showChanges();
     else if (t.dataset.act === 'rt-list') showAbnormal();
+    else if (t.dataset.act === 'lg-list') showAppLog();
     else if (t.dataset.act === 'rt-toggle'){ show.rt = !show.rt; renderRuntime(); invalidate(); }
     else if (t.dataset.act === 'rt-steps') showSteps();
     else if (t.dataset.act === 'cap-play') capPlay();
@@ -3035,7 +3091,7 @@ function updateHud(now){
 }
 function frame(now){
   const moving = updateCamera(now);
-  const live = !reduceMotion && (focus || cam.z < Z_SYS*2.3 || (RT && show.rt) || (state.sel && state.sel.m != null && selExits().length));
+  const live = !reduceMotion && (focus || cam.z < Z_SYS*2.3 || ((RT || LG) && show.rt) || (state.sel && state.sel.m != null && selExits().length));
   if (dirty || moving || live){ if (lastFrameT && now - lastFrameT < 250) frameMs = frameMs ? frameMs*0.9 + (now - lastFrameT)*0.1 : now - lastFrameT; lastFrameT = now; ins0 = insets(); draw(now); dirty = false; } else lastFrameT = 0;
   updateHud(now);
   requestAnimationFrame(frame);
