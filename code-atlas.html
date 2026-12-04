@@ -51,6 +51,9 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--holo);outline-o
 .search input{flex:1;min-width:0;height:100%;background:none;border:0;color:var(--ink);font:500 14px var(--font-body);outline:none}
 .search input::placeholder{color:var(--ink-faint);font-weight:400}
 .search kbd{font:500 10px var(--font-mono);color:var(--ink-faint);border:1px solid var(--line-soft);padding:2px 6px;flex:none}
+.search .ai-st{font:600 10px var(--font-mono);letter-spacing:.08em;color:var(--ink-faint);border:1px solid var(--line-soft);padding:3px 7px;flex:none;white-space:nowrap;cursor:default}
+.search .ai-st::before{content:'';display:inline-block;width:6px;height:6px;border-radius:50%;border:1px solid currentColor;margin-right:5px;vertical-align:0}
+.search .ai-st.on{color:var(--svc);border-color:var(--svc)} .search .ai-st.on::before{background:currentColor}
 .search .clear{font:500 11px var(--font-mono);color:var(--ink-dim);border:1px solid var(--line);padding:4px 8px;flex:none}
 .search .clear:hover{color:var(--ink);border-color:var(--holo)}
 .drop{position:absolute;left:-1px;right:-1px;top:calc(100% + 6px);background:rgba(3,14,23,.98);border:1px solid var(--line);max-height:min(64vh,520px);overflow:auto;z-index:5;padding:6px}
@@ -307,6 +310,7 @@ details.tview summary{cursor:pointer;font:500 10.5px var(--font-mono);color:var(
     <span class="search-ico" aria-hidden="true">TRACE</span>
     <label class="sr" for="q">문의, 수정 요청, 오류 내용으로 찾기</label>
     <input id="q" type="text" autocomplete="off" spellcheck="false" placeholder="문의·수정 요청·오류를 그대로 적어 보세요">
+    <span class="ai-st" id="aist" role="status" hidden></span>
     <kbd>/</kbd>
     <button class="clear" id="qclear" hidden>지우기</button>
     <div class="drop" id="drop" hidden></div>
@@ -1251,6 +1255,17 @@ function saveLocal(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); } ca
 /* AI 는 두 군데서 온다. claude.ai 아티팩트로 게시한 화면에서는 그쪽이 내주는 기능을 쓰고,
    atlas.py open 으로 띄운 화면에서는 로컬 서버(api/ai)가 작업 공간에 정해 둔 곳(Claude API, Azure 의 Claude, 사내 엔드포인트)으로 넘긴다.
    어느 쪽이든 보내는 것은 구조 정보로 만든 글과 사람이 적은 문의뿐이다. */
+/* 검색창 옆의 AI ON · AI OFF: AI 연결이 켜져 있는지를 설정에 들어가지 않고도 알게 한다. 보여 주기만 하고 누르는 것이 아니다.
+   ON 은 연결이 정해져 켜져 있다는 뜻이다. 키가 실제로 통하는지는 설정의 "연결 시험"이나 첫 요청에서 드러난다(그때 꺼지면 OFF 로 바뀐다). */
+function renderAIState(){
+  const el = $('#aist'); if (!el) return;
+  if (AI.state !== 'on' && AI.state !== 'off'){ el.hidden = true; return; }
+  const on = AI.state === 'on', a = (API.st && API.st.ai) || {};
+  el.textContent = on ? 'AI ON' : 'AI OFF'; el.className = 'ai-st' + (on ? ' on' : ''); el.hidden = false;
+  el.title = on ? `AI 연결이 켜져 있습니다${AI.local && a.model ? ' · 모델 ' + a.model : ''}. 문의를 적고 Enter 를 누르면 AI 가 경로를 추적합니다.`
+    : API.ok ? `AI 연결이 꺼져 있습니다${a.why ? ' · ' + String(a.why).replace(/[.\s]+$/, '') : ''}. 설정의 "AI 연결 설정"에서 붙입니다.` : '이 화면에서는 AI 를 쓸 수 없습니다. 키워드로 찾습니다.';
+  el.setAttribute('aria-label', el.title);
+}
 async function initAI(){
   let fn = null;
   try { if (window.claude && typeof window.claude.use === 'function') fn = await window.claude.use('sample'); } catch (e){ fn = null; }
@@ -1258,6 +1273,7 @@ async function initAI(){
   AI.fn = fn || null; AI.state = AI.fn ? 'on' : 'off'; AI.local = !!(fn && fn.local);
   AI.max = AI.local ? Math.max(20000, +API.st.ai.max_chars || 240000) : Infinity;
   $('#q').placeholder = AI.state === 'on' ? '문의·수정 요청·오류를 적고 Enter · AI가 경로를 추적합니다' : '문의·수정 요청·오류를 그대로 적어 보세요';
+  renderAIState();
   if (state.sel) renderInspector(); if (state.hits) renderTrace();
 }
 function localAI(){
@@ -1286,10 +1302,10 @@ function localAI(){
 function aiCopy(e){
   const c = e && e.code;
   if (e && e.local && e.message){      // 로컬 서버가 알려 준 이유를 그대로 보여 준다
-    if (['off','no_sdk','config'].includes(c)) AI.state = 'off';
+    if (['off','no_sdk','config'].includes(c)){ AI.state = 'off'; renderAIState(); }
     return {msg:e.message, retry:!['off','no_sdk','config','auth','not_found','bad_request','prompt_too_large','refused'].includes(c)};
   }
-  if (['not_granted','sampling_disabled','not_declared','capability_disabled','capability_removed'].includes(c)){ AI.state = 'off'; return {msg:'이 화면에서는 AI 사용이 허용되지 않아 키워드 결과만 보여 줍니다.', retry:false}; }
+  if (['not_granted','sampling_disabled','not_declared','capability_disabled','capability_removed'].includes(c)){ AI.state = 'off'; renderAIState(); return {msg:'이 화면에서는 AI 사용이 허용되지 않아 키워드 결과만 보여 줍니다.', retry:false}; }
   if (c === 'rate_limited') return {msg:'AI 호출 한도에 걸렸습니다. 잠시 뒤 다시 시도해 주세요.', retry:true};
   if (c === 'session_expired') return {msg:'로그인이 만료되었습니다. 다시 로그인한 뒤 시도해 주세요.', retry:true};
   if (c === 'prompt_too_large') return {msg:'AI에 보낼 구조 정보가 너무 큽니다. 문의를 더 구체적으로 적어 주세요.', retry:false};

@@ -234,6 +234,10 @@ setTimeout(() => { console.log(out.join('\n')); console.log('시간 초과'); do
   await new Promise(r => mock.listen(0, '127.0.0.1', r));
   const mockUrl = `http://127.0.0.1:${mock.address().port}/v1`;
   ok('AI 가 꺼져 있을 때는 검색창이 키워드 검색이라고 알린다', !(await ev(`document.querySelector('#q').placeholder`)).includes('AI') && await ev(`__T.AI.state === 'off'`));
+  const aiSt = () => ev(`(() => { const e = document.querySelector('#aist'), r = e.getBoundingClientRect(); return {text:e.textContent, on:e.classList.contains('on'), shown:!e.hidden && r.width > 0, tag:e.tagName, title:e.title, inBar:!!e.closest('#search')}; })()`);
+  const st0 = await aiSt();
+  ok('검색창 옆에 AI 가 꺼져 있다고 나온다 (설정에 들어가지 않아도 보인다)', st0.text === 'AI OFF' && !st0.on && st0.shown && st0.inBar && st0.title.includes('아직 연결을 정하지 않았습니다') && !st0.title.includes('..'), JSON.stringify(st0));
+  ok('AI 표시는 상태만 보여 준다 (누르는 것이 아니다)', st0.tag === 'SPAN' && await ev(`(() => { const e = document.querySelector('#aist'); e.click(); return document.querySelector('#cfg').hidden && __T.AI.state === 'off' && getComputedStyle(e).cursor === 'default'; })()`));
   await tap('#level .lvnav'); await sleep(300);
   await tap('#trace [data-act="cfg-ai"]'); await sleep(600);
   ok('AI 연결 화면이 열리고 아직 정하지 않았다고 나온다', (await text('#cfg')).includes('AI 연결') && (await text('#cfg')).includes('아직 정하지 않았습니다'), (await text('#cfg')).slice(0, 300));
@@ -246,6 +250,8 @@ setTimeout(() => { console.log(out.join('\n')); console.log('시간 초과'); do
   ok('저장하고 연결 시험을 누르면 엔드포인트에 닿는다', c10.includes('연결되었습니다 · 모델 house-model') && c10.includes('켜져 있습니다') && heads[0] === 'Bearer test-key-ui', c10.slice(0, 400));
   ok('키는 화면으로 돌아오지 않는다', await ev(`!JSON.stringify(__T.API.st).includes('test-key-ui') && document.querySelector('#ai-key').value === '' && __T.API.st.ai.has_key === true`));
   ok('AI 가 켜지면 검색창이 경로 추적을 알린다', await ev(`__T.AI.state === 'on' && __T.AI.local === true`) && (await ev(`document.querySelector('#q').placeholder`)).includes('AI가 경로를 추적'));
+  const st1 = await aiSt();
+  ok('연결을 붙이면 검색창 옆 표시가 AI ON 으로 바뀌고, 키는 드러나지 않는다', st1.text === 'AI ON' && st1.on && st1.shown && st1.title.includes('house-model') && !st1.title.includes('test-key-ui'), JSON.stringify(st1));
   await tap('#cfg [data-c="close"]'); await sleep(300);
   const ask = async q => { await ev(`(() => { const q = document.querySelector('#q'); q.focus(); q.value = ${JSON.stringify(q)}; q.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true})); })()`);
     for (let i = 0; i < 60; i++){ await sleep(250); if (await ev(`!!(__T.state.trace && __T.state.trace.sc.ai && __T.state.trace.sc.q === ${JSON.stringify(q)}) || !!(__T.state.hits && __T.state.hits.aiMsg)`)) break; } };
