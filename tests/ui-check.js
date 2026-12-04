@@ -552,6 +552,26 @@ setTimeout(() => { console.log(out.join('\n')); console.log('시간 초과'); do
   ok('앱 로그: 지우면 화면에서도 사라진다', !(await text('#rtbox')).includes('앱 로그') && await ev(`__T.UNITS.every(u => !u.lg)`), await text('#rtbox'));
   if (await ev('__T.state.nav')){ await tap('#level .lvnav'); await sleep(300); }
 
+  // 7n) 편집기로 열기: 유닛과 메서드를 이 컴퓨터의 편집기로 연다. 편집기가 실제로 뜨지 않게, 서버로 가는 요청만 화면에서 가로채 본다
+  await ev(`(() => { const f = window.fetch; window.__opens = []; window.__openFail = '';
+    window.fetch = (u, o) => String(u) !== 'api/open' ? f(u, o) : (window.__opens.push({body:JSON.parse(o.body), token:o.headers['X-Atlas-Token']}),
+      Promise.resolve(new Response(JSON.stringify(window.__openFail ? {error:window.__openFail} : {editor:'시험 편집기', line:JSON.parse(o.body).line || 0, file:'x', project:'order-service', copy:false}), {status:window.__openFail ? 400 : 200}))); })()`);
+  const pc = await ev(`(() => { const u = __T.UNITS.find(u => u.id === 'order-service:PaymentClient'), mi = u.m.findIndex(m => m.n === 'requestPayment'); return {i:u.i, id:u.id, line:u.line, mi, ml:u.m[mi].l, file:u.file.split('/').pop()}; })()`);
+  await ev(`__T.selectUnit(${pc.i})`); await sleep(400);
+  ok('편집기로 열기: 유닛의 파일 경로 옆에 여는 버튼이 나온다', await ev(`!!document.querySelector('#insp .path [data-act="open-src"]')`) && (await text('#insp .path')).includes('편집기로 열기'), await text('#insp .path'));
+  await tap('#insp .path [data-act="open-src"]'); await sleep(400);
+  const op1 = await ev('window.__opens[0]'), fl1 = await text('#walk');
+  ok('편집기로 열기: 누르면 유닛의 이름과 시작 줄만 보내고, 무엇으로 어느 프로젝트와 함께 열었는지 알려 준다', op1 && JSON.stringify(op1.body) === JSON.stringify({id:pc.id, line:pc.line}) && op1.token === await ev('__T.API.token') && fl1.includes('시험 편집기') && fl1.includes('order-service 프로젝트') && fl1.includes(`${pc.file}:${pc.line}`), JSON.stringify(op1) + fl1);
+  await ev(`__T.selectUnit(${pc.i}, ${pc.mi})`); await sleep(400);
+  await tap('#insp .mdetail [data-act="open-src"]'); await sleep(400);
+  const op2 = await ev('window.__opens[1]');
+  ok('편집기로 열기: 메서드를 펼치면 그 메서드의 줄에서 여는 버튼이 나온다', op2 && op2.body.id === pc.id && op2.body.line === pc.ml && pc.ml > pc.line && (await text('#insp .mdetail [data-act="open-src"]')).includes('L' + pc.ml), JSON.stringify(op2));
+  await ev(`window.__openFail = '파일을 찾지 못했습니다: 시험'`); await tap('#insp .path [data-act="open-src"]'); await sleep(400);
+  ok('편집기로 열기: 열지 못하면 까닭을 알려 준다', (await text('#walk')).includes('파일을 찾지 못했습니다: 시험'), await text('#walk'));
+  await ev(`__T.API.ok = false; __T.selectUnit(${pc.i}, ${pc.mi})`); await sleep(400);
+  ok('편집기로 열기: 로컬 서버 없이 연 화면(공유용 사이트)에는 버튼이 없다', !(await ev(`!!document.querySelector('#insp [data-act="open-src"]')`)) && (await text('#insp .path')).includes(pc.file));
+  await ev(`__T.API.ok = true; __T.state.sel = null`); await ev(`document.querySelector('#insp [data-act="close-insp"]') && document.querySelector('#insp [data-act="close-insp"]').click()`); await sleep(300);
+
   // 8) 자동 정렬로 되돌리기
   await tap('#level .lvnav'); await sleep(300);
   await tap('#trace [data-act="arrange-reset"]'); await sleep(400);
