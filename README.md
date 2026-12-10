@@ -72,7 +72,7 @@ python3 atlas/atlas.py -w myproduct open
 python3 atlas/atlas.py -w myproduct ingest --live      # 화면의 설정 패널에서도 켜고 끈다
 ```
 
-자세한 옵션은 [기록 얹기](docs/records.md), 운영 환경에 붙이는 순서는 [운영 서버 적용 설명서](docs/production-guide.html)(내려받아 브라우저로 연다)에 있다.
+처음이면 [처음 쓰는 사람: 실제 운영 기록 보기](docs/getting-started.md)에서 내 상황에 맞는 줄을 찾는다. 자세한 옵션은 [기록 얹기](docs/records.md), 운영 환경에 붙이는 순서는 [운영 서버 적용 설명서](docs/production-guide.html)(내려받아 브라우저로 연다)에 있다.
 
 ## AI 분석
 
@@ -130,6 +130,7 @@ AI 를 붙이면 검색창이 "찾기"에서 "분석"으로 바뀐다.
 
 | 문서 | 내용 |
 |---|---|
+| [처음 쓰는 사람: 실제 운영 기록 보기](docs/getting-started.md) | 준비할 것, 순서, 상황별로 받을 기록과 부탁할 사람, 맞게 읽혔는지 확인하는 법 |
 | [기록 얹기](docs/records.md) | 접속 로그 · 앱 로그 · 캡처 · 값 · 추이 · 집계본 · 기록 폴더 · 실시간 · 부른 쪽과 인스턴스 나누기 |
 | [설정](docs/setup.md) | 여러 제품을 한 지도에 · 웹서버와 WAS · 연결 진단 · 정식 파서 · 작업 공간 · AI · 함께 쓰기 · 문제 해결 |
 | [운영 서버 적용 설명서](docs/production-guide.html) | 환경을 고르면 받을 기록과 순서를 알려 주는 설명서 |

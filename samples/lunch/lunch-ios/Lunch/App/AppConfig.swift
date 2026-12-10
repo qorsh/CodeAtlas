@@ -22,7 +22,12 @@ enum AppConfig {
 
     // 수령 시간으로 고를 수 있는 범위. 자정부터 센 분.
     static let pickupOpensAtMinutes = 11 * 60 + 30
+    #if DEBUG
+    // 디버그 빌드는 밤까지 받는다. 점심 시간이 지난 뒤에도 주문해 볼 수 있게.
+    static let pickupClosesAtMinutes = 23 * 60 + 50
+    #else
     static let pickupClosesAtMinutes = 13 * 60 + 30
+    #endif
     static let pickupSlotMinutes = 10
     // 주문하고 나서 수령까지 최소로 두는 준비 시간(분).
     static let minimumPrepMinutes = 10
