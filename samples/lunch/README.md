@@ -87,6 +87,26 @@ python3 atlas/atlas.py -w lunch ingest ~/lunch-poc/server/order-server/logs --wa
 
 ## 5. 시연 순서
 
+**한 줄로 바꾸기.** 아래 ② ~ ④ 의 상황은 시연 전환기로도 만든다. 서버 셋을 터미널 없이 띄워 두고, 상황마다 달라지는 서버만 다시 띄운다. 상황은 한 번에 하나다.
+
+```bash
+python3 tools/demo.py up
+```
+
+| 명령 | 상황 | 앱에서 보이는 것 |
+|---|---|---|
+| `demo.py case bug` | ② 코드를 고쳐서 생긴 오류 (버그 커밋을 넣고 주문 서버를 다시 띄운다) | 쿠폰 없이 주문하면 `500` |
+| `demo.py case card-limit` | ③ 설정을 바꿔서 생긴 오류 (카드 하루 한도 9,000원) | 카드로 주문하다 한도를 넘는 순간부터 `502` |
+| `demo.py case payroll` | ④ 레거시가 불안정할 때 (급여공제가 절반을 거절) | 급여공제로 결제한 주문만 절반쯤 `502` |
+| `demo.py case payment-down` | 뒤쪽 서버가 죽었을 때 (결제 서버를 내린다) | 결제가 필요한 주문이 모두 `502`. 주문 서버의 앱 로그에 결제 클라이언트의 경고가 남는다 |
+| `demo.py case normal` | 정상으로 되돌린다 (버그 커밋도 되돌린다) | |
+| `demo.py restart` | 지금 상황 그대로 모두 다시 띄운다 | DB 가 처음 상태로 돌아간다 (품절과 주문 내역이 지워진다) |
+| `demo.py status` · `demo.py down` | 떠 있는 것과 지금 상황 보기 · 모두 내리기 | |
+
+- `bug` 는 시연할 자리의 git 에 커밋을 만든다. 그래서 저장소 밖으로 복사한 자리(1번)에서만 된다.
+- 주문 서버를 다시 띄우는 상황(`bug` · `restart`)에서는 앱이 다시 로그인해야 한다.
+- 서버의 콘솔 출력은 `server/<서버>/logs/console.out` 에 이어 적힌다. 앱 로그로 읽히려면 이 파일을 가리킨다.
+
 **① 평소를 만든다.** 추이는 견줄 "평소"가 있어야 한다. 지난 이틀 치 접속 로그를 같은 형식으로 지어내 로그 폴더에 넣는다(서버를 부르지 않는다. 지어낸 기록이다).
 
 ```bash
@@ -144,17 +164,27 @@ python3 atlas/atlas.py -w lunch ingest ~/lunch-poc/app.jsonl --capture
 
 ## 앱을 직접 띄워 보기
 
-시연에는 필요 없다. 앱이 실제로 서버와 주고받는지 보고 싶을 때 한다. **여기서는 해 보지 않았다.** 아래는 소스가 그렇게 짜여 있다는 것이지 돌려 본 결과가 아니다.
+시연에는 필요 없다. 앱이 실제로 서버와 주고받는지 보고 싶을 때 한다. iOS 는 빌드해 시뮬레이터에서 로그인 → 메뉴 담기 → 주문까지 해 봤고, 그 요청이 지도에 "런치 iOS"의 것으로 올라오는 것을 확인했다(Xcode 27.1, iOS 18.4 시뮬레이터). **Android 는 해 보지 않았다.** 그쪽은 소스가 그렇게 짜여 있다는 것이지 돌려 본 결과가 아니다.
 
 서버 셋을 먼저 띄운다(2번). 로그인은 사번 `E1001` ~ `E1040`, PIN `1234` 다.
 
-**iOS (Xcode).** Xcode 프로젝트가 들어 있지 않아 하나 만들어야 한다.
+**iOS (Xcode).** Xcode 프로젝트는 `lunch-ios/project.yml` 로 만든다([XcodeGen](https://github.com/yonaskolb/XcodeGen) 이 필요하다: `brew install xcodegen`).
+
+```bash
+cd lunch-ios && xcodegen generate && open Lunch.xcodeproj
+```
+
+시뮬레이터를 고르고 Debug 구성으로 실행한다. 디버그 빌드는 `http://localhost:8080` 을 부르고, 시뮬레이터의 `localhost` 는 이 맥이다. 실제 기기에서는 `localhost` 가 기기 자신이라 붙지 않는다.
+
+앱은 수령 시간을 점심 시간대(11:30 ~ 13:30)에서만 고르게 한다. iOS 의 디버그 빌드는 밤(23:50)까지 고를 수 있게 해 두어 오후에도 주문해 볼 수 있다. Android 앱은 그렇게 해 두지 않았다.
+
+XcodeGen 을 쓰지 않으려면 손으로 만든다.
 
 1. Xcode 에서 iOS App 프로젝트를 새로 만든다 (Interface 는 SwiftUI, 최소 iOS 16).
 2. 새 프로젝트에 저절로 생긴 Swift 파일 둘(앱 시작점과 첫 화면)을 지운다. 시작점(`@main`)은 `Lunch/App/LunchApp.swift` 에 있다.
 3. `lunch-ios/Lunch/` 아래의 폴더 여섯(`App` · `Models` · `Networking` · `Stores` · `Features` · `Support`)을 프로젝트에 넣는다. `Info.plist` 와 `Package.swift` 는 넣지 않는다.
 4. 타깃의 Info 에 `NSAppTransportSecurity` › `NSAllowsLocalNetworking` = `YES` 를 더한다. `http://` 로 붙기 때문이다 (샘플의 `Info.plist` 에 적어 둔 값이다).
-5. 시뮬레이터에서 Debug 구성으로 실행한다. 디버그 빌드는 `http://localhost:8080` 을 부르고, 시뮬레이터의 `localhost` 는 이 맥이다. 실제 기기에서는 `localhost` 가 기기 자신이라 붙지 않는다.
+5. 시뮬레이터에서 Debug 구성으로 실행한다.
 
 **Android (Android Studio).** 빌드해 본 적이 없는 소스라 컴파일 오류가 날 수 있다.
 
@@ -172,7 +202,7 @@ tail -f server/order-server/logs/access_log.*.log
 ## 알아 둘 것
 
 - 재생기는 앱을 흉내 낼 뿐이다. 앱 소스가 실제로 그 요청을 보내는지는 정적 분석(지도의 선)으로만 이어져 있다.
-- 앱은 여기서 실행해 보지 않았다. iOS 소스는 `swift build` 로 타입 검사까지 통과했고(`lunch-ios/README.md`), Android 소스는 빌드해 보지 않았다(이름과 참조가 맞는지만 확인했다).
+- iOS 앱은 시뮬레이터에서 로그인 · 매장 · 메뉴 · 장바구니 · 주문 화면까지 눌러 봤다. 주문 내역 · 쿠폰 · 알림 화면은 눌러 보지 않았다. Android 소스는 빌드해 보지 않았다(이름과 참조가 맞는지만 확인했다).
 - 서버는 Spring Boot 3.5 · Gradle 8.14 · JDK 24 에서 빌드하고 띄워 봤다. JDK 17 과 21 에서는 돌려 보지 않았다(컴파일 대상은 17 이다).
 - `--history` 가 만든 로그는 지어낸 것이다. 실제 서버가 남긴 오늘 로그와 형식만 같다.
 - 결제 수단은 둘이다: 사원증 카드(하루 한도 안에서 승인), 급여공제(급여공제 시스템에 공제를 올린다). 쿠폰 코드는 `WELCOME1000` · `SALAD500` · `RAINYDAY`.
