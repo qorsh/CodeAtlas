@@ -115,6 +115,8 @@ def sitter_parse_fn(lang, spec, lang_obj):
         text = lambda node: src[cv(node.start_byte):cv(node.end_byte)]
 
         def name_of(node):
+            if spec.get('name'):                     # 이름이 name 필드에 있지 않은 문법 (Objective-C)
+                return spec['name'](node, text)
             n = node.child_by_field_name('name')
             return text(n) if n is not None else None
 
@@ -130,7 +132,7 @@ def sitter_parse_fn(lang, spec, lang_obj):
 
         def header_end(node, a, b):
             """선언 머리(이름·인자·상속)가 끝나는 곳. 본문이 없으면 선언 끝."""
-            body = node.child_by_field_name(body_field)
+            body = spec['body_of'](node) if spec.get('body_of') else node.child_by_field_name(body_field)
             end = cv(body.start_byte) if body is not None else b + 1
             return a + len(code[a:end].rstrip())      # 머리 뒤에 붙은 주석·공백은 뺀다
 
@@ -177,13 +179,14 @@ def sitter_parse_fn(lang, spec, lang_obj):
             label = types[node.type]
             decl = label(node) if callable(label) else label
             a, b = span(spec['unit_span'](node) if spec.get('unit_span') else node)
-            ui = add_unit(sys_id, name, spec['kind'](name, decl), rel, [(a, b)], module, decl=decl)
+            base = spec['base'](node, text) if spec.get('base') else None      # 다른 곳의 타입을 넓히는 선언 (Objective-C 카테고리)
+            ui = add_unit(sys_id, name, spec['kind'](name, decl), rel, [(a, b)], module, decl=decl, **({'base': base} if base else {}))
             units[ui]['doc'] = docstring(node) or doc_before(src, fi['comments'], a, lines)
             if spec.get('supers'):
                 units[ui]['conforms'] = spec['supers'](code[a:header_end(node, a, b)], node, text)[:5]
             top[node.id], local[name] = ui, ui
             covered.append((a, b))
-            families[(NS[sys_id], name)].append(ui)
+            families[(NS[sys_id], base or name)].append(ui)
         # 2) 함수 선언 → 멤버. 타입 안이면 그 유닛의, 타입 밖이면 파일 유닛의 멤버. 함수 안의 함수·지역 타입의 메서드는 버린다.
         stem = os.path.splitext(os.path.basename(rel))[0]
         if spec.get('file_stem'):
@@ -230,6 +233,8 @@ def sitter_parse_fn(lang, spec, lang_obj):
                 rng.append((cur, len(code) - 1))
             units[fu]['ranges'] = rng or [(0, max(0, len(code) - 1))]
             units[fu]['doc'] = docstring(tree.root_node)
+        if spec.get('after'):
+            spec['after'](rel)
     return parse
 
 
@@ -307,6 +312,38 @@ SITTER_SPECS['go'] = dict(
     kind=sitter_kind, body_field='body', receiver=sitter_go_receiver, toplevel_calls=True, extensions=True,
     unit_span=lambda n: n.parent if n.parent is not None and n.parent.type == 'type_declaration' and sum(1 for c in n.parent.named_children if c.type in ('type_spec', 'type_alias')) == 1 else n,
     file_unit=True, file_kind=lambda stem, has_funcs: sitter_kind(sitter_camel(stem), 'file'))
+
+
+if 'objc' in LANGUAGES:               # 종류 판별과 @interface 읽기는 내장 Objective-C 어댑터의 것을 그대로 쓴다
+    def sitter_objc_name(node, text):
+        """@implementation Foo → Foo · @implementation Foo (Net) → Foo+Net · 메서드는 셀렉터 전체(load:completion:)."""
+        ids = [c for c in node.children if c.type == 'identifier']
+        if node.type in ('method_definition', 'method_declaration'):
+            parts, kw = [], False
+            for c in node.children:
+                if c.type == 'identifier':
+                    parts.append(text(c))
+                elif c.type == 'method_parameter' and parts:
+                    parts[-1] += ':'
+                    kw = True
+            return ''.join(p for p in parts if p.endswith(':')) if kw else (parts[0] if parts else None)
+        if not ids:
+            return None
+        return text(ids[0]) + ('+' + text(ids[1]) if node.type == 'class_implementation' and node.child_by_field_name('category') is not None and len(ids) > 1 else '')
+
+    def sitter_objc_base(node, text):
+        if node.type == 'class_implementation' and node.child_by_field_name('category') is not None:
+            ids = [c for c in node.children if c.type == 'identifier']
+            return text(ids[0]) if ids else None
+        return None
+
+    SITTER_SPECS['objc'] = dict(
+        grammar='tree_sitter_objc', exts=['.m', '.mm', '.h'],
+        types={'class_implementation': lambda n: 'extension' if n.child_by_field_name('category') is not None else 'class', 'protocol_declaration': 'protocol'},
+        funcs=['method_definition', 'method_declaration'],
+        comments=['comment'], strings=['string_literal'], chars=['char_literal'],
+        walls=['block_literal'], name=sitter_objc_name, body_of=lambda n: next((c for c in n.children if c.type == 'compound_statement'), None), base=sitter_objc_base, extensions=True,
+        kind=lambda name, decl: objc_kind(name, decl), after=objc_finish)
 
 
 def sitter_register(lang, spec):

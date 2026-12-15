@@ -72,11 +72,11 @@ python3 atlas/atlas.py -w myproduct diagnose
 - **경로 앞부분만 다른 경우**(게이트웨이나 WAS 가 붙이는 컨텍스트 경로, 기준 주소에 든 `/api`)는 자동으로 맞춘다. 같은 접두어를 떼거나 붙였을 때 맞는 호출이 여럿일 때만 그렇게 하고, 무엇을 맞췄는지 진단에 적는다. 자동으로 안 맞으면 설정 패널에서 서버의 "경로 접두어"를 적는다.
 - **자가 수리: 맞아떨어지면 스스로 읽는다.** 규칙이 없는 방식으로 쓴 자리를 "API 정의로 본다면" · "API 호출로 본다면"으로 실제로 해 보고, 지금까지 못 이은 호출이 여럿 이어지는 쪽이 있으면 그 가정을 받아들인다(서버 쪽을 읽고 나면 그것을 부르는 쪽도 이어서 읽는다). 분석할 때마다 다시 판단하고, 무엇을 스스로 읽었는지는 `sync` 출력과 설정 패널의 "스스로 읽은 꼴"에 나온다. 틀렸으면 거기서 끈다. 통째로 끄려면 설정 파일에 `"self_repair": false` 를 적는다.
 - **규칙이 없는 방식은 도구가 찾아서 보여 준다("읽지 못한 꼴").** 맞아떨어지는 상대가 없어 스스로 읽지 못한 것만 여기에 남는다. 경로가 아닐 가능성이 큰 후보는 접어 두고, 경로가 아닌 것은 "무시"로 목록에서 뺀다. 경로처럼 생긴 문자열이 어노테이션이나 호출의 인자로 놓여 있는데 어느 규칙도 읽지 않은 자리를 꼴별로 모은다(`어노테이션 @Endpoint · 132개 · 예: /push/list`). 설정 패널에서 그 꼴을 골라 "API 정의로 읽기"나 "API 호출로 읽기"를 누르면 그 작업 공간의 규칙(`rules/custom.json`)이 만들어지고, 다시 분석하면 이어진다. AI 를 쓰지 않으므로 코드가 밖으로 나가지 않는다.
-- **API 나 호출을 아예 못 읽은 경우**는 그 프레임워크의 규칙이 없는 것이다. 읽을 수 있는 서버 API 는 Spring MVC 어노테이션, JAX-RS(`@Path`), NestJS, Express, FastAPI·Flask, Go 이고, 앱 호출은 Retrofit 어노테이션, dio·http(Dart), axios·fetch, requests, 그리고 모바일 앱 코드에 적힌 경로 문자열이다. 모바일 앱(Swift·Kotlin·Java·Dart)은 통신 라이브러리의 호출 꼴을 몰라도, 코드에 적힌 `"/a/b.do"` · `"a/b"` · `"https://주소/a/b"` 같은 문자열을 호출 후보로 건져 서버 API 와 경로가 같은 것만 잇는다. 그래서 경로를 상수에 모아 두거나 주소에 더해 쓰는 앱도 이어진다. 그 밖의 것은 `workspaces/myproduct/rules/*.json` 에 규칙을 더한다([atlas/README.md](../atlas/README.md)).
+- **API 나 호출을 아예 못 읽은 경우**는 그 프레임워크의 규칙이 없는 것이다. 읽을 수 있는 서버 API 는 Spring MVC 어노테이션, JAX-RS(`@Path`), NestJS, Express, FastAPI·Flask, Go 이고, 앱 호출은 Retrofit 어노테이션, dio·http(Dart), axios·fetch, requests, AFNetworking·NSURLSession(Objective-C), 그리고 모바일 앱 코드에 적힌 경로 문자열이다. 모바일 앱(Swift·Objective-C·Kotlin·Java·Dart)은 통신 라이브러리의 호출 꼴을 몰라도, 코드에 적힌 `"/a/b.do"` · `"a/b"` · `"https://주소/a/b"` 같은 문자열을 호출 후보로 건져 서버 API 와 경로가 같은 것만 잇는다. 그래서 경로를 상수에 모아 두거나 주소에 더해 쓰는 앱도 이어진다. 그 밖의 것은 `workspaces/myproduct/rules/*.json` 에 규칙을 더한다([atlas/README.md](../atlas/README.md)).
 
 ## 선택 설치: 정식 파서(tree-sitter)
 
-기본은 내장 파서(Swift, Kotlin, Dart, TypeScript/JavaScript, Java, Python, Prisma)다. tree-sitter 를 깔면 Java·Python 을 정식 파서로 읽고, Go 처럼 내장 파서가 없는 언어도 분석한다.
+기본은 내장 파서(Swift, Objective-C, Kotlin, Dart, TypeScript/JavaScript, Java, Python, Prisma)다. tree-sitter 를 깔면 Java·Python·Objective-C 를 정식 파서로 읽고, Go 처럼 내장 파서가 없는 언어도 분석한다.
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-parsers.txt

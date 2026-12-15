@@ -1,0 +1,35 @@
+{
+  "id": "objc-clients",
+  "title": "Objective-C 네트워크 호출: AFNetworking(GET:·POST: …), NSURLSession(dataTaskWithURL:·dataTaskWithRequest:), NSURLRequest. 주소는 #define·문자열 상수·stringWithFormat 조립을 풀어 읽는다",
+  "langs": [
+    "objc"
+  ],
+  "rules": [
+    {
+      "id": "message",
+      "type": "heuristic",
+      "name": "objc-message",
+      "calls": [
+        {"sel": "GET", "method": "GET"},
+        {"sel": "POST", "method": "POST"},
+        {"sel": "PUT", "method": "PUT"},
+        {"sel": "PATCH", "method": "PATCH"},
+        {"sel": "DELETE", "method": "DELETE"},
+        {"sel": "HEAD", "method": "HEAD"},
+        {"sel": "dataTaskWithHTTPMethod", "method_from": "dataTaskWithHTTPMethod", "url_from": "URLString"},
+        {"sel": "dataTaskWithURL", "method": "GET"},
+        {"sel": "downloadTaskWithURL", "method": "GET"},
+        {"sel": "dataTaskWithRequest", "request": true},
+        {"sel": "downloadTaskWithRequest", "request": true},
+        {"sel": "uploadTaskWithRequest", "request": true},
+        {"sel": "sendAsynchronousRequest", "request": true},
+        {"sel": "sendSynchronousRequest", "request": true},
+        {"sel": "connectionWithRequest", "request": true},
+        {"sel": "HTTPRequestOperationWithRequest", "request": true},
+        {"sel": "requestWithURL", "recv": "URLRequest", "build": true},
+        {"sel": "initWithURL", "recv": "URLRequest", "build": true},
+        {"sel": "requestWithMethod", "method_from": "requestWithMethod", "url_from": "URLString", "build": true}
+      ]
+    }
+  ]
+}

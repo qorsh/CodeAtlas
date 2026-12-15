@@ -374,9 +374,9 @@ def heur_base_url(R, rid, i, u, fi, items):
 
 def heur_slash_literal(R, rid, i, u, fi, items):
     """'/api/orders' 처럼 슬래시로 시작하는 문자열 전부를 후보로 본다. 실제 라우트와 맞는 것만 연결 단계에서 남는다.
-    모바일 앱(Swift·Kotlin·Java)은 경로를 상수에 모아 두거나 주소에 더해 쓰는 일이 많아, 통신 라이브러리의 호출 꼴을 몰라도 이 그물로 잡는다.
+    모바일 앱(Swift·Objective-C·Kotlin·Java)은 경로를 상수에 모아 두거나 주소에 더해 쓰는 일이 많아, 통신 라이브러리의 호출 꼴을 몰라도 이 그물로 잡는다.
     그래서 그쪽에서는 슬래시 없이 시작하는 경로("am/menu/list.do")와 주소가 통째로 적힌 문자열("https://host/x/y")도 함께 건진다."""
-    src, app = fi['src'], fi['lang'] in ('swift', 'kotlin', 'java', 'dart')
+    src, app = fi['src'], fi['lang'] in ('swift', 'kotlin', 'java', 'dart', 'objc')
     spans = [an['span'] for m in u['members'] for an in m.get('anns', [])] + [an['span'] for an in u.get('anns', [])]      # 어노테이션 인자 안의 문자열은 어노테이션 규칙이 읽는다(@POST("/x") 를 GET 호출로 한 번 더 세지 않게)
     for a, b in u['ranges']:
         for q, end in fi['strings']:
@@ -395,7 +395,330 @@ def heur_slash_literal(R, rid, i, u, fi, items):
             items.append((q, 'http', [i, member_at(u, q), mm.group(1).upper() if mm else 'GET', path, rid]))
 
 
-HEURISTICS = {'path-arg': heur_path_arg, 'base-url': heur_base_url, 'slash-literal': heur_slash_literal}
+# ── Objective-C: [manager POST:url …] · [session dataTaskWithRequest:req …] 처럼 메시지를 보내는 꼴의 네트워크 호출 ──
+# 주소는 대개 #define · 문자열 상수 · stringWithFormat 으로 조립한 지역 변수로 넘어온다. 그 식을 한 겹씩 풀어 문자열로 만든다.
+# 무엇을 호출로 볼지(셀렉터와 메서드)는 rules/objc-clients.json 에 데이터로 있다.
+_OC_UNK = '\x01'            # 값을 모르는 조각. 경로가 되면 세그먼트 하나(:p)로 바뀐다
+_OC_STRS = re.compile(r'\s*(?:@?"((?:[^"\\\n]|\\.)*)"\s*)+')
+_OC_STR1 = re.compile(r'@?"((?:[^"\\\n]|\\.)*)"')
+_OC_FMT = re.compile(r'%(?:%|[-+ #0-9.*]*(?:hh|h|ll|l|q|z|t|j|L)?[@dDiuUxXoOfFeEgGcCsSp])')
+_OC_DEFINE = re.compile(r'(?m)^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)(?![\w(])[ \t]*(.*)$')
+_OC_CONST = re.compile(r'(?<![\w*])(?:(?:static|extern|FOUNDATION_EXPORT|const)\s+)*NSString\s*\*\s*(?:const\s+)?([A-Za-z_]\w*)\s*=([^;]+);')
+_OC_CONSTS = {}             # 이름 → 식 원문 (#define · 파일 맨 위의 NSString 상수). 먼저 적힌 것을 쓴다
+
+
+def _oc_consts():
+    if _OC_CONSTS or not any(f['lang'] == 'objc' for f in file_info.values()):
+        return _OC_CONSTS
+    _OC_CONSTS['\x00'] = ''           # 한 번만 모은다
+    for rel in sorted(file_info):
+        f = file_info[rel]
+        if f['lang'] != 'objc':
+            continue
+        src = f['src']
+        for m in _OC_DEFINE.finditer(src):
+            if in_comment(f, m.start()):
+                continue
+            val, end = m.group(2), m.end()
+            while val.rstrip().endswith('\\'):        # 여러 줄로 이은 매크로
+                nxt = src.find('\n', end + 1)
+                nxt = len(src) if nxt < 0 else nxt
+                val, end = val.rstrip()[:-1] + ' ' + src[end + 1:nxt], nxt
+            _OC_CONSTS.setdefault(m.group(1), val)
+        for m in _OC_CONST.finditer(f['code']):
+            if not any(b['open'] < m.start() < b['close'] for b in f['blocks']):      # 메서드 안의 지역 변수가 아니라 파일의 상수만
+                _OC_CONSTS.setdefault(m.group(1), src[m.start(2):m.end(2)])
+    return _OC_CONSTS
+
+
+def _oc_clean(s):
+    """식 원문에서 주석을 지우고 앞뒤 공백을 걷는다. 돌려주는 것은 (원문, 짝 맞춤용 사본: 문자열까지 공백으로 바꾼 것)."""
+    code, comments, _ = strip_code(s, 'c')
+    if comments:
+        s = list(s)
+        for a, b in comments:
+            for k in range(a, b):
+                s[k] = ' '
+        s = ''.join(s)
+    lead = len(s) - len(s.lstrip())
+    n = len(s.rstrip())
+    return s[lead:n], code[lead:n]
+
+
+def _oc_close(code, i):
+    """code[i] 가 ( 또는 [ 일 때 짝이 맞는 닫는 괄호 위치. 없으면 -1."""
+    depth = 0
+    for k in range(i, len(code)):
+        if code[k] in '([{':
+            depth += 1
+        elif code[k] in ')]}':
+            depth -= 1
+            if depth == 0:
+                return k
+    return -1
+
+
+def _oc_split(s, code, sep=','):
+    out, depth, last = [], 0, 0
+    for k, c in enumerate(code):
+        if c in '([{':
+            depth += 1
+        elif c in ')]}':
+            depth -= 1
+        elif c == sep and depth == 0:
+            out.append((s[last:k], code[last:k]))
+            last = k + 1
+    out.append((s[last:], code[last:]))
+    return out
+
+
+def _oc_message(s, code):
+    """'[' 와 ']' 사이의 원문 → (받는 쪽 원문, [(셀렉터 조각, 인자 원문)]) 또는 None. 인자가 없는 메시지는 조각 하나에 인자 None."""
+    k = len(code) - len(code.lstrip())
+    if k >= len(code):
+        return None
+    if code[k] in '[(':
+        e = _oc_close(code, k)
+        if e < 0:
+            return None
+        if code[k] == '(':                          # (NSString *)x 같은 형 변환
+            m = re.match(r'\s*[A-Za-z_][\w.]*', code[e + 1:])
+            e = e + (m.end() if m else 0)
+        k = e + 1
+    else:
+        m = re.match(r'(?:@?"(?:[^"\\\n]|\\.)*"|[A-Za-z_]\w*)(?:\s*\.\s*[A-Za-z_]\w*)*', s[k:])
+        if not m:
+            return None
+        k += m.end()
+    recv, rest, rc = s[:k], s[k:], code[k:]
+    keys, depth = [], 0
+    for j, c in enumerate(rc):
+        if c in '([{':
+            depth += 1
+        elif c in ')]}':
+            depth -= 1
+        elif depth == 0 and (c.isalpha() or c == '_') and (j == 0 or not (rc[j - 1].isalnum() or rc[j - 1] == '_')):
+            m = re.match(r'([A-Za-z_]\w*)\s*:', rc[j:])
+            if m and not rc[j + m.end():j + m.end() + 1] == ':':
+                keys.append((j, m.group(1), j + m.end()))
+    if not keys:
+        m = re.fullmatch(r'\s*([A-Za-z_]\w*)\s*', rc)
+        return (recv, [(m.group(1), None)]) if m else None
+    if rest[:keys[0][0]].strip():
+        return None
+    parts = []
+    for n, (j, name, a) in enumerate(keys):
+        b = keys[n + 1][0] if n + 1 < len(keys) else len(rest)
+        parts.append((name, rest[a:b]))
+    return recv, parts
+
+
+def _oc_join(a, b, sep=''):
+    if a is None and b is None:
+        return None
+    a, b = _OC_UNK if a is None else a, _OC_UNK if b is None else b
+    return a.rstrip('/') + '/' + b.lstrip('/') if sep else a + b
+
+
+def oc_eval(s, look, depth=0):
+    """Objective-C 식 하나를 문자열 값으로 푼다. 모르는 조각은 _OC_UNK, 아예 모르면 None.
+    look(이름) → (그 이름의 식 원문, 그 식을 풀 때 쓸 look) 또는 None."""
+    if depth > 10 or s is None:
+        return None
+    s, code = _oc_clean(s)
+    if not s:
+        return None
+    if _OC_STRS.fullmatch(s):
+        return ''.join(re.sub(r'\\(.)', r'\1', x) for x in _OC_STR1.findall(s))
+    if re.fullmatch(r'[A-Za-z_]\w*', s):
+        hit = look(s)
+        return oc_eval(hit[0], hit[1], depth + 1) if hit else None
+    if code[0] == '(':
+        e = _oc_close(code, 0)
+        if e == len(code) - 1:
+            return oc_eval(s[1:-1], look, depth + 1)
+        if e > 0 and re.fullmatch(r'\(\s*[A-Za-z_]\w*\s*\*?\s*\)', code[:e + 1]):     # 형 변환
+            return oc_eval(s[e + 1:], look, depth + 1)
+        return None
+    if code[0] == '[' and _oc_close(code, 0) == len(code) - 1:
+        msg = _oc_message(s[1:-1], code[1:-1])
+        return _oc_send(msg, look, depth) if msg else None
+    return None
+
+
+def _oc_send(msg, look, depth):
+    recv, parts = msg
+    sel = ''.join(n + ':' for n, _ in parts) if parts[0][1] is not None else parts[0][0]
+    ev = lambda x: oc_eval(x, look, depth + 1)
+    first = parts[0][1]
+    if sel in ('stringWithFormat:', 'initWithFormat:', 'stringByAppendingFormat:'):
+        items = _oc_split(first, strip_code(first, 'c')[0])
+        fmt = ev(items[0][0])
+        if fmt is None:
+            return None
+        vals = [ev(x) for x, _ in items[1:]]
+        k = [0]
+
+        def sub(m):
+            if m.group(0) == '%%':
+                return '%'
+            v = vals[k[0]] if k[0] < len(vals) else None
+            k[0] += 1
+            return _OC_UNK if v is None else v
+        out = _OC_FMT.sub(sub, fmt)
+        return _oc_join(ev(recv), out) if sel == 'stringByAppendingFormat:' else out
+    if sel == 'stringByAppendingString:':
+        return _oc_join(ev(recv), ev(first))
+    if sel in ('stringByAppendingPathComponent:', 'URLByAppendingPathComponent:'):
+        return _oc_join(ev(recv), ev(first), '/')
+    if sel == 'URLWithString:relativeToURL:':
+        return _oc_join(ev(parts[1][1]), ev(first), '/')
+    if sel.startswith(('URLWithString:', 'initWithString:', 'stringWithString:', 'requestWithURL:', 'initWithURL:')):
+        return ev(first)
+    if parts[0][1] is None and sel in ('absoluteString', 'copy', 'mutableCopy', 'URL', 'description') or sel.startswith(('stringByAddingPercent', 'stringByReplacingPercent', 'stringByTrimming')):
+        return ev(recv)
+    return None
+
+
+def oc_path(v):
+    """푼 값 → 경로 후보. 경로로 볼 수 없으면 None."""
+    if not v or '/' not in v:
+        return None
+    v = v.split('?')[0].split('#')[0]
+    if v.startswith(_OC_UNK):                       # 맨 앞의 모르는 조각은 기준 주소다: 떼어 내고 경로만 쓴다
+        v = v.lstrip(_OC_UNK)
+        if not v.startswith('/'):
+            return None
+    host = re.match(r'https?://[^/]*', v)
+    head, rest = (host.group(0), v[host.end():]) if host else ('', v)
+    if _OC_UNK in head:
+        head = ''
+    segs = [':p' if g.strip(_OC_UNK) == '' and g else g.replace(_OC_UNK, '') for g in rest.split('/')]
+    path = head + '/'.join(segs)
+    if not re.search(r'[A-Za-z]', '/'.join(segs)) or ' ' in path or re.search(r'\.(html?|png|jpe?g|gif|css|js)$', path, re.I):
+        return None
+    return path
+
+
+def heur_objc_message(R, rid, i, u, fi, items):
+    """[manager POST:url …] · [session dataTaskWithURL:url …] · [session dataTaskWithRequest:req …] · [NSMutableURLRequest requestWithURL:url] 를 호출로 읽는다."""
+    if fi['lang'] != 'objc':
+        return
+    src, code = fi['src'], fi['code']
+    consts = _oc_consts()
+    by_sel = {c['sel']: c for c in R['calls']}
+    rx = re.compile(r'(?<![\w.])(' + '|'.join(re.escape(k) for k in by_sel) + r')\s*:')
+
+    def look_at(ma, pos):
+        """pos 앞에서 이름에 마지막으로 넣은 식을 찾는다(같은 메서드 안). 없으면 파일의 상수."""
+        def look(name):
+            last = None
+            for m in re.finditer(r'(?<![\w.>])' + re.escape(name) + r'\s*=(?!=)', code[ma:pos]):
+                last = m
+            if last:
+                a = ma + last.end()
+                e, depth = a, 0
+                while e < len(code) and not (code[e] == ';' and depth == 0):
+                    depth += code[e] in '([{'
+                    depth -= code[e] in ')]}'
+                    e += 1
+                return src[a:e], look_at(ma, ma + last.start()), a
+            if name in consts:
+                return consts[name], look_at(0, 0), None
+            return None
+        return look
+
+    def method_of(var, a, b):
+        """[req setHTTPMethod:@"POST"] · req.HTTPMethod = @"POST" 를 a..b 에서 찾는다."""
+        if not var:
+            return None
+        m = re.search(r'\[\s*' + re.escape(var) + r'\s+setHTTPMethod\s*:\s*@"(\w+)"|(?<![\w.])' + re.escape(var) + r'\s*\.\s*HTTPMethod\s*=\s*@"(\w+)"', src[a:b])
+        return (m.group(1) or m.group(2)).upper() if m else None
+
+    def message_at(p):
+        """p 를 감싼 [ … ] 의 (여는 위치, 닫는 위치)."""
+        depth, k = 0, p
+        while k > 0:
+            k -= 1
+            c = code[k]
+            if c in ')]':
+                depth += 1
+            elif c in '([':
+                if depth == 0:
+                    break
+                depth -= 1
+            elif c in ';{}' and depth == 0:
+                return None
+        if code[k] != '[':
+            return None
+        e = _oc_close(code, k)
+        return (k, e) if e > 0 else None
+
+    found, used_builds = [], set()
+    for a, b in u['ranges']:
+        for m in rx.finditer(code, a, b + 1):
+            span = message_at(m.start())
+            if not span:
+                continue
+            msg = _oc_message(src[span[0] + 1:span[1]], code[span[0] + 1:span[1]])
+            if not msg or msg[1][0][0] != m.group(1) or msg[1][0][1] is None:
+                continue
+            C = by_sel[m.group(1)]
+            if C.get('recv') and not re.search(C['recv'], msg[0]):
+                continue
+            mi = member_at(u, span[0])
+            found.append((span[0], span[1], mi, C, msg))
+    read_spans = []
+    for q, qe, mi, C, msg in sorted(found, key=lambda t: bool(t[3].get('build'))):
+        ma, mb = (u['members'][mi]['a'], u['members'][mi]['b']) if mi is not None else (u['ranges'][0][0], u['ranges'][0][1])
+        if C.get('build') and q in used_builds:
+            continue
+        look = look_at(ma, q)
+        parts = dict(msg[1])
+        method, var = C.get('method'), None
+        if C.get('method_from'):
+            mv = oc_eval(parts.get(C['method_from']), look)
+            method = mv.upper() if mv and re.fullmatch(r'[A-Za-z]+', mv) else None
+        url_expr = parts.get(C.get('url_from') or C['sel'])
+        if C.get('request'):                        # 요청 객체를 받는 꼴: 그 객체를 만든 식까지 거슬러 간다
+            ex, lk, at = url_expr, look, None
+            var = ex.strip() if re.fullmatch(r'\s*[A-Za-z_]\w*\s*', ex or '') else None
+            if var:
+                hit = look(var)
+                if not hit:
+                    continue
+                ex, lk, at = hit
+            ex_clean, ex_code = _oc_clean(ex or '')
+            if not ex_code.startswith('[') or _oc_close(ex_code, 0) != len(ex_code) - 1:
+                continue
+            inner = _oc_message(ex_clean[1:-1], ex_code[1:-1])
+            if not inner or inner[1][0][1] is None or inner[1][0][0] not in by_sel or not by_sel[inner[1][0][0]].get('build'):
+                continue
+            B = by_sel[inner[1][0][0]]
+            if at is not None:
+                used_builds.add(at + (len(ex) - len(ex.lstrip())))
+            bparts = dict(inner[1])
+            value = oc_eval(bparts.get(B.get('url_from') or B['sel']), lk)
+            if B.get('method_from'):
+                mv = oc_eval(bparts.get(B['method_from']), lk)
+                method = mv.upper() if mv and re.fullmatch(r'[A-Za-z]+', mv) else None
+            method = method_of(var, ma, q) or method
+        else:
+            value = oc_eval(url_expr, look)
+            if C.get('build'):                      # 만든 요청을 아는 꼴로 보내지 않았다: 만든 자리를 호출로 본다
+                lhs = re.search(r'([A-Za-z_]\w*)\s*=\s*$', code[ma:q])
+                method = method_of(lhs.group(1) if lhs else None, q, mb + 1) or method
+        path = oc_path(value)
+        if path:
+            items.append((q, 'http', [i, mi, method or C.get('default_method', 'GET'), path, rid]))
+            read_spans.append((q, qe))
+            if C.get('request') and at is not None:
+                read_spans.append((at, at + len(ex)))
+    if read_spans:          # 이 호출 안에 적힌 문자열은 여기서 읽었다: 경로 문자열 그물이 같은 것을 한 번 더 세지 않게
+        items[:] = [t for t in items if not (t[1] == 'http' and t[2][4].startswith('client-slash-literal') and any(a <= t[0] <= b for a, b in read_spans))]
+
+
+HEURISTICS = {'path-arg': heur_path_arg, 'base-url': heur_base_url, 'slash-literal': heur_slash_literal, 'objc-message': heur_objc_message}
 RULE_FN = {'annotation': rule_annotation, 'call': rule_call, 'code': rule_regex, 'text': rule_regex,
            'unit-annotation': rule_unit, 'unit-text': rule_unit, 'service': rule_service, 'status': rule_status}
 
