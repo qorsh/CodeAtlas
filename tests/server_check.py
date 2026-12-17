@@ -93,7 +93,7 @@ with tempfile.TemporaryDirectory() as ws:
     post = lambda name, body=None: req('api/' + name, body or {}, token=token)
 
     code, ls = post('ls', dict(path=os.path.join(REPO, 'fixtures')))
-    check('폴더 목록: 이름만 내준다', code == 200 and ls['dirs'] == ['backoffice', 'booking', 'shop'] and 'files' not in ls, ls)
+    check('폴더 목록: 이름만 내준다', code == 200 and ls['dirs'] == ['backoffice', 'booking', 'library', 'shop'] and 'files' not in ls, ls)
     check('폴더 목록: 하위 폴더로 들어간다', post('ls', dict(path=os.path.join(REPO, 'fixtures'), child='shop'))[1].get('path', '').endswith('fixtures/shop'))
     check('없는 폴더는 이유를 알려 준다', post('ls', dict(path='/no/such/folder'))[0] == 400)
 

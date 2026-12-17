@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 시험용 옛 매퍼. 문자열 id 로 부른다. -->
+<mapper namespace="example.library.legacy.LoanMapper">
+    <insert id="insertLoan" parameterType="oldLoanVO">
+        insert into LOAN_RECORD (MEMBER_ID, BOOK_ID, LOANED_AT)
+        values (#{memberId}, #{bookId}, now())
+    </insert>
+    <update id="markBook" parameterType="oldLoanVO">
+        update BOOK set STATUS = 'OUT' where BOOK_ID = #{bookId}
+    </update>
+    <select id="selectHistory" resultType="hashmap">
+        select r.LOAN_ID, m.NAME as MEMBER_NAME
+          from LOAN_RECORD r, MEMBER m
+         where r.MEMBER_ID = m.MEMBER_ID
+           and m.MEMBER_ID = #{value}
+    </select>
+</mapper>

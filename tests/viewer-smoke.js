@@ -67,6 +67,16 @@ eval(js);
     for (const u of T.RT.badUnits){ T.selectUnit(u.i, u.rt.routes[0].mi, false); if (!/실측 응답/.test(els['#insp'].innerHTML)) throw new Error('설명 패널에 실측 응답이 없다: ' + u.name); }
     T.show.rt = false; T.draw(clock += 16); T.show.rt = true; T.clearAll();
   } else console.log('실측 응답 파일 없음 (atlas-runtime.json)');
+  // 데이터 흐름: 매퍼 SQL · 보내는 값 → 받는 필드 → 컬럼 · 400 가능
+  const df = []; for (const u of T.UNITS) u.m.forEach((m, mi) => { if (m.sql || m.send || m.flow || m.warn || m.risk) df.push([u, mi, m]); });
+  if (df.length){
+    for (const [u, mi, m] of df){ T.selectUnit(u.i, mi, false); const h = els['#insp'].innerHTML;
+      if ((m.sql && !/SQL 문장/.test(h)) || (m.send && !/보내는 값 → 받는 필드 → 컬럼/.test(h)) || (m.flow && !/받는 값 → 컬럼/.test(h)) || ((m.warn || m.risk) && !/400 가능/.test(h))) throw new Error('설명 패널에 데이터 흐름이 없다: ' + u.name + '.' + m.n); }
+    for (const u of T.UNITS.filter(u => u.kind === 'table')) T.selectUnit(u.i, u.m.length ? 0 : null, false);
+    T.draw(clock += 16);
+    console.log(`데이터 흐름: 테이블 ${T.UNITS.filter(u => u.kind === 'table').length}개 · SQL 을 쓰는 메서드 ${df.filter(x => x[2].sql).length}개 · 필드를 맞춘 호출 ${df.filter(x => x[2].send).length}개 · 400 가능 ${df.filter(x => x[2].warn).length}곳`);
+    T.clearAll();
+  }
   if (T.TREND){          // 추이: 요약, 패널(시간별 · 일별 · 막대 고르기), API 설명에 붙는 추이
     const R = T.TREND, count = g => [...g.all.values()].reduce((a,v) => a + v.n, 0);
     console.log(`추이: ${R.first} ~ ${R.last} · 쌓은 기록 ${R.sources} · 시간별 ${R.H.all.size}묶음 · 일별 ${R.D.all.size}묶음(요청 ${count(R.D)}) · 견준 것 ${R.changes.length}건 (${[...new Set(R.changes.map(c => c.st))].join(', ')})`);

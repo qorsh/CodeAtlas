@@ -40,7 +40,7 @@ import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENGINE_PRE = ['engine/prelude.py', 'engine/text.py', 'engine/store.py']
-ENGINE_POST = ['engine/scan.py', 'engine/facts.py', 'engine/rules.py', 'engine/extras.py', 'engine/status.py', 'engine/export.py']
+ENGINE_POST = ['engine/scan.py', 'engine/facts.py', 'engine/rules.py', 'engine/extras.py', 'engine/status.py', 'engine/dataflow.py', 'engine/export.py']
 SKIP_DIRS = {'node_modules', '.git', 'build', '.build', 'dist', '.next', '.spm', 'vendor', '.vinext', '.wrangler', '.sites-runtime',
              'outputs', '.local', '.openai', '.gradle', '.kotlin', 'DerivedData', 'Pods', 'Carthage', '.claude', '__pycache__', '.venv', 'venv', 'target', '.idea'}
 PSEUDO = [dict(id='device', name='기기 저장소 · OS', sub='단말 안의 저장소와 시스템 서비스'), dict(id='cloud', name='외부 서비스', sub='서드파티 API · 클라우드')]
@@ -578,9 +578,21 @@ def resolve_calls(cfg, units, routes, http, hosts):
 
     used, unsure, taken = {}, {}, set()
     for i, (u, mi, method, path, rule, host, owner, segs) in enumerate(unmatched):
-        keys = [k for k in accepted if i in votes[k]]
+        keys = sorted(k for k in accepted if i in votes[k])          # 정렬: 집합 순서(실행마다 다르다)에 결과가 기대지 않게
         if keys:
-            k = max(keys, key=lambda k: (support[k], -len(k[3])))
+            score = lambda k: (support[k], -len(k[3]))
+            top = [k for k in keys if score(k) == max(map(score, keys))]
+            pref = next((sid for sid in L.get('calls', {}).get(units[u]['sys'], []) if sid in {k[1] for k in top}), None)
+            top = [k for k in top if k[1] == pref] if pref else top          # 설정(link.calls)에 적은 서버가 있으면 그것
+            if len({k[1] for k in top}) > 1:        # 서로 다른 서버가 같은 근거로 맞는다: 고르지 않고 '확인이 필요한 호출'로 둔다
+                per = {}
+                for k in top:
+                    per.setdefault(k[1], max(votes[k][i], key=lambda r: (home[k].get(r['unit'], 0), named(r, k), -r['unit'])))
+                pending.append((u, mi, method, path, rule, dict(sorted(per.items()))))
+                tally(units[u]['sys'], 'pending')
+                taken.add(i)
+                continue
+            k = top[0]
             rs = votes[k][i]
             best = max(rs, key=lambda r: (home[k].get(r['unit'], 0), named(r, k)))
             sure = len({r['unit'] for r in rs}) == 1 or home[k].get(best['unit'], 0) > 0 or named(best, k) > 0
@@ -697,6 +709,56 @@ def self_repair(cfg, units, routes, http, hosts, sites, api):
     return api, adopted, routes, http
 
 
+def data_flow(units, n_code, resolved):
+    """보내는 값 → 받는 필드 → 컬럼. 앱의 호출 선언(body: 보내는 VO 의 필드 또는 쿼리 이름)과 그 호출이 닿는 서버 메서드(flow: 받는 VO 의 필드,
+    필수로 보는 필드, 필드가 닿는 컬럼)를 보낼 때 이름으로 맞춰 호출 선언에 send 로 붙인다.
+    그 호출 선언을 부르는 앱 메서드가 new VO() 로 값을 채워 보내는데 서버가 필수로 보는 필드를 채우지 않으면 그 메서드에 warn('400 가능')을,
+    서버 메서드에 risk 를 붙인다. 값을 어디서 넘겨받아 보내는 자리(VO 를 만들지 않는 곳)는 모르는 것으로 두고 표시하지 않는다."""
+    callers = {}
+    for ui in range(n_code):
+        for mi, m in enumerate(units[ui].get('m', [])):
+            for t, tm in m.get('c', []):
+                callers.setdefault((t, tm), []).append((ui, mi))
+    n = dict(apis=0, risky=0, fields=0)
+    for u, mi, rule, r, how in resolved:
+        if mi is None or r['member'] is None:
+            continue
+        cm, rm = units[u]['m'][mi], units[r['unit']]['m'][r['member']]
+        body, fl = cm.get('body'), rm.get('flow')
+        if not body or not fl:
+            continue
+        label = f"{r['method']} {r['path']}"
+        if any(x['route'] == label for x in cm.get('send', [])):
+            continue
+        cols, req = {}, {x[0]: x for x in fl['req']}
+        for f, tab, col, op, via, sid, *guess in fl['cols']:      # [테이블, 컬럼, r|w|k, 추정(이름만 같음)]. 같은 칸이면 확실한 쪽을 남긴다
+            g = int(bool(guess and guess[0]))
+            have = next((x for x in cols.setdefault(f, []) if x[:3] == [tab, col, op]), None)
+            if have is None:
+                cols[f].append([tab, col, op, g])
+            elif not g:
+                have[3] = 0
+        rows = [[f, int(f in body['f']), int(f in fl['f']), req[f][1] if f in req else '', cols.get(f, [])]
+                for f in dict.fromkeys(body['f'] + [x for x in fl['f'] if x in req or x in cols])]
+        cm.setdefault('send', []).append(dict(route=label, to=[r['unit'], r['member']], t=fl['t'], rows=rows, srv=fl.get('srv', [])))
+        n['apis'] += 1
+        n['fields'] += sum(1 for x in rows if x[1] and x[2])
+        if body['how'] != 'body':
+            continue
+        for cu, cmi in sorted(callers.get((u, mi), [])):
+            caller = units[cu]['m'][cmi]
+            filled = next((f for t, f in caller.get('sets', []) if t == body['t']), None)
+            if filled is None:
+                continue
+            miss = [f for f in req if f not in filled]
+            if miss:
+                caller.setdefault('warn', []).append(dict(code=400, route=label, to=[r['unit'], r['member']], miss=miss, by=sorted({req[f][1] for f in miss}),
+                                                          lines=sorted({req[f][2] for f in miss if req[f][2]})))
+                rm.setdefault('risk', []).append([cu, cmi, miss])
+                n['risky'] += 1
+    return n
+
+
 def link(cfg, results, sources, rules):
     """묶음 결과들을 하나로 합치고 시스템 사이의 선을 만든다. results: [(묶음, 결과)] (설정 순서)."""
     L = cfg.get('link', {})
@@ -746,6 +808,7 @@ def link(cfg, results, sources, rules):
             lst = units[u]['m'][mi].setdefault('h', [])
             if [r['unit'], r['member'], label] not in lst and r['member'] is not None:
                 lst.append([r['unit'], r['member'], label])
+    flow_n = data_flow(units, n_code, api['resolved'])
     # DB: 접근 ↔ 테이블 (스키마 어댑터가 만든 테이블 유닛 + 규칙이 낸 테이블 제공 접점)
     table_idx = {}
     for i, u in enumerate(units):
@@ -758,6 +821,7 @@ def link(cfg, results, sources, rules):
         want = sysmap.get(units[u]['sys'], {}).get('db')
         key = norm_table(name)
         cand = [t for (sid, k), t in table_idx.items() if (k == key or k == key.rstrip('s') or k.rstrip('s') == key) and (not want or sid == want)]
+        cand.sort(key=lambda t: units[t]['sys'] != units[u]['sys'])        # 이름이 같은 테이블이 여러 서버에 있으면 자기 서버의 것 (매퍼 SQL 에서 만든 테이블)
         if not cand or cand[0] == u:
             continue
         t = cand[0]
@@ -963,6 +1027,9 @@ def link(cfg, results, sources, rules):
                    findings=[dict(kind=k, id=sid, text=t) for k, sid, t in diag_findings(dict(diag=api['diag']), {s['id']: s['name'] for s in cfg['systems']})],
                    external={x['id']: dict(calls=len(api['external'].get(x['id'], [])), name=x.get('name', x['id'])) for x in ext_cfg},
                    infra={nid: dict(name=n.get('name', nid), calls=len(api['external'].get(nid, [])), end=nid in iv['ends']) for nid, n in iv['nodes'].items()},
+                   flow=dict(flow_n, sql_missing=sum(res.get('stats', {}).get('dataflow', {}).get('unmatched_sql_ids', 0) for _, res in results),
+                             missing_ns=sorted({ns for _, res in results for ns, _ in res.get('stats', {}).get('dataflow', {}).get('missing_ns', [])})[:6]),
+                   tables=sum(1 for u in units if u['kind'] == 'table'),
                    unmatched_db=sum(1 for x in dbacc if not any(k[1] == norm_table(x[3]) for k in table_idx)))
     return [meta] + units + [dict(rt='edge', **e) for e in edges], summary
 
@@ -1134,6 +1201,12 @@ def cmd_sync(cfg, args):
     how, names = summary.get('resolved', {}), dict(unique='맞는 서버가 하나', host='주소', calls='설정', self='자기 시스템', mention='코드에 적힌 주소', source='같은 저장소', affinity='주로 부르는 서버(추정)', prefix='접두어를 맞춰서', external='레거시')
     if how:
         print('호출 대상: ' + ' · '.join(f'{names[k]} {how[k]}' for k in names if how.get(k)) + (f" · 확인 필요 {summary['pending']}" if summary.get('pending') else ''))
+    fl = summary.get('flow') or {}
+    if summary.get('tables') or fl.get('apis'):
+        print(f"데이터 흐름: 테이블 {summary.get('tables', 0)}개 · 필드를 맞춘 API 호출 {fl.get('apis', 0)}개(맞은 필드 {fl.get('fields', 0)})"
+              + (f" · 400 가능 호출 {fl['risky']}곳 (서버가 필수로 보는 값을 채우지 않고 보냅니다)" if fl.get('risky') else ''))
+    if fl.get('sql_missing'):
+        print(f"  매퍼 XML 을 찾지 못한 SQL 호출 {fl['sql_missing']}곳 (이름공간 예: {', '.join(fl.get('missing_ns', [])[:3])}). 매퍼가 라이브러리 안에 있거나 다른 폴더에 있으면 시스템 설정의 mapper_roots 에 그 폴더를 적어 주세요.")
     for a in summary.get('auto', []):
         what = f"어노테이션 @{a['name']}" if a['kind'] == 'ann' else f"호출 {a['name']}(…)"
         print(f"  스스로 읽은 꼴: {a['sys']} 의 {what} {a['n']}개를 {'API 정의' if a['role'] == 'provide' else 'API 호출'}로 읽었습니다. 그렇게 보니 호출 {a['gain']}개가 이어졌습니다.")
@@ -3948,14 +4021,17 @@ def make_server(cfg, port=0):
             if not u or not u.get('file') or not src:
                 raise SystemExit('소스 파일이 없는 유닛이라 열 수 없습니다.')
             root = os.path.realpath(source_root(c, src))
-            path = os.path.realpath(os.path.join(root, u['file']))
+            # 매퍼 SQL 처럼 유닛과 다른 파일에 있는 것은 분석 결과에 그 파일이 적혀 있을 때만 연다
+            other = str(body.get('file') or '')
+            sql_files = {x[1] for m in u.get('m', []) for x in m.get('sql', [])}
+            path = os.path.realpath(os.path.join(root, other if other and other in sql_files else u['file']))
             if os.path.commonpath([root, path]) != root or not os.path.isfile(path):
                 raise SystemExit(f'파일을 찾지 못했습니다: {u["file"]}. 분석한 뒤에 옮기거나 지웠다면 다시 분석해 주세요.')
             line = body.get('line')
             line = line if isinstance(line, int) and not isinstance(line, bool) and 0 < line < 10_000_000 else int(u.get('line') or 0)
             how = editor_command(path, line, root)
             editor_launch(how, path)
-            return dict(editor=how['editor'], line=line if how['line'] else 0, file=u['file'], project=os.path.basename(how['project']), copy=bool(src.get('git')))
+            return dict(editor=how['editor'], line=line if how['line'] else 0, file=other if other in sql_files else u['file'], project=os.path.basename(how['project']), copy=bool(src.get('git')))
         if name == 'live':                    # 실시간 켜고 끄기. 받는 것은 켤지 끌지뿐이다
             if body.get('on'):
                 feed_start(c)
