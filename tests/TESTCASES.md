@@ -1,6 +1,6 @@
 # 테스트케이스 목록
 
-기능별로 무엇을 확인하는지 적은 목록이다. 케이스 519개가 기능 19가지에 나뉘어 있다.
+기능별로 무엇을 확인하는지 적은 목록이다. 케이스 529개가 기능 19가지에 나뉘어 있다.
 
 - 이 파일은 `python3 tests/list_cases.py` 가 시험 파일에서 뽑아 만든다. 손으로 고치지 않는다.
 - 기능을 더할 때는 시험에 묶음을 더하고, `tests/list_cases.py` 의 `FEATURES` 에 그 묶음이 어느 기능인지 적은 뒤 목록을 다시 만든다.
@@ -9,7 +9,7 @@
 
 | 기능 | 케이스 | 시험 파일 |
 |---|---|---|
-| 호출과 API 잇기: 여러 제품을 한 지도에 | 33 | `link_check.py`, `ui-check.js` |
+| 호출과 API 잇기: 여러 제품을 한 지도에 | 43 | `link_check.py`, `ui-check.js` |
 | 레거시: 소스 없는 시스템 | 18 | `link_check.py`, `ui-check.js` |
 | 서버 주소와 서버 구성: 웹서버 · WAS · 주소 묶기 | 40 | `link_check.py`, `server_check.py`, `ui-check.js` |
 | 연결 진단 · 읽지 못한 꼴 · 자가 수리 | 25 | `link_check.py`, `ui-check.js` |
@@ -28,11 +28,11 @@
 | 오류 기록 · 보고서 · 자가 점검 | 13 | `server_check.py`, `ui-check.js` |
 | 반출 검사: 저장소가 원래 갖고 있던 이름은 빼고, 새로 들어온 이름을 잡는다 | 18 | `leak_check_test.py` |
 | 지도 화면 조작: 이동 · 배치 · 휴대폰 폭 | 19 | `ui-check.js` |
-| **합계** | **519** | |
+| **합계** | **529** | |
 
 ## 호출과 API 잇기: 여러 제품을 한 지도에
 
-케이스 33개
+케이스 43개
 
 **분석 · 실측 (명령줄)** · `tests/link_check.py` · 설정 없이
 
@@ -82,6 +82,19 @@
 1. "/a/" + 값 + "/b" 는 한 경로로 읽어 맞는 API 에 잇는다
 2. "/a/" + 값 으로 끝나는 주소는 값 자리가 있는 API 에 잇는다
 3. 조각을 따로 읽어 생기던 못 이은 호출이 없다
+
+**분석 · 실측 (명령줄)** · `tests/link_check.py` · Objective-C
+
+1. Objective-C 앱이 시스템 하나로 잡힌다 (.m 만 있는 Xcode 프로젝트)
+2. Objective-C: @implementation · 카테고리 · @protocol 을 유닛으로, 메서드를 셀렉터 이름으로 읽는다
+3. Objective-C: @interface 의 상속·채택 이름을 헤더에서 가져온다 (카테고리 파일은 본 클래스의 헤더에서)
+4. Objective-C: 괄호 없는 삼항식으로 고른 주소는 두 갈래 모두 호출로 읽는다
+5. Objective-C: .m · .mm 테스트 파일을 모두 찾는다
+6. Objective-C: AFNetworking · NSURLSession · NSURLRequest 호출이 #define · 상수 · stringWithFormat 을 풀어 서버 API 에 이어진다
+7. Objective-C: 같은 호출을 경로 문자열 그물이 한 번 더 세지 않는다
+8. Objective-C: 그물 팩을 작업 공간에서 덮어써도(도는 순서가 바뀌어도) 한 번만 센다
+9. Objective-C: 주석 처리한 주소는 쓰지 않는다
+10. Objective-C: Swift 앱 옆의 의존성 폴더(Carthage)는 언어를 정할 때 세지 않는다
 
 **화면 (실제 Chrome 에 마우스 입력)** · `tests/ui-check.js` · 확인이 필요한 호출
 

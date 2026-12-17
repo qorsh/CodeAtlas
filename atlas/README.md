@@ -38,8 +38,8 @@ python3 atlas/atlas.py -w <이름> report [--last N]         # 알릴 때 붙여
 
 지금 들어 있는 것
 
-- 언어: Swift, Kotlin, Dart(Flutter), TypeScript/JavaScript, Java, Python, Prisma 스키마(이상 내장 파서), Go(tree-sitter 필요)
-- 규칙: NestJS, Express, Spring(MVC·Data·RestTemplate·Kafka), JPA, Retrofit, FastAPI·Flask, SQLAlchemy, axios·fetch, requests·httpx, Go(net/http·gin·echo·chi 라우터, http 클라이언트), Prisma, 코드 속 SQL, 어느 제품에나 있을 만한 외부·기기 서비스
+- 언어: Swift, Objective-C, Kotlin, Dart(Flutter), TypeScript/JavaScript, Java, Python, Prisma 스키마(이상 내장 파서), Go(tree-sitter 필요)
+- 규칙: NestJS, Express, Spring(MVC·Data·RestTemplate·Kafka), JPA, Retrofit, FastAPI·Flask, SQLAlchemy, axios·fetch, requests·httpx, AFNetworking·NSURLSession(Objective-C), Go(net/http·gin·echo·chi 라우터, http 클라이언트), Prisma, 코드 속 SQL, 어느 제품에나 있을 만한 외부·기기 서비스
 - 프레임워크 없이 경로 문자열을 직접 쓰는 클라이언트용 휴리스틱 3종(`client-*`). 넓게 잡으므로 시스템 설정의 `rules` 에 적었을 때만 켜진다
 - 호출의 인자에서 더해 이은 문자열은 한 경로로 읽는다(`engine/facts.py` 의 `join_concat`): `base + "/orders/" + id + "/cancel"` → `/orders/{…}/cancel`, `base + "/orders/" + id` → `/orders/{…}`. 사이에 낀 것이 이름이나 `a.b()` 꼴의 호출 하나일 때만 잇는다
 
@@ -92,7 +92,7 @@ python3 atlas/atlas.py -w <이름> report [--last N]         # 알릴 때 붙여
 |---|---|---|
 | 방식 | 주석·문자열을 지우고 괄호·들여쓰기 구조를 읽는 근사 분석 | 정식 문법으로 만든 구문 트리 |
 | 설치 | 필요 없음 | `pip install -r requirements-parsers.txt` |
-| 언어 | Swift, Kotlin, TS/JS, Java, Python, Prisma | Java, Python, Go (명세를 더하면 늘어난다) |
+| 언어 | Swift, Objective-C, Kotlin, TS/JS, Java, Python, Prisma | Java, Python, Objective-C, Go (명세를 더하면 늘어난다) |
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-parsers.txt

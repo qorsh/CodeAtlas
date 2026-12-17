@@ -42,7 +42,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ENGINE_PRE = ['engine/prelude.py', 'engine/text.py', 'engine/store.py']
 ENGINE_POST = ['engine/scan.py', 'engine/facts.py', 'engine/rules.py', 'engine/extras.py', 'engine/status.py', 'engine/export.py']
 SKIP_DIRS = {'node_modules', '.git', 'build', '.build', 'dist', '.next', '.spm', 'vendor', '.vinext', '.wrangler', '.sites-runtime',
-             'outputs', '.local', '.openai', '.gradle', '.kotlin', 'DerivedData', 'Pods', '.claude', '__pycache__', '.venv', 'venv', 'target', '.idea'}
+             'outputs', '.local', '.openai', '.gradle', '.kotlin', 'DerivedData', 'Pods', 'Carthage', '.claude', '__pycache__', '.venv', 'venv', 'target', '.idea'}
 PSEUDO = [dict(id='device', name='기기 저장소 · OS', sub='단말 안의 저장소와 시스템 서비스'), dict(id='cloud', name='외부 서비스', sub='서드파티 API · 클라우드')]
 
 
@@ -1245,6 +1245,9 @@ def upgrade_names(cfg):
     return changed
 
 
+IOS_DEP_DIRS = {'Carthage', 'Pods', 'Vendor', 'vendor', 'ThirdParty', 'Third-Party', 'thirdparty'}      # Xcode 프로젝트 옆에 두는 남의 코드
+
+
 def detect(root, name):
     """폴더를 훑어 시스템 후보를 만든다. 결과는 설정 파일에 적히고, 사람이 고칠 수 있다."""
     found = []
@@ -1261,6 +1264,13 @@ def detect(root, name):
                 return True
         return False
 
+    def count(d, exts):
+        n = 0
+        for cur, dirs, fs in os.walk(d):
+            dirs[:] = [x for x in dirs if x not in SKIP_DIRS]
+            n += sum(1 for f in fs if f.endswith(exts))
+        return n
+
     for cur, dirs, fs in os.walk(root):
         dirs[:] = sorted(x for x in dirs if x not in SKIP_DIRS and not x.startswith('.'))
         depth = cur[len(root):].count(os.sep)
@@ -1275,10 +1285,16 @@ def detect(root, name):
                               tests=[[rel(os.path.join(cur, 'test')), '.dart']] if os.path.isdir(os.path.join(cur, 'test')) else [], rules=['client-slash-literal']))
             dirs[:] = []          # android/ · ios/ 는 Flutter 가 만든 껍데기다
         elif any(d.endswith('.xcodeproj') for d in dirs) or 'Package.swift' in fs:
-            roots = [rel(os.path.join(cur, d)) for d in dirs if not d.endswith(('.xcodeproj', 'Tests', 'UITests')) and has(os.path.join(cur, d), '.swift')]
-            tests = [[rel(os.path.join(cur, d)), '.swift'] for d in dirs if d.endswith('Tests') and not d.endswith('UITests')]
+            # Swift 앱과 Objective-C 앱. 둘이 섞여 있으면 파일이 많은 쪽 언어로 읽는다(시스템 하나는 언어 하나)
+            src_dirs = [d for d in dirs if not d.endswith(('.xcodeproj', '.xcworkspace', 'Tests', 'UITests')) and d not in IOS_DEP_DIRS]      # 받아 온 의존성(Carthage 등)은 세지도 읽지도 않는다
+            n_swift, n_objc = sum(count(os.path.join(cur, d), ('.swift',)) for d in src_dirs), sum(count(os.path.join(cur, d), ('.m', '.mm')) for d in src_dirs)
+            objc = n_objc > n_swift
+            ext = ('.m', '.mm') if objc else '.swift'
+            roots = [rel(os.path.join(cur, d)) for d in src_dirs if has(os.path.join(cur, d), ext)]
+            tests = [[rel(os.path.join(cur, d)), e] for d in dirs if d.endswith('Tests') and not d.endswith('UITests') for e in (('.m', '.mm') if objc else ('.swift',))]
             if roots:
-                found.append(dict(id='ios', name=app_label('ios', app_name('ios', os.path.join(root, roots[0]), cur)), sub='Swift', lang='swift', ns='apple', roots=roots, tests=tests, rules=['client-path-arg', 'client-slash-literal']))
+                found.append(dict(id='ios', name=app_label('ios', app_name('ios', os.path.join(root, roots[0]), cur)), sub='Objective-C' if objc else 'Swift', lang='objc' if objc else 'swift', ns='apple', roots=roots, tests=tests,
+                                  rules=['client-slash-literal'] if objc else ['client-path-arg', 'client-slash-literal']))
             dirs[:] = []
         elif any(f in ('build.gradle', 'build.gradle.kts', 'pom.xml') for f in fs):
             for lang, sub, ext in (('kotlin', 'src/main/kotlin', '.kt'), ('kotlin', 'src/main/java', '.kt'), ('java', 'src/main/java', '.java')):   # Android 는 Kotlin 을 java 폴더에 두기도 한다
@@ -1364,8 +1380,8 @@ def save_custom(cfg, pack):
         os.remove(p)
 
 
-APP_LANGS = ('swift', 'kotlin', 'java', 'dart', 'ts', 'js')
-READS = '읽을 수 있는 서버 API: Spring MVC 어노테이션 · JAX-RS(@Path) · NestJS · Express · FastAPI·Flask · Go.  앱 호출: Retrofit 어노테이션 · dio·http(Dart) · axios·fetch · requests · 모바일 앱 코드에 적힌 경로 문자열("/a/b.do" · "a/b" · "https://주소/a/b").'
+APP_LANGS = ('swift', 'objc', 'kotlin', 'java', 'dart', 'ts', 'js')
+READS = '읽을 수 있는 서버 API: Spring MVC 어노테이션 · JAX-RS(@Path) · NestJS · Express · FastAPI·Flask · Go.  앱 호출: Retrofit 어노테이션 · dio·http(Dart) · AFNetworking·NSURLSession(Objective-C) · axios·fetch · requests · 모바일 앱 코드에 적힌 경로 문자열("/a/b.do" · "a/b" · "https://주소/a/b").'
 
 
 def diag_findings(summary, names):
@@ -1900,7 +1916,7 @@ def ua_class(ua):
 def system_class(s):
     """시스템이 어떤 종류의 부르는 쪽인가 (User-Agent 로 어림한 종류와 맞춰 볼 때 쓴다)."""
     sub, lang = (s.get('sub') or '').lower(), s.get('lang')
-    return ('flutter' if lang == 'dart' else 'android' if 'android' in sub else 'ios' if lang == 'swift' or 'ios' in sub
+    return ('flutter' if lang == 'dart' else 'android' if 'android' in sub else 'ios' if lang in ('swift', 'objc') or 'ios' in sub
             else 'web' if sub in ('web', 'next.js') else 'server')
 
 
