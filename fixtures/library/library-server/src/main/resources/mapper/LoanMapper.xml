@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 시험용 매퍼. 테이블 이름은 지어낸 것이다. -->
+<mapper namespace="example.library.server.LoanMapper">
+
+    <sql id="loanColumns">
+        L.LOAN_ID,
+        B.TITLE AS bookTitle,
+        L.LOANED_AT
+    </sql>
+
+    <insert id="insertLoan" parameterType="LoanForm">
+        INSERT INTO LOAN_RECORD (
+            MEMBER_ID, BOOK_ID, BRANCH_CODE, MEMO, STATUS, SHELF, LOANED_AT
+        ) VALUES (
+            #{memberId}, #{bookId}, #{branchCode, jdbcType=VARCHAR}, #{memo}, #{status}, #{shelf}, NOW()
+        )
+    </insert>
+
+    <select id="selectMonthly" parameterType="LoanQuery" resultType="LoanRow">
+        SELECT
+            <include refid="loanColumns"/>,
+            EXTRACT(YEAR FROM L.LOANED_AT) AS LOAN_YEAR
+        FROM LOAN_RECORD L
+        JOIN BOOK B ON B.BOOK_ID = L.BOOK_ID
+        WHERE L.MEMBER_ID = #{memberId}
+        <if test="month != null">
+            AND L.LOAN_MONTH = #{month}
+        </if>
+        <![CDATA[ AND L.LOANED_AT < NOW() ]]>
+    </select>
+
+    <delete id="deleteLoan">
+        DELETE FROM LOAN_RECORD WHERE LOAN_ID = #{loanId}
+    </delete>
+</mapper>

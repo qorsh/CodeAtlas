@@ -40,6 +40,7 @@ python3 atlas/atlas.py -w <이름> report [--last N]         # 알릴 때 붙여
 
 - 언어: Swift, Objective-C, Kotlin, Dart(Flutter), TypeScript/JavaScript, Java, Python, Prisma 스키마(이상 내장 파서), Go(tree-sitter 필요)
 - 규칙: NestJS, Express, Spring(MVC·Data·RestTemplate·Kafka), JPA, Retrofit, FastAPI·Flask, SQLAlchemy, axios·fetch, requests·httpx, AFNetworking·NSURLSession(Objective-C), Go(net/http·gin·echo·chi 라우터, http 클라이언트), Prisma, 코드 속 SQL, 어느 제품에나 있을 만한 외부·기기 서비스
+- 데이터 흐름(`engine/dataflow.py`): MyBatis · iBatis 매퍼 XML 의 문장을 매퍼 인터페이스 메서드(namespace + id)나 문자열 id 로 부르는 자리(`dao.insertBySqlId(NAMESPACE + "id", vo)`, `sqlSession.selectList("ns.id")`)에 붙이고, SQL 의 테이블(읽기 · 쓰기)과 컬럼 ↔ 필드 표(`mapUnderscoreToCamelCase` 반영)를 만든다. 서버가 받는 VO 의 필드 · 필수 검사 · 닿는 컬럼과 앱이 보내는 VO 의 필드를 연결 단계(`atlas.py` 의 `data_flow`)가 이름으로 맞춰 "보내는 값 → 받는 필드 → 컬럼"과 "400 가능"을 만든다. 매퍼가 다른 폴더에 있으면 시스템 설정에 `"mapper_roots": ["폴더"]`, 낙타 이름 설정을 직접 정하려면 `"mybatis_camel": true`
 - 프레임워크 없이 경로 문자열을 직접 쓰는 클라이언트용 휴리스틱 3종(`client-*`). 넓게 잡으므로 시스템 설정의 `rules` 에 적었을 때만 켜진다
 - 호출의 인자에서 더해 이은 문자열은 한 경로로 읽는다(`engine/facts.py` 의 `join_concat`): `base + "/orders/" + id + "/cancel"` → `/orders/{…}/cancel`, `base + "/orders/" + id` → `/orders/{…}`. 사이에 낀 것이 이름이나 `a.b()` 꼴의 호출 하나일 때만 잇는다
 

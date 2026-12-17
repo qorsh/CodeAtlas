@@ -1514,5 +1514,113 @@ with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as src:
     r = run('ingest', '--live')
     check('앱 로그: 값만 읽기와 앱 로그를 한 명령에 함께 켜면 받지 않는다', r.returncode != 0 and 'applog' in r.stdout + r.stderr, r.stdout + r.stderr)
 
+# 데이터 흐름: 앱 → API → 서버 코드 → DB 테이블 · 컬럼 (fixtures/library)
+#   · 새 서버는 MyBatis 매퍼 인터페이스(namespace)로, 옛 서버는 문자열 id(NAMESPACE + "id", "ns.id")로 SQL 을 부른다. 두 서버 모두 LOAN_RECORD 가 나와야 한다.
+#   · 함수 안의 FROM(EXTRACT(YEAR FROM …))은 테이블이 아니다. 매퍼에 없는 id 를 담은 문자열은 잇지 않는다.
+#   · 바로 빌리기 화면은 서버가 필수로 보는 branchCode 를 채우지 않고 보낸다: '400 가능'. 지점 화면은 채워 보내므로 표시하지 않는다.
+with tempfile.TemporaryDirectory() as ws:
+    print('데이터 흐름: MyBatis 매퍼 · 컬럼 ↔ 필드 · 보내는 값 · 400 가능')
+    cfg = os.path.join(ws, 'atlas.config.json')
+    atlas(cfg, 'init', 'link-check-dataflow')
+    atlas(cfg, 'add', os.path.join(REPO, 'fixtures', 'library'))
+    out = atlas(cfg, 'sync')
+    meta, units, http = load(ws)
+    recs = json.load(open(os.path.join(ws, 'atlas-data.json'), encoding='utf-8'))
+    tables = {(u['sys'], u['name']): u for u in units if u['kind'] == 'table'}
+    db = {}
+    for e in recs:
+        if e['rt'] == 'edge' and e['k'] == 'db':
+            db[(units[e['s']]['sys'], units[e['s']]['name'], units[e['t']]['name'])] = (e['ops'], e['by'], units[e['t']]['sys'])
+    mem = {(u['name'], m['n']): m for u in units for m in u.get('m', [])}
+    check('데이터 흐름: 두 서버 모두 같은 이름의 테이블이 지도에 나온다 (매퍼 XML 에서)', {('library-server', 'LOAN_RECORD'), ('legacy-server', 'LOAN_RECORD'), ('library-server', 'BOOK'), ('legacy-server', 'MEMBER')} <= set(tables), sorted(tables))
+    check('데이터 흐름: 매퍼 인터페이스(namespace) → 테이블, 읽기와 쓰기를 가린다', db.get(('library-server', 'LoanMapper', 'LOAN_RECORD'), ('',))[0] == 'rw' and db.get(('library-server', 'LoanMapper', 'BOOK'), ('',))[0] == 'r'
+          and db[('library-server', 'LoanMapper', 'LOAN_RECORD')][1] == ['mybatis#mapper'], db)
+    check('데이터 흐름: 이름이 같은 테이블이 두 서버에 있으면 저마다 자기 서버의 것에 잇는다', db.get(('library-server', 'LoanMapper', 'LOAN_RECORD'), (0, 0, ''))[2] == 'library-server'
+          and db.get(('legacy-server', 'OldLoanService', 'LOAN_RECORD'), (0, 0, ''))[2] == 'legacy-server', db)
+    check('데이터 흐름: 문자열 id 로 부르는 자리(상수 + "id", "ns.id")도 테이블에 잇는다', db.get(('legacy-server', 'OldLoanService', 'LOAN_RECORD'), ('',))[0] == 'rw' and db.get(('legacy-server', 'OldLoanService', 'BOOK'), ('',))[0] == 'w'
+          and db.get(('legacy-server', 'OldLoanService', 'MEMBER'), ('',))[0] == 'r' and [x[0].split('.')[-1] for x in mem[('OldLoanService', 'borrow')]['sql']] == ['insertLoan', 'markBook']
+          and 'sql' not in mem[('OldLoanService', 'label')], (db, mem.get(('OldLoanService', 'label'))))
+    check('데이터 흐름: 매퍼 인터페이스의 어노테이션 SQL(@Select)도 읽는다', db.get(('library-server', 'LoanMapper', 'BRANCH'), ('', ['']))[1] == ['mybatis#annotation'], db)
+    check('데이터 흐름: 함수 안의 FROM 은 테이블로 읽지 않는다', not any(n in ('L', 'LOANED_AT', 'YEAR') for _, n in tables) and len([t for t in tables if t[0] == 'library-server']) == 3, sorted(tables))
+    ins = {c[0]: c[1] for c in mem[('LoanMapper', 'insertLoan')]['sql'][0][5]}
+    sel = {c[1]: c[0] for c in mem[('LoanMapper', 'selectMonthly')]['sql'][0][5] if c[2] == 'r'}
+    check('데이터 흐름: INSERT 의 컬럼과 #{필드}를 자리로 맞춘다 (jdbcType 이 붙어도, 식으로 채운 컬럼은 비운다)', ins.get('MEMBER_ID') == 'memberId' and ins.get('BRANCH_CODE') == 'branchCode' and ins.get('LOANED_AT') == '', ins)
+    check('데이터 흐름: SELECT 의 별칭과 밑줄 → 낙타 이름 설정을 반영한다 (include 조각 포함)', sel.get('bookTitle') == 'TITLE' and sel.get('loanedAt') == 'LOANED_AT' and sel.get('loanId') == 'LOAN_ID' and 'loanYear' in sel, sel)
+    old_cols = {c[1]: c[0] for x in mem[('OldLoanService', 'history')]['sql'] for c in x[5] if c[2] == 'r'}
+    check('데이터 흐름: 낙타 이름 설정이 없는 서버는 컬럼 이름 그대로 둔다', old_cols.get('LOAN_ID') == 'LOAN_ID' and old_cols.get('MEMBER_NAME') == 'NAME', old_cols)
+    lr = {m['n']: m['s'] for m in tables[('library-server', 'LOAN_RECORD')].get('m', [])}
+    check('데이터 흐름: 테이블의 필드로 SQL 에 나온 컬럼과 맞는 필드가 보인다', 'BRANCH_CODE' in lr and 'branchCode' in lr['BRANCH_CODE'] and '쓰기' in lr['BRANCH_CODE'], lr)
+    fl = mem[('LoanController', 'borrow')].get('flow', {})
+    check('데이터 흐름: 서버가 받는 VO 의 필드와 필수로 보는 필드(검사 메서드가 4xx 를 낸다)를 찾는다', fl.get('t') == 'LoanForm' and fl.get('how') == 'body' and sorted(r[0] for r in fl.get('req', [])) == ['bookId', 'branchCode', 'memberId']
+          and all(r[1] == 'requireText' for r in fl['req']), fl)
+    cols = {(r[0], r[2]) for r in fl.get('cols', [])}
+    check('데이터 흐름: 받은 필드가 닿는 컬럼 (서비스가 옮겨 담은 것 포함), 서버가 채우는 필드', {('branchCode', 'BRANCH_CODE'), ('branchCode', 'SHELF'), ('memo', 'MEMO')} <= cols and fl.get('srv') == ['status'], (cols, fl.get('srv')))
+    send = mem[('LibraryApi', 'borrow')].get('send', [{}])[0]
+    rows = {r[0]: r for r in send.get('rows', [])}
+    check('데이터 흐름: 앱의 보내는 값 → 서버의 받는 필드 → 컬럼 (보낼 때 이름 @SerializedName 으로 맞춘다)', send.get('route') == 'POST /library/loans' and rows.get('memo', [0, 0, 0])[1:3] == [1, 1]
+          and rows['branchCode'][3] == 'requireText' and ['LOAN_RECORD', 'BRANCH_CODE', 'w'] in rows['branchCode'][4] and rows.get('status', [0, 1])[1] == 0, send)
+    q = mem[('LibraryApi', 'monthly')].get('send', [{}])[0]
+    check('데이터 흐름: 쿼리 이름(@Query)도 @ModelAttribute 로 받는 필드와 맞춘다', {r[0]: r[4] for r in q.get('rows', [])}.get('month') == [['LOAN_RECORD', 'LOAN_MONTH', 'k']], q)
+    warn = mem[('QuickBorrowScreen', 'quickBorrow')].get('warn', [])
+    check('데이터 흐름: 필수 값을 채우지 않고 보내는 자리를 400 가능으로 표시한다 (주석 처리한 채우기는 채운 것이 아니다)', len(warn) == 1 and warn[0]['miss'] == ['branchCode'] and warn[0]['code'] == 400
+          and warn[0]['route'] == 'POST /library/loans' and warn[0]['by'] == ['requireText'], warn)
+    check('데이터 흐름: 다 채워 보내는 자리는 표시하지 않는다', 'warn' not in mem[('BorrowScreen', 'borrow')] and mem[('LoanController', 'borrow')].get('risk', [[0, 0, 0]])[0][2] == ['branchCode'], mem[('BorrowScreen', 'borrow')])
+    check('데이터 흐름: 실행 결과에 테이블 수와 400 가능 호출 수가 나온다', '데이터 흐름: 테이블 6개' in out and '400 가능 호출 1곳' in out, out[-600:])
+    if subprocess.run(['node', '--version'], capture_output=True).returncode == 0:
+        r = subprocess.run(['node', os.path.join(REPO, 'tests', 'viewer-smoke.js'), os.path.join(REPO, 'code-atlas.html'), ws], capture_output=True, text=True)
+        check('데이터 흐름: 화면의 설명 패널에 SQL · 보내는 값 · 400 가능이 그려진다', r.returncode == 0 and '데이터 흐름: 테이블 6개' in r.stdout and '400 가능 1곳' in r.stdout, (r.stdout + r.stderr)[-600:])
+    seen = set()
+    for seed in ('1', '2', '3'):
+        r = subprocess.run([sys.executable, os.path.join(REPO, 'atlas', 'atlas.py'), '--config', cfg, 'sync', '--force'], capture_output=True, text=True, env=dict(os.environ, PYTHONHASHSEED=seed))
+        recs2 = json.load(open(os.path.join(ws, 'atlas-data.json'), encoding='utf-8'))
+        seen.add(json.dumps([x for x in recs2 if x['rt'] != 'meta'], sort_keys=True))
+    check('데이터 흐름: 해시 씨앗을 바꿔 다시 분석해도 결과가 같다', len(seen) == 1, len(seen))
+
+
+# 접두어 동점: 서로 다른 서버 둘이 같은 접두어 근거로 맞으면 아무것이나 고르지 않는다
+#   · 두 서버가 같은 API(/api/items …)를 갖고, 웹은 게이트웨이 접두어 /gw 를 붙여 부른다. /gw 를 떼면 두 서버 모두에 똑같이 맞는다.
+#   · 예전에는 집합 순서로 하나를 골라, PYTHONHASHSEED 에 따라 선이 이 서버로 갔다 저 서버로 갔다 했다.
+def spring_server(folder, name, extra):
+    base = os.path.join(folder, name)
+    put(os.path.join(base, 'pom.xml'), '<project><artifactId>%s</artifactId></project>' % name)
+    put(os.path.join(base, 'src', 'main', 'java', 'tie', name.replace('-', ''), 'ItemController.java'), """package tie;
+
+@RestController
+@RequestMapping("/api/items")
+public class ItemController {
+    @GetMapping("") public Object list() { return null; }
+    @GetMapping("/{id}") public Object one(@PathVariable("id") long id) { return null; }
+    @PostMapping("/{id}/hold") public Object hold(@PathVariable("id") long id) { return null; }
+    @GetMapping("/%s") public Object only() { return null; }
+}
+""" % extra)
+
+
+with tempfile.TemporaryDirectory() as src:
+    print('접두어 동점: 서로 다른 서버가 같은 근거로 맞으면 확인이 필요한 호출로 둔다')
+    spring_server(src, 'alpha-api', 'alpha')
+    spring_server(src, 'beta-api', 'beta')
+    web(src, 'gw-web', """
+export const a = () => fetch('/gw/api/items');
+export const b = (id: number) => fetch(`/gw/api/items/${id}`);
+export const c = (id: number) => fetch(`/gw/api/items/${id}/hold`, { method: 'POST' });
+""")
+    results = []
+    for seed in ('0', '1', '2', '3', '4', '5'):
+        with tempfile.TemporaryDirectory() as ws:
+            cfg = os.path.join(ws, 'atlas.config.json')
+            env = dict(os.environ, PYTHONHASHSEED=seed)
+            for args in (['init', 'tie'], ['add', os.path.join(src, 'alpha-api')], ['add', os.path.join(src, 'beta-api')], ['add', os.path.join(src, 'gw-web')], ['sync']):
+                r = subprocess.run([sys.executable, os.path.join(REPO, 'atlas', 'atlas.py'), '--config', cfg, *args], capture_output=True, text=True, env=env)
+            meta, units, http = load(ws)
+            results.append((sorted(k for k in http if k[0] == 'gw-web'), sorted((p['call'], tuple(c[0] for c in p['cands'])) for p in meta.get('pending', []))))
+            if seed == '0':
+                edit(cfg, lambda d: d['link'].update(calls={'gw-web': ['beta-api']}))
+                subprocess.run([sys.executable, os.path.join(REPO, 'atlas', 'atlas.py'), '--config', cfg, 'sync'], capture_output=True, text=True, env=env)
+                after = load(ws)[2]
+    check('접두어 동점: 어느 서버로도 선을 긋지 않고 두 서버를 후보로 남긴다', results[0][0] == [] and len(results[0][1]) == 3 and all(c == ('alpha-api', 'beta-api') for _, c in results[0][1]), results[0])
+    check('접두어 동점: PYTHONHASHSEED 를 바꿔 여섯 번 돌려도 결과가 같다', all(r == results[0] for r in results), results)
+    check('접두어 동점: 설정(link.calls)에 적은 서버가 있으면 그리로 잇는다', len(after.get(('gw-web', 'beta-api'), [])) == 3 and ('gw-web', 'alpha-api') not in after, sorted(after))
+
 print('실패 %d건: %s' % (len(fails), ', '.join(fails)) if fails else '통과')
 sys.exit(1 if fails else 0)

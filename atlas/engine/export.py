@@ -46,6 +46,14 @@ for i, u in enumerate(units):
             o['c'] = [[t, units[t]['_remap'][tm]] for t, tm in m['c']]
         if m.get('x'):
             o['lit'] = m['x']
+        if m.get('sql'):          # 이 메서드가 쓰는 매퍼 문장: [전체 id, 파일, 줄, 종류, [[테이블, r|w]], [[컬럼, 필드, r|w|k, 테이블]]]
+            o['sql'] = [[x['id'], x['file'], x['line'], x['tag'], x['tables'], x['cols']] for x in m['sql'][:8]]
+        if m.get('flow'):         # 요청을 받는 메서드: 받는 VO 와 필드, 필수로 보는 필드, 필드가 닿는 컬럼
+            o['flow'] = m['flow']
+        if m.get('body'):         # 앱의 호출 선언: 보내는 VO(또는 쿼리 이름)와 필드
+            o['body'] = dict(t=m['body']['t'], how=m['body']['how'], f=m['body']['f'])
+        if m.get('sets'):         # new VO() 를 만들어 채운 필드
+            o['sets'] = m['sets']
         mem.append(o)
     if mem:
         rec['m'] = mem
@@ -81,6 +89,6 @@ RESULT = dict(
         unread_sites=[[kind, name, argi, i, _m(i, mi), v, above] for kind, name, argi, i, mi, v, above in unread_sites][:6000],
     ),
     stats=dict(files=sum(1 for k in file_info if k), units=len(units), members=sum(len(u['members']) for u in units), literals=n_lit,
-               annotations=n_ann, string_calls=n_scall, status_sites=n_status, rule_hits=dict(rule_hits),
+               annotations=n_ann, string_calls=n_scall, status_sites=n_status, dataflow=dict(df_stats, missing_ns=sorted(df_missing_ns.items(), key=lambda kv: -kv[1])[:8]), rule_hits=dict(rule_hits),
                parsers={s['id']: SITTER_USED.get(s['lang'], 'builtin') for s in SYSTEMS}),
 )

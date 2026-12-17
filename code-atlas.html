@@ -140,6 +140,10 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--holo);outline-o
 .mini-act{font:500 10px var(--font-mono);color:var(--ink-faint);border:1px solid var(--line-soft);padding:2px 6px;letter-spacing:0;text-transform:none;margin-left:auto}
 .mini-act:hover{color:var(--ink);border-color:var(--holo)}
 .mini-act.open-src{margin-left:8px;white-space:nowrap} button.code.open-src:hover{color:var(--ink);border-color:var(--holo)}
+.ftab{width:100%;border-collapse:collapse;font:400 11px/1.4 var(--font-mono);color:var(--ink-dim);margin-top:4px}
+.ftab th{font-weight:500;text-align:left;color:var(--ink-faint);border-bottom:1px solid var(--line-soft);padding:2px 4px}
+.ftab td{padding:2px 4px;border-bottom:1px dashed var(--line-soft);overflow-wrap:anywhere;vertical-align:top}
+.ftab td b{color:#FFB454;font-weight:500} .ftab tr.bad td{color:#FF7A88} .ftab tr.bad td b{color:#FF7A88}
 .lits{display:flex;flex-wrap:wrap;gap:5px}
 .lit{font:400 11px/1.4 var(--font-body);color:var(--ink-dim);border:1px dashed var(--line);padding:2px 6px;max-width:100%;overflow-wrap:anywhere}
 
@@ -881,7 +885,7 @@ function draw(now){
           if (on || tr){ ctx.fillStyle = rgba(TRACE, on ? 0.32 : 0.2); ctx.fillRect(u.x+3, y+2, u.w-6, MR-1); }
           const hotLg = show.rt && LG && m.lg ? m.lg : null, hotRt = (rtOn && m.rt && m.rt.bad) || (hotLg && hotLg.err);
           if (hotRt){ ctx.fillStyle = rgba(RED, 0.14 + 0.24*pulse); ctx.fillRect(u.x+3, y+2, u.w-6, MR-1); }
-          if (m.st && m.st.some(c => c[0] >= 400)){ ctx.fillStyle = RED; ctx.fillRect(u.x+u.w-5, y+4, 2.5, MR-7); }
+          if ((m.st && m.st.some(c => c[0] >= 400)) || m.warn){ ctx.fillStyle = RED; ctx.fillRect(u.x+u.w-5, y+4, 2.5, MR-7); }
           const nameW = Math.min((m.n.length + 2)*6.5, u.w*0.4), rightMax = hotRt ? u.w - 28 - nameW : 140;
           const right = fit((rtOn && m.rt && m.rt.bad ? badText(m.rt, RT.from) + ' · ' : '') + (hotLg ? '로그 ' + lgText(hotLg) + ' · ' : '') + (m.route || `L${m.l}`), rightMax, 10.5, 0.6);
           ctx.fillStyle = m.route || m.h ? '#FFD166' : m.db ? '#D7A6FF' : '#BFE9F8';
@@ -1334,6 +1338,9 @@ function unitCard(u, maxM, kw){
     if (m.h) ex.push('API→ ' + m.h.map(([t,tm,lab]) => `${lab} (#${t} ${UNITS[t].name}.${UNITS[t].m[tm].n})`).join(', '));
     if (m.c && m.c.length) ex.push('호출→ ' + m.c.slice(0,8).map(([t,tm]) => `#${t} ${UNITS[t].name}.${UNITS[t].m[tm].n}`).join(', '));
     if (m.db) ex.push('DB→ ' + m.db.map(([t,op]) => `#${t} ${UNITS[t].name}(${op === 'w' ? '쓰기' : '읽기'})`).join(', '));
+    if (m.warn) ex.push('400 가능: ' + m.warn.map(w => `${w.route} 에 ${w.miss.join(', ')} 없이 보냄(서버 ${w.by.join(', ')} 이 필수로 봄)`).join('; '));
+    if (m.send) ex.push('보내는 값→컬럼: ' + m.send.map(x => x.rows.map(([f, s, g, req, cols]) => `${s ? f : '-'}→${g ? f : '-'}${req ? '(필수)' : ''}${cols.length ? '→' + colsText(cols) : ''}`).join(', ')).join('; '));
+    if (m.sql) ex.push('SQL: ' + m.sql.map(([id, f, l, tag, tabs]) => `${id.split('.').pop()} ${tag} ${tabs.map(([t, op]) => t + (op === 'w' ? '(쓰기)' : '(읽기)')).join(' ')}`).join(', '));
     if (m.lit) ex.push('문자열: ' + m.lit.slice(0,6).join(' | '));
     if (m.open) ex.push('분석 범위 안에 호출자 없음');
     if (m.lg && LG) ex.push('앱 로그: ' + lgText(m.lg) + (m.lg.ex.length ? ' · 예외 ' + lgEx(m.lg.ex, 3) : ''));
@@ -1701,11 +1708,11 @@ async function apiPost(name, body){
 // 편집기로 열기: 로컬 서버(atlas.py open)로 열었을 때만 나온다. 서버가 이 컴퓨터에 깔린 편집기 가운데 파일 종류에 맞는 것을 골라 그 줄에서 연다
 const OPEN_TIP = '이 컴퓨터의 편집기로 엽니다. 파일 종류에 맞는 편집기를 찾아 프로젝트와 함께 그 줄에서 열고, 없으면 OS 의 기본 편집기로 파일만 엽니다.';
 const openBtn = (u, line, label) => API.ok && u.file ? `<button class="mini-act open-src" data-act="open-src" data-ou="${u.i}"${line > 0 ? ` data-line="${line}"` : ''} title="${OPEN_TIP}">${esc(label)}</button>` : '';
-async function openSource(ui, line){
+async function openSource(ui, line, file){
   const u = UNITS[ui]; if (!u || !u.file || !API.ok) return;
   try {
-    const r = await fetch('api/open', {method:'POST', headers:{'Content-Type':'application/json', 'X-Atlas-Token':API.token}, body:JSON.stringify(line > 0 ? {id:u.id, line} : {id:u.id})}), d = await r.json().catch(() => ({}));
-    flash(r.ok ? `편집기로 열었습니다 · ${d.editor} · ${d.project ? d.project + ' 프로젝트 · ' : ''}${u.file.split('/').pop()}${d.line ? ':' + d.line : line > 0 ? ' (이 편집기로는 줄까지 가지 못합니다)' : ''}${d.copy ? ' · CodeAtlas 가 받아 둔 사본입니다' : ''}` : d.error || '편집기로 열지 못했습니다.');
+    const r = await fetch('api/open', {method:'POST', headers:{'Content-Type':'application/json', 'X-Atlas-Token':API.token}, body:JSON.stringify(Object.assign(line > 0 ? {id:u.id, line} : {id:u.id}, file ? {file} : {}))}), d = await r.json().catch(() => ({}));
+    flash(r.ok ? `편집기로 열었습니다 · ${d.editor} · ${d.project ? d.project + ' 프로젝트 · ' : ''}${(file || u.file).split('/').pop()}${d.line ? ':' + d.line : line > 0 ? ' (이 편집기로는 줄까지 가지 못합니다)' : ''}${d.copy ? ' · CodeAtlas 가 받아 둔 사본입니다' : ''}` : d.error || '편집기로 열지 못했습니다.');
   } catch (e){ flash('편집기로 열지 못했습니다. 로컬 서버가 꺼져 있을 수 있습니다.'); }
 }
 const minBtn = () => `<button class="x" data-act="min-insp" aria-expanded="${!state.min}" aria-label="${state.min ? '설명 펼치기' : '설명 접기'}">${state.min ? '펼치기' : '접기'}</button>`;
@@ -1747,7 +1754,7 @@ function renderInspector(){
       <p class="note" style="margin-top:6px">같은 경로가 여러 서버에 있습니다. ${API.ok ? '설정에서 이 시스템이 부르는 서버를 정하면 다음 분석부터 이어집니다.' : '작업 공간 설정의 link.calls 에 이 시스템이 부르는 서버를 적으면 이어집니다.'}</p>${API.ok ? `<div class="acts" style="margin-top:8px"><button class="act" data-act="cfg">설정 열기</button></div>` : ''}</section>` : ''}
     ${inUse.length ? `<section><h3>여기로 들어오는 곳 <em>${inUse.length}</em></h3>${chipList(inUse, e => e.s, u)}</section>` : ''}
     ${outUse.length ? `<section><h3>여기서 나가는 곳 <em>${outUse.length}</em></h3>${chipList(outUse, e => e.t, u)}</section>` : ''}
-    ${u.m.length ? `<section><h3>${u.kind === 'table' || u.kind === 'enum' ? '필드' : u.kind === 'infra' ? '주소(인스턴스)' + (u.m.some(m => m.route) ? ' · 받는 요청' : '') : '메서드'} <em>${u.m.length}</em></h3><div class="mlist">${u.m.map((m,i) => `<button class="mrow${sm === i ? ' on' : ''}" data-m="${i}"><span class="dot" style="background:${m.rt && m.rt.bad || (m.st && m.st.some(c => c[0] >= 400)) ? RED : m.route || m.h ? EK.http.c : m.db ? EK.db.c : 'transparent'}"></span><span class="n">${esc(m.k === 'field' || m.k === 'inst' ? m.s : m.n)}</span><span class="l">${m.rt && m.rt.bad && RT ? `<b>${esc(badText(m.rt, RT.from))}</b> ` : ''}${m.route ? esc(m.route) : m.k === 'field' || m.k === 'inst' ? '' : 'L' + m.l + (m.e > m.l ? '–' + m.e : '')}</span></button>${sm === i ? memberDetail(u, m) : ''}`).join('')}</div></section>` : ''}
+    ${u.m.length ? `<section><h3>${u.kind === 'table' || u.kind === 'enum' ? '필드' : u.kind === 'infra' ? '주소(인스턴스)' + (u.m.some(m => m.route) ? ' · 받는 요청' : '') : '메서드'} <em>${u.m.length}</em></h3><div class="mlist">${u.m.map((m,i) => `<button class="mrow${sm === i ? ' on' : ''}" data-m="${i}"><span class="dot" style="background:${m.rt && m.rt.bad || m.warn || (m.st && m.st.some(c => c[0] >= 400)) ? RED : m.route || m.h ? EK.http.c : m.db ? EK.db.c : 'transparent'}"></span><span class="n">${esc(m.k === 'field' || m.k === 'inst' ? m.s : m.n)}</span><span class="l">${m.rt && m.rt.bad && RT ? `<b>${esc(badText(m.rt, RT.from))}</b> ` : ''}${m.route ? esc(m.route) : m.k === 'field' || m.k === 'inst' ? '' : 'L' + m.l + (m.e > m.l ? '–' + m.e : '')}</span></button>${sm === i ? memberDetail(u, m) : ''}`).join('')}</div></section>` : ''}
     ${u.nested ? `<section><h3>안에 든 타입</h3><p class="path">${u.nested.map(esc).join(' · ')}</p></section>` : ''}
     ${u.tests ? `<section><h3>관련 테스트</h3><p class="path">${u.tests.map(esc).join('<br>')}</p></section>` : ''}
     <section class="acts"><button class="act${state.impact && state.impact.root === u.i ? ' on' : ''}" data-act="impact">고치면 영향받는 곳</button><button class="act" data-act="goto">이 위치로 확대</button></section>
@@ -1803,6 +1810,21 @@ function copyText(text){
   const done = ok => flash(ok ? '복사했습니다.' : '복사하지 못했습니다. 글을 직접 골라 복사해 주세요.');
   try { navigator.clipboard.writeText(text).then(() => done(true), () => done(false)); } catch (e){ done(false); }
 }
+/* 데이터 흐름: 매퍼 SQL · 보내는 값 → 받는 필드 → 컬럼 · 400 가능 (분석이 이름으로 맞춘 것. 실제 값은 없다) */
+const FOP = {w:'쓰기', r:'읽기', k:'조건'};
+const colsText = cs => cs.map(([t, c, op]) => `${t}.${c}${op === 'w' ? '' : ' (' + FOP[op] + ')'}`).join(', ');
+function dataBlocks(u, m){
+  const out = [];
+  for (const w of m.warn || []){ const t = UNITS[w.to[0]], tm = t.m[w.to[1]];
+    out.push(`<div><h3 style="color:${RED}">400 가능 <em>서버가 필수로 보는 값을 채우지 않고 보냅니다</em></h3><div class="xlink"><button class="xrow" data-u="${w.to[0]}" data-um="${w.to[1]}" style="--c:${RED}"><span class="k">400 가능</span><span class="n">${esc(w.route)} · 빠진 값 ${w.miss.map(esc).join(', ')}<span class="r">${esc(SYS[t.sys].name)} · ${esc(t.name)}.${esc(tm.n)} · 검사 ${w.by.map(esc).join(', ')}</span></span></button></div></div>`); }
+  for (const x of m.send || []) out.push(`<div><h3>보내는 값 → 받는 필드 → 컬럼 <em>${esc(x.route)}${x.t ? ' · ' + esc(x.t) : ''}</em></h3><table class="ftab"><tr><th>보내는 값</th><th>받는 필드</th><th>컬럼</th></tr>${x.rows.map(([f, sent, got, req, cols]) => `<tr${req && !sent ? ' class="bad"' : ''}><td>${sent ? esc(f) : '—'}</td><td>${got ? esc(f) : '—'}${req ? ` <b title="${esc(req)} 에서 검사">필수</b>` : ''}</td><td>${cols.length ? esc(colsText(cols)) : '—'}</td></tr>`).join('')}</table>${x.srv && x.srv.length ? `<p class="note">서버가 채우는 필드: ${x.srv.map(esc).join(', ')}</p>` : ''}</div>`);
+  if (m.flow){ const f = m.flow, req = new Map(f.req.map(r => [r[0], r])), cols = {};
+    for (const [fd, tab, col, op, via] of f.cols) (cols[fd] = cols[fd] || []).push([tab, col + (via ? ` ← ${via}` : ''), op]);
+    out.push(`<div><h3>받는 값 → 컬럼 <em>${f.how === 'body' ? '본문' : f.how === 'model' ? '쿼리 · 폼' : '요청 인자'}${f.t ? ' · ' + esc(f.t) : ''}</em></h3><table class="ftab"><tr><th>필드</th><th>필수 검사</th><th>컬럼</th></tr>${f.f.filter(x => req.has(x) || cols[x]).map(x => `<tr><td>${esc(x)}</td><td>${req.has(x) ? `<b>${esc(req.get(x)[1])}</b>${req.get(x)[2] ? ' L' + req.get(x)[2] : ''}` : ''}</td><td>${cols[x] ? esc(colsText(cols[x])) : '—'}</td></tr>`).join('')}</table>${f.f.some(x => !req.has(x) && !cols[x]) ? `<p class="note">컬럼에 닿지 않는 필드 ${f.f.filter(x => !req.has(x) && !cols[x]).length}개: ${f.f.filter(x => !req.has(x) && !cols[x]).slice(0, 12).map(esc).join(', ')}</p>` : ''}${f.srv.length ? `<p class="note">서버가 채우는 필드: ${f.srv.map(esc).join(', ')}</p>` : ''}</div>`); }
+  if (m.risk) out.push(`<div><h3 style="color:${RED}">필수 값 없이 부르는 곳 <em>400 가능</em></h3><div class="xlink">${m.risk.map(([cu, cmi, miss]) => `<button class="xrow" data-u="${cu}" data-um="${cmi}" style="--c:${RED}"><span class="k">400 가능</span><span class="n">${esc(UNITS[cu].name)}.${esc(UNITS[cu].m[cmi].n)}<span class="r">${esc(SYS[UNITS[cu].sys].name)} · 빠진 값 ${miss.map(esc).join(', ')}</span></span></button>`).join('')}</div></div>`);
+  if (m.sql) out.push(`<div><h3>SQL 문장 <em>매퍼 · 컬럼 ↔ 필드</em></h3>${m.sql.map(([id, file, line, tag, tabs, cols]) => `<p class="path">${esc(id.split('.').slice(-2).join('.'))} · ${esc(tag)} · ${tabs.map(([t, op]) => esc(t) + ' ' + FOP[op]).join(', ')}${API.ok && u.file ? `<button class="mini-act open-src" data-act="open-src" data-ou="${u.i}" data-line="${line}" data-file="${esc(file)}" title="${OPEN_TIP}">L${line} 열기</button>` : ''}</p>${cols.length ? `<table class="ftab"><tr><th>컬럼</th><th>필드</th><th></th></tr>${cols.map(([c, f, op, t]) => `<tr><td>${esc(c ? (t ? t + '.' : '') + c : '(식)')}</td><td>${esc(f || '(식)')}</td><td>${FOP[op] || ''}</td></tr>`).join('')}</table>` : ''}`).join('')}</div>`);
+  return out.join('');
+}
 function memberDetail(u, m){
   const ref = ([t,tm]) => `<button class="chip" data-u="${t}" data-um="${tm}"><i style="--c:${KIND[UNITS[t].kind][3]}"></i><span>${esc(UNITS[t].name)}.${esc(UNITS[t].m[tm].n)}</span>${UNITS[t].sys !== u.sys ? `<small>${esc(SYS[UNITS[t].sys].name)}</small>` : ''}</button>`;
   const calls = (m.c||[]).map(ref).join(''), http = (m.h||[]).map(([t,tm,lab]) => `<button class="xrow" data-u="${t}" data-um="${tm}" style="--c:${EK.http.c}"><span class="k">API</span><span class="n">→ ${esc(lab)}<span class="r">${esc(SYS[UNITS[t].sys].name)} · ${esc(UNITS[t].name)}.${esc(UNITS[t].m[tm].n)}</span></span></button>`).join('');
@@ -1817,12 +1839,13 @@ function memberDetail(u, m){
     ${m.lit ? `<div class="lits">${m.lit.map(t => `<span class="lit">${esc(t)}</span>`).join('')}</div>` : ''}
     ${m.open ? `<p class="note">분석 범위 안에는 이 API를 부르는 곳이 없습니다(열린 접점). 브라우저나 아직 분석하지 않은 다른 시스템이 호출자일 수 있고, 그 저장소를 분석하면 여기에 이어집니다.</p>` : ''}
     ${http ? `<div class="xlink">${http}</div>` : ''}
+    ${dataBlocks(u, m)}
     ${callers ? `<div><h3>이 메서드를 부르는 곳</h3><div class="chips">${callers}</div></div>` : ''}
     ${calls ? `<div><h3>이 메서드가 부르는 곳</h3><div class="chips">${calls}</div></div>` : ''}
     ${db ? `<div><h3>건드리는 테이블</h3><div class="chips">${db}</div></div>` : ''}
     ${rtm}${lgMethodBlock(m, u)}${valsBlock(u.i, u.m.indexOf(m))}${trendBlock(u.i, u.m.indexOf(m))}${chgBlock(u.i, u.m.indexOf(m))}${exits}
     ${m.route || m.rt || m.lg ? `<div><div class="acts"><button class="mini-act" style="margin-left:0" data-act="handoff">${state.sel && state.sel.handoff ? '전달용 글 닫기' : '전달용 글'}</button>${state.sel && state.sel.handoff ? `<button class="mini-act" style="margin-left:6px" data-act="copy-pre">복사</button>` : ''}</div>${state.sel && state.sel.handoff ? `<pre class="copyable">${esc(handoffText(u, u.m.indexOf(m)))}</pre>` : ''}</div>` : ''}
-    ${m.k === 'inst' ? `<p class="note">이 주소로 가는 호출은 뒤에 있는 서버로 이어집니다.</p>` : !http && !callers && !calls && !db && !m.open && !exits ? `<p class="note">정적 분석으로 잡힌 호출 관계가 없습니다.</p>` : ''}</div>`;
+    ${m.k === 'inst' ? `<p class="note">이 주소로 가는 호출은 뒤에 있는 서버로 이어집니다.</p>` : m.k === 'field' && u.kind === 'table' ? '' : !http && !callers && !calls && !db && !m.open && !exits && !m.sql && !m.send && !m.flow && !m.warn ? `<p class="note">정적 분석으로 잡힌 호출 관계가 없습니다.</p>` : ''}</div>`;
 }
 function selectUnit(ui, mi=null, fly=false){
   if (state.sel && state.sel.u !== ui && !NAV.back){ NAV.hist.push([state.sel.u, state.sel.m]); if (NAV.hist.length > 60) NAV.hist.shift(); }
@@ -3000,7 +3023,7 @@ function bindInput(){
     else if (t.dataset.act === 'changes') showChanges();
     else if (t.dataset.act === 'rt-list') showAbnormal();
     else if (t.dataset.act === 'lg-list') showAppLog();
-    else if (t.dataset.act === 'open-src') openSource(+t.dataset.ou, +t.dataset.line || 0);
+    else if (t.dataset.act === 'open-src') openSource(+t.dataset.ou, +t.dataset.line || 0, t.dataset.file || '');
     else if (t.dataset.act === 'rt-toggle'){ show.rt = !show.rt; renderRuntime(); invalidate(); }
     else if (t.dataset.act === 'rt-steps') showSteps();
     else if (t.dataset.act === 'cap-play') capPlay();
@@ -3136,7 +3159,7 @@ function buildRecords(K){
     for (const s of sysBase) meta.systems.push({id:s.id + tag, name:s.name, sub:`가상 복제 ${k+1}`, base:s.id});
     for (const u of units){
       const cu = {...u, i:u.i + off, id:u.id + tag, sys:u.sys + tag};
-      if (u.m) cu.m = u.m.map(m => { const x = {...m}; if (m.c) x.c = m.c.map(([t,tm]) => [t+off, tm]); if (m.h) x.h = m.h.map(([t,tm,lab]) => [t+off, tm, lab]); if (m.db) x.db = m.db.map(([t,op]) => [t+off, op]); return x; });
+      if (u.m) cu.m = u.m.map(m => { const x = {...m}; if (m.c) x.c = m.c.map(([t,tm]) => [t+off, tm]); if (m.h) x.h = m.h.map(([t,tm,lab]) => [t+off, tm, lab]); if (m.db) x.db = m.db.map(([t,op]) => [t+off, op]); delete x.send; delete x.warn; delete x.risk; return x; });
       out.push(cu);
     }
     for (const e of edges) out.push({...e, s:e.s + off, t:e.t + off});

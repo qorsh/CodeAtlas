@@ -1,0 +1,638 @@
+"""분석 엔진 · 데이터 흐름. 서버 코드에서 DB 테이블·컬럼까지, 그리고 요청 값이 어느 필드로 들어가는지를 읽는다.
+
+  1) MyBatis · iBatis 매퍼 XML
+       namespace + 문장 id → 매퍼 인터페이스의 메서드 (namespace 가 인터페이스의 전체 이름)
+       문자열로 부르는 꼴 → 부르는 메서드: dao.insertBySqlId(NAMESPACE + "id", vo) · sqlSession.selectList("ns.id")
+         (상수는 같은 파일에 적힌 문자열이면 풀고, 매퍼에 있는 문장 id 와 맞을 때만 잇는다)
+       SQL 의 FROM · JOIN · INTO · UPDATE · DELETE FROM 테이블 → 읽기 / 쓰기
+       매퍼 인터페이스의 @Select("…") 같은 어노테이션 SQL 도 같은 방법으로 읽는다
+  2) 컬럼 ↔ 필드 표
+       INSERT (컬럼) VALUES (#{필드}) · UPDATE SET 컬럼 = #{필드} · WHERE 컬럼 = #{필드} · SELECT 컬럼 AS 별칭 · resultMap
+       mapUnderscoreToCamelCase(map-underscore-to-camel-case) 설정이 켜져 있으면 REG_DATE → regDate 로 맞춘다
+  3) 요청 값
+       서버: @RequestBody · @ModelAttribute 로 받는 VO 의 필드, @RequestParam 이름
+             그 요청에서 부르는 메서드들이 4xx 를 내며 필수로 보는 필드 (validate(vo.getX()) · if (vo.getX() == null) throw · @NotNull + @Valid)
+             요청 VO 를 넘겨받아 쓰는 SQL 의 컬럼 (setY(getX()) 로 옮겨 담은 것 포함)
+       앱:   Retrofit @Body 의 VO 필드(@SerializedName 이름), @Query 이름
+             new VO() 를 만들어 setX(…) 로 채우는 자리마다 채운 필드
+  어느 앱 호출이 어느 서버 API 로 가는지는 연결 단계가 정한다. 거기서 이 정보를 맞춰 '보내는 값 → 받는 필드 → 컬럼'과 '400 가능'을 만든다.
+결과에는 이름(테이블·컬럼·필드·문장 id)과 줄 번호만 담는다. SQL 본문은 담지 않는다.
+"""
+import html as _html
+
+register_language('mybatis', exts=[], schema=True, parse=None)       # 매퍼 XML 은 코드 분석에서 빼고, 테이블 유닛의 자리로만 쓴다
+
+DF_SQL_KW = {'SELECT', 'WHERE', 'SET', 'VALUES', 'DUAL', 'LATERAL', 'ONLY', 'TABLE', 'AS', 'ON', 'AND', 'OR', 'NOT', 'NULL', 'GROUP', 'ORDER', 'BY',
+             'LIMIT', 'UNION', 'INNER', 'LEFT', 'RIGHT', 'OUTER', 'CROSS', 'FULL', 'NATURAL', 'IGNORE', 'LOW_PRIORITY', 'DELAYED', 'HIGH_PRIORITY', 'QUICK',
+             'IF', 'EXISTS', 'WITH', 'JOIN', 'STRAIGHT_JOIN', 'FOR', 'HAVING', 'WINDOW', 'NOWAIT', 'SKIP', 'LOCKED', 'OF', 'UNNEST', 'IN', 'INTO', 'USING', 'WHEN', 'THEN', 'ELSE', 'END', 'CASE', 'DISTINCT'}
+DF_TABLE_AT = re.compile(r'\b(DELETE\s+FROM|MERGE\s+INTO|INSERT\s+(?:IGNORE\s+)?INTO|REPLACE\s+INTO|FROM|JOIN|UPDATE|INTO)\s+([A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)?)', re.I)
+DF_PARAM = re.compile(r'#\{\s*([A-Za-z_][\w.]*)[^}]*\}|\$\{\s*([A-Za-z_][\w.]*)[^}]*\}|#([A-Za-z_][\w.]*)(?::\w+)?#')
+DF_STMT = re.compile(r'<(select|insert|update|delete|statement|procedure)\b([^>]*)>(.*?)</\1\s*>', re.S | re.I)
+DF_SQL_CALL = re.compile(r'(?:^|\.)(select\w*|insert\w*|update\w*|delete\w*|query\w*|queryFor\w*|\w*BySqlId|execute\w*)$', re.I)
+DF_REQ_FAIL = lambda st: any(400 <= c[0] < 500 for c in st or [])
+
+
+def df_attr(attrs, *names):
+    for n in names:
+        m = re.search(r'\b' + n + r'\s*=\s*"([^"]*)"', attrs)
+        if m:
+            return m.group(1).strip()
+    return ''
+
+
+def df_camel(name):
+    """REG_DATE → regDate. 밑줄이 없으면 그대로 둔다(MyBatis 도 그렇다)."""
+    if '_' not in name:
+        return name
+    parts = [p for p in name.lower().split('_') if p]
+    return parts[0] + ''.join(p[:1].upper() + p[1:] for p in parts[1:]) if parts else name
+
+
+def df_split_top(text, sep=','):
+    out, depth, cur = [], 0, ''
+    for c in text:
+        if c in '({':
+            depth += 1
+        elif c in ')}':
+            depth -= 1
+        if c == sep and depth == 0:
+            out.append(cur)
+            cur = ''
+        else:
+            cur += c
+    out.append(cur)
+    return [x.strip() for x in out]
+
+
+def df_param_name(text):
+    m = DF_PARAM.fullmatch(text.strip())
+    if not m:
+        return ''
+    name = next(g for g in m.groups() if g)
+    return name.split('.')[-1]
+
+
+def df_blank_quotes(sql):
+    """'출근' 같은 문자열 값 안의 낱말을 테이블로 읽지 않게 같은 길이의 공백으로 바꾼다."""
+    return re.sub(r"'(?:[^']|'')*'", lambda m: "'" + ' ' * (len(m.group(0)) - 2) + "'", sql)
+
+
+def df_paren_owner(sql, pos):
+    """pos 를 감싼 가장 안쪽 괄호의 여는 자리. 없으면 -1."""
+    depth = 0
+    for k in range(pos - 1, -1, -1):
+        c = sql[k]
+        if c == ')':
+            depth += 1
+        elif c == '(':
+            if depth == 0:
+                return k
+            depth -= 1
+    return -1
+
+
+def df_tables(sql, tag):
+    """SQL 한 문장의 (테이블, 'r'|'w', 위치) 목록과 별칭 표. 함수 안의 FROM(EXTRACT(YEAR FROM x), TRIM(… FROM …))은 테이블이 아니다."""
+    s = df_blank_quotes(sql)
+    found, alias = [], {}
+    for m in DF_TABLE_AT.finditer(s):
+        word, name = re.sub(r'\s+', ' ', m.group(1).upper()), m.group(2)
+        if name.upper() in DF_SQL_KW:
+            continue
+        if word == 'UPDATE' and re.search(r'\b(KEY|FOR)\s+$', s[max(0, m.start() - 12):m.start()].upper()):
+            continue                                    # ON DUPLICATE KEY UPDATE · FOR UPDATE
+        if word in ('FROM', 'JOIN'):
+            p = df_paren_owner(s, m.start())
+            if p >= 0 and not re.search(r'\bSELECT\b', s[p:m.start()], re.I):
+                continue                                # 함수 인자 안의 FROM
+            if word == 'FROM' and re.search(r'\bDELETE\s+$', s[max(0, m.start() - 10):m.start()], re.I):
+                continue                                # DELETE FROM 은 위에서 잡았다
+        op = 'r' if word in ('FROM', 'JOIN') else 'w'
+        if word == 'INTO' and tag == 'select':
+            continue                                    # SELECT … INTO 변수
+        short = name.split('.')[-1]
+        found.append((short, op, m.start()))
+        am = re.match(r'\s+(?:AS\s+)?([A-Za-z_]\w*)', s[m.end():], re.I)
+        if word != 'FROM' and am and am.group(1).upper() not in DF_SQL_KW:
+            alias[am.group(1).upper()] = short
+        if word == 'FROM':                              # FROM A a, B b
+            k, cur = m.end(), short
+            while True:
+                am2 = re.match(r'\s+(?:AS\s+)?([A-Za-z_]\w*)', s[k:], re.I)
+                if am2 and am2.group(1).upper() not in DF_SQL_KW:
+                    alias[am2.group(1).upper()] = cur
+                    k += am2.end()
+                cm = re.match(r'\s*,\s*([A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)?)', s[k:])
+                if not cm or cm.group(1).upper() in DF_SQL_KW:
+                    break
+                cur = cm.group(1).split('.')[-1]
+                found.append((cur, 'r', k + cm.start(1)))
+                k += cm.end()
+    for t, _, _ in found:
+        alias.setdefault(t.upper(), t)
+    return found, alias
+
+
+def df_columns(sql, tag, tables, alias, camel, rmap):
+    """컬럼 ↔ 필드 표: [[컬럼, 필드, 'w'|'r'|'k', 테이블], …]. 'k' 는 WHERE 조건에 쓰인 값이다. 필드가 '' 이면 식(NOW() 등)으로 채운다."""
+    s = df_blank_quotes(sql)
+    rows = []
+    first_w = next((t for t, op, _ in tables if op == 'w'), '')
+    first_r = next((t for t, op, _ in tables if op == 'r'), '')
+    tab_of = lambda col, default: alias.get(col.split('.')[0].upper(), default) if '.' in col else default
+    bare = lambda col: col.split('.')[-1]
+    ins = re.search(r'\bINTO\s+[\w$.]+\s*(?:[A-Za-z_]\w*\s*)?\(([^()]*(?:\([^()]*\)[^()]*)*)\)\s*VALUES\s*\(', s, re.I)
+    if ins:
+        cols = df_split_top(ins.group(1))
+        q = close_paren(s, ins.end() - 1)
+        vals = df_split_top(s[ins.end():q]) if q > ins.end() else []
+        for k, c in enumerate(cols):
+            if re.fullmatch(r'[A-Za-z_][\w.$]*', c):
+                rows.append([bare(c), df_param_name(vals[k]) if k < len(vals) else '', 'w', first_w])
+    up = re.search(r'\bUPDATE\s+[\w$.]+(?:\s+[A-Za-z_]\w*)?\s+SET\b', s, re.I)
+    if up:
+        end = re.search(r'\bWHERE\b', s[up.end():], re.I)
+        body = s[up.end(): up.end() + end.start() if end else len(s)]
+        for raw in df_split_top(body):
+            pm = re.match(r'([A-Za-z_][\w.$]*)\s*=\s*(.+)$', raw, re.S)
+            if pm:
+                rows.append([bare(pm.group(1)), df_param_name(pm.group(2)), 'w', tab_of(pm.group(1), first_w)])
+    for m in re.finditer(r'([A-Za-z_][\w.$]*)\s*(?:=|<>|!=|<=|>=|<|>|\bLIKE\b|\bIN\b)\s*\(?\s*(#\{[^}]*\}|\$\{[^}]*\}|#[A-Za-z_][\w.]*#)', s, re.I):
+        if up and up.end() <= m.start() < up.end() + len(body):
+            continue                                    # SET 안의 것은 위에서 썼다
+        if ins and m.start() < (close_paren(s, ins.end() - 1) if ins else 0):
+            continue
+        rows.append([bare(m.group(1)), df_param_name(m.group(2)), 'k', tab_of(m.group(1), first_w or first_r)])
+    if tag == 'select':
+        sm = re.search(r'\bSELECT\b', s, re.I)
+        if sm:
+            depth, k, stop = 0, sm.end(), -1
+            while k < len(s):
+                c = s[k]
+                if c == '(':
+                    depth += 1
+                elif c == ')':
+                    depth -= 1
+                elif depth == 0 and re.match(r'FROM\b', s[k:k + 5], re.I) and not s[k - 1].isalnum():
+                    stop = k
+                    break
+                k += 1
+            if stop > 0:
+                for item in df_split_top(s[sm.end():stop]):
+                    item = re.sub(r'^DISTINCT\s+', '', item.strip(), flags=re.I)
+                    am = re.match(r'(.+?)\s+(?:AS\s+)?([A-Za-z_]\w*)$', item, re.I | re.S)
+                    expr, prop = item, ''
+                    if am and am.group(2).upper() != 'END':
+                        expr, prop = am.group(1).strip(), am.group(2)
+                    col = expr if re.fullmatch(r'[A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)?', expr) else ''
+                    if col == '*' or (not col and not prop):
+                        continue
+                    name = prop or bare(col)
+                    field = rmap.get(name.upper()) or (df_camel(name) if camel else name)
+                    if not prop and '_' not in field and field.isupper():
+                        field = field.lower()          # 자동 매핑은 대소문자를 가리지 않는다: LATITUDE → latitude
+                    rows.append([bare(col) if col else '', field, 'r', tab_of(col, first_r) if col else first_r])
+    seen, out = set(), []
+    for r in rows:
+        key = (r[0].upper(), r[1], r[2])
+        if key not in seen and (r[0] or r[1]):
+            seen.add(key)
+            out.append(r)
+    return out[:80]
+
+
+# ── 1) 매퍼 XML 찾기 ──
+def df_dirs(s):
+    """매퍼 XML 과 설정 파일을 찾을 폴더: 소스 루트, 그 옆의 resources, 설정의 mapper_roots."""
+    out = []
+    for r in s.get('roots', []):
+        out.append(r)
+        if os.path.basename(r.rstrip('/')) in ('java', 'kotlin'):
+            out.append(os.path.join(os.path.dirname(r.rstrip('/')), 'resources'))
+    out += s.get('mapper_roots', [])
+    return [d for d in dict.fromkeys(out) if os.path.isdir(os.path.join(ROOT, d))]
+
+
+DF_STATEMENTS = {}          # 전체 id(ns.id) → 문장
+DF_BY_ID = defaultdict(list)  # 짧은 id → [전체 id]
+DF_CAMEL = {}               # 시스템 → mapUnderscoreToCamelCase
+df_table_units = {}         # (시스템, 테이블 이름 대문자) → 유닛 번호
+df_col_rows = defaultdict(dict)   # 테이블 유닛 → {컬럼 대문자: [이름, {필드}, {r/w/k}, 처음 나온 자리]}
+df_stats = Counter()
+
+
+def df_table_unit(sys_id, name, rel, pos):
+    key = (sys_id, name.upper())
+    if key not in df_table_units:
+        df_table_units[key] = add_unit(sys_id, name, 'table', rel, [(pos, pos)], 'DB 테이블', decl='table', doc='매퍼 SQL 에서 찾은 테이블. 스키마가 아니라 SQL 에 나온 컬럼만 보인다.')
+    return df_table_units[key]
+
+
+for s in SYSTEMS:
+    if s['lang'] not in ('java', 'kotlin'):
+        continue
+    dirs = df_dirs(s)
+    camel = s.get('mybatis_camel')
+    xmls = [rel for d in dirs for rel in walk(d, ['.xml'])]
+    if camel is None:
+        camel = False
+        for rel in [r for d in dirs for r in walk(d, ['.xml', '.yml', '.yaml', '.properties'])]:
+            t = read(rel)
+            if re.search(r'mapUnderscoreToCamelCase"\s+value="true"|map-underscore-to-camel-case\s*[:=]\s*true|mapUnderscoreToCamelCase\s*[:=]\s*true', t):
+                camel = True
+                break
+    DF_CAMEL[s['id']] = camel
+    for rel in dict.fromkeys(xmls):
+        src = read(rel)
+        head = re.search(r'<(mapper|sqlMap)\b([^>]*)>', src)
+        if not head:
+            continue
+        ns = df_attr(head.group(2), 'namespace')
+        clean = re.sub(r'<!--.*?-->', lambda m: re.sub(r'[^\n]', ' ', m.group(0)), src, flags=re.S)
+        frags = {df_attr(m.group(1), 'id'): m.group(2) for m in re.finditer(r'<sql\b([^>]*)>(.*?)</sql\s*>', clean, re.S)}
+        rmaps = {}
+        for m in re.finditer(r'<resultMap\b([^>]*)>(.*?)</resultMap\s*>', clean, re.S):
+            rmaps[df_attr(m.group(1), 'id')] = {df_attr(x.group(1), 'column').upper(): df_attr(x.group(1), 'property') for x in re.finditer(r'<(?:id|result)\b([^>]*)/?>', m.group(2)) if df_attr(x.group(1), 'column')}
+        file_info[rel] = dict(src=src, code=src, comments=[], strings=[], lines=Lines(src), units=[], blocks=[], lang='mybatis')
+        lines = file_info[rel]['lines']
+        for m in DF_STMT.finditer(clean):
+            tag, attrs, body = m.group(1).lower(), m.group(2), m.group(3)
+            sid = df_attr(attrs, 'id')
+            if not sid:
+                continue
+            for _ in range(3):
+                body = re.sub(r'<include\b[^>]*refid="([^"]+)"[^>]*/>', lambda x: frags.get(x.group(1).split('.')[-1], ' '), body)
+            body = re.sub(r'<!\[CDATA\[(.*?)\]\]>', r'\1', body, flags=re.S)
+            body = re.sub(r'<selectKey\b.*?</selectKey\s*>', ' ', body, flags=re.S)
+            sql = _html.unescape(re.sub(r'<[^>]+>', ' ', body))
+            if tag in ('statement', 'procedure'):
+                w = re.match(r'\s*(\w+)', sql)
+                tag = w.group(1).lower() if w and w.group(1).lower() in ('select', 'insert', 'update', 'delete') else 'select'
+            tables, alias = df_tables(sql, tag)
+            rmap = rmaps.get(df_attr(attrs, 'resultMap'), {})
+            cols = df_columns(sql, tag, tables, alias, camel, rmap)
+            full = f'{ns}.{sid}' if ns else sid
+            st = dict(id=full, short=sid, ns=ns, file=rel, pos=m.start(), line=lines.line(m.start()), tag=tag, sys=s['id'],
+                      ptype=df_attr(attrs, 'parameterType', 'parameterClass').split('.')[-1], rtype=(df_attr(attrs, 'resultType', 'resultClass') or '').split('.')[-1],
+                      tables=[], cols=cols)
+            seen_t = set()
+            for t, op, p in tables:
+                if (t.upper(), op) not in seen_t:
+                    seen_t.add((t.upper(), op))
+                    st['tables'].append([t, op])
+            if full in DF_STATEMENTS:
+                continue
+            DF_STATEMENTS[full] = st
+            DF_BY_ID[sid].append(full)
+            df_stats['statements'] += 1
+
+
+# ── 매퍼 인터페이스의 어노테이션 SQL (@Select("…")) ──
+DF_ANN_SQL = {'Select': 'select', 'Insert': 'insert', 'Update': 'update', 'Delete': 'delete', 'SelectProvider': '', 'InsertProvider': '', 'UpdateProvider': '', 'DeleteProvider': ''}
+df_ann_stmts = []           # (유닛, 멤버, 문장)
+for i, u in enumerate(units):
+    if not u['file'] or is_schema(u) or file_info[u['file']]['lang'] not in ('java', 'kotlin'):
+        continue
+    for mi, m in enumerate(u['members']):
+        for an in m.get('anns', []):
+            tag = DF_ANN_SQL.get(an['name'].split('.')[-1])
+            if not tag or not an['pos']:
+                continue
+            sql = ' '.join(an['pos'])
+            tables, alias = df_tables(sql, tag)
+            fi = file_info[u['file']]
+            st = dict(id=f"{u['name']}.{m['n']}", short=m['n'], ns='', file=u['file'], pos=m['a'], line=fi['lines'].line(m['a']), tag=tag, sys=u['sys'],
+                      ptype='', rtype='', tables=[], cols=df_columns(sql, tag, tables, alias, DF_CAMEL.get(u['sys'], False), {}))
+            for t, op, p in tables:
+                if [t, op] not in st['tables']:
+                    st['tables'].append([t, op])
+            df_ann_stmts.append((i, mi, st))
+            df_stats['annotation_sql'] += 1
+
+
+# ── 2) 문장 → 부르는 메서드 ──
+def df_attach(i, mi, st, rule):
+    """멤버에 문장을 붙인다: DB 접근(연결 단계가 테이블 유닛과 잇는다)과 컬럼 표."""
+    m = units[i]['members'][mi]
+    lst = m.setdefault('sql', [])
+    if any(x['id'] == st['id'] for x in lst):
+        return
+    lst.append(st)
+    for t, op in st['tables']:
+        tu = df_table_unit(st['sys'] if st['sys'] == units[i]['sys'] else units[i]['sys'], t, st['file'], st['pos'])
+        db_access.append([i, mi, 'sql', t, op, rule])
+        rule_hits[rule] += 1
+    for col, field, how, t in st['cols']:
+        if not col or not t:
+            continue
+        tu = df_table_unit(units[i]['sys'], t, st['file'], st['pos'])
+        row = df_col_rows[tu].setdefault(col.upper(), [col, set(), set(), st['pos'], st['file']])
+        if field:
+            row[1].add(field)
+        row[2].add(how)
+
+
+# 매퍼 인터페이스: namespace 의 끝 이름과 같은 인터페이스. 같은 이름이 여럿이면 파일 경로가 namespace 와 맞는 것
+df_iface = {}
+for full, st in DF_STATEMENTS.items():
+    if not st['ns']:
+        continue
+    key = (st['sys'], st['ns'])
+    if key not in df_iface:
+        name = st['ns'].split('.')[-1]
+        cands = [t for t in by_name[NS[st['sys']]].get(name, []) if units[t]['file'] and not is_schema(units[t])]
+        exact = [t for t in cands if st['ns'].replace('.', '/') in units[t]['file'].replace('\\', '/')]
+        df_iface[key] = (exact or cands)[0] if len(exact or cands) == 1 else None
+    t = df_iface[key]
+    if t is None:
+        continue
+    for mi, m in enumerate(units[t]['members']):
+        if m['n'].split('.')[-1] == st['short']:
+            df_attach(t, mi, st, 'mybatis#mapper')
+            df_stats['mapper_methods'] += 1
+            break
+for i, mi, st in df_ann_stmts:
+    df_attach(i, mi, st, 'mybatis#annotation')
+
+# 문자열 id 로 부르는 자리: 앞에 붙은 상수(NAMESPACE + "id")는 같은 파일의 문자열 상수로 푼다
+df_consts = {}
+df_missing_ns = {}          # 매퍼를 찾지 못한 이름공간 → 부르는 자리 수
+for i, u in enumerate(units):
+    if not DF_STATEMENTS or not u['file'] or is_schema(u) or file_info[u['file']]['lang'] not in ('java', 'kotlin'):
+        continue
+    fi = file_info[u['file']]
+    if u['file'] not in df_consts:
+        df_consts[u['file']] = {}
+        for cm in re.finditer(r'\b([A-Za-z_]\w*)\s*(?::\s*String\s*)?=\s*"([\w.$\-]*)"', fi['src']):
+            df_consts[u['file']].setdefault(cm.group(1), set()).add(cm.group(2))
+    for sc in u.get('scalls', []):
+        if not sc['chain'] or (sc['argi'] or 0) != 0 or sc['mi'] is None:
+            continue
+        last = sc['chain'].split('.')[-1]
+        if not DF_SQL_CALL.search(last):
+            continue
+        lit = sc['lit']
+        pre = re.search(r'([A-Za-z_][\w.]*)\s*\+\s*$', fi['code'][max(0, sc['q'] - 80):sc['q']])
+        fulls = []
+        if pre:
+            vals = df_consts[u['file']].get(pre.group(1).split('.')[-1], set())
+            fulls = [v + lit for v in vals if v + lit in DF_STATEMENTS]
+        elif lit in DF_STATEMENTS:
+            fulls = [lit]
+        elif '.' not in lit and len(DF_BY_ID.get(lit, [])) == 1:
+            fulls = DF_BY_ID[lit]
+        if pre and not fulls and any(v.endswith('.') for v in df_consts[u['file']].get(pre.group(1).split('.')[-1], ())):
+            df_stats['unmatched_sql_ids'] += 1           # 이름공간 상수 + id 꼴인데 그 매퍼 XML 이 분석 범위에 없다 (라이브러리 jar 안 등)
+            ns_ = sorted(df_consts[u['file']][pre.group(1).split('.')[-1]])[0].rstrip('.')
+            df_missing_ns[ns_] = df_missing_ns.get(ns_, 0) + 1
+        for full in fulls[:1]:
+            df_attach(i, sc['mi'], DF_STATEMENTS[full], 'mybatis#sql-id')
+            sc['_used'] = 1
+            df_stats['string_calls'] += 1
+
+# 테이블 유닛의 멤버: SQL 에 나온 컬럼. 줄은 처음 나온 매퍼의 자리
+for tu, cols in df_col_rows.items():
+    for key, (name, fields, hows, pos, rel) in sorted(cols.items(), key=lambda kv: kv[1][3]):
+        what = ' · '.join(x for x, c in (('쓰기', 'w'), ('읽기', 'r'), ('조건', 'k')) if c in hows)
+        s_ = f"{name}  ↔ {', '.join(sorted(fields))}" if fields else name
+        units[tu]['members'].append(dict(n=name, s=squeeze(f'{s_}  ({what})', 110), a=pos, b=pos, k='field', d=''))
+for (sid, key), tu in df_table_units.items():
+    if not units[tu]['members']:
+        units[tu]['members'] = []
+
+
+# ── 3) 요청 값: VO 필드, 서버가 받는 꼴, 앱이 채우는 필드 ──
+DF_FIELD = re.compile(r'^[ \t]*((?:@[\w.]+(?:\([^()]*\))?\s*)*)(?:(?:private|protected|public)\s+)(?!static\b)(?:final\s+|transient\s+|volatile\s+)*([\w.<>\[\], ?]+?)\s+([A-Za-z_]\w*)\s*(?:=[^;]*)?;', re.M)
+DF_KT_FIELD = re.compile(r'((?:@[\w.:]+(?:\([^()]*\))?\s*)*)\b(?:val|var)\s+([A-Za-z_]\w*)\s*:')
+df_fields_cache = {}
+
+
+def df_type_unit(sys_id, name):
+    cands = [t for t in by_name[NS[sys_id]].get(name.split('.')[-1], []) if units[t]['file'] and not is_schema(units[t])]
+    same = [t for t in cands if units[t]['sys'] == sys_id]
+    return (same or cands or [None])[0]
+
+
+def df_fields(t, depth=0):
+    """VO 의 필드: [[이름, 보낼 때 이름(JSON), 필수 표시]]. 상위 클래스의 필드도 한 겹 더한다."""
+    if t in df_fields_cache:
+        return df_fields_cache[t]
+    df_fields_cache[t] = []
+    u = units[t]
+    fi = file_info[u['file']]
+    a, b = u['ranges'][0]
+    # 중첩 블록(메서드 본문·안쪽 클래스)은 지우고 타입 본문 바로 아래의 선언만 본다
+    body = list(fi['code'][a:b + 1])
+    depth_, start = 0, None
+    for k, c in enumerate(body):
+        if c == '{':
+            depth_ += 1
+            if depth_ == 2:
+                start = k
+        elif c == '}':
+            if depth_ == 2 and start is not None:
+                for x in range(start + 1, k):
+                    if body[x] != '\n':
+                        body[x] = ' '
+            depth_ -= 1
+    text = ''.join(body)
+    src_text = fi['src'][a:b + 1]
+    out = []
+    if fi['lang'] == 'kotlin':
+        for m in DF_KT_FIELD.finditer(text):
+            anns = src_text[m.start(1):m.end(1)]
+            key = re.search(r'(?:SerializedName|JsonProperty|SerialName|Json)\(\s*(?:name\s*=\s*|value\s*=\s*)?"([^"]+)"', anns)
+            out.append([m.group(2), key.group(1) if key else m.group(2), 1 if re.search(r'@(NotNull|NotBlank|NotEmpty)\b', anns) else 0])
+    else:
+        for m in DF_FIELD.finditer(text):
+            anns = src_text[m.start(1):m.end(1)]
+            if 'static' in m.group(0).split('=')[0].split():
+                continue
+            key = re.search(r'(?:SerializedName|JsonProperty|JsonAlias)\(\s*(?:value\s*=\s*)?"([^"]+)"', anns)
+            out.append([m.group(3), key.group(1) if key else m.group(3), 1 if re.search(r'@(NotNull|NotBlank|NotEmpty)\b', anns) else 0])
+    if depth < 2 and u.get('conforms'):
+        base = df_type_unit(u['sys'], re.sub(r'<.*', '', u['conforms'][0]))
+        if base is not None and base != t:
+            have = {f[0] for f in out}
+            out += [f for f in df_fields(base, depth + 1) if f[0] not in have]
+    df_fields_cache[t] = out[:60]
+    return df_fields_cache[t]
+
+
+def df_param_text(u, m):
+    """메서드 선언의 매개변수 부분(원문)."""
+    fi = file_info[u['file']]
+    code = fi['code']
+    k = code.find('(', m['a'], m['b'] + 1)
+    while k >= 0:
+        q = close_paren(code, k)
+        head = code[m['a']:k]
+        if re.search(r'\b' + re.escape(m['n'].split('.')[-1]) + r'\s*$', head):
+            return fi['src'][k + 1:q], k + 1
+        k = code.find('(', q + 1, m['b'] + 1)
+    return '', 0
+
+
+DF_SERVER_IN = re.compile(r'@(RequestBody|ModelAttribute|Valid|Validated)\b(?:\([^()]*\))?\s*(?:@\w+(?:\([^()]*\))?\s*)*(?:final\s+)?([A-Z][\w.]*)(?:<[^<>]*>)?\s+([a-z_]\w*)')
+DF_SERVER_PARAM = re.compile(r'@RequestParam\b(?:\(\s*(?:(?:value|name)\s*=\s*)?"([^"]+)"[^()]*\))?\s*(?:final\s+)?[\w.<>\[\]]+\s+(\w+)')
+DF_CLIENT_BODY = re.compile(r'@Body\b\s*(?:final\s+)?([A-Z][\w.]*)(?:<[^<>]*>)?\s+\w+|@Body\s+\w+\s*:\s*([A-Z][\w.]*)')
+DF_CLIENT_QUERY = re.compile(r'@(Query|Field|Path)\(\s*(?:value\s*=\s*)?"([^"]+)"')
+df_body_types = set()       # 이 묶음에서 요청 VO 로 쓰이는 타입 이름
+
+for i, u in enumerate(units):
+    if not u['file'] or is_schema(u) or file_info[u['file']]['lang'] not in ('java', 'kotlin'):
+        continue
+    for mi, m in enumerate(u['members']):
+        anns = {an['name'].split('.')[-1] for an in m.get('anns', [])}
+        params, _ = df_param_text(u, m) if (m.get('route') or anns & {'GET', 'POST', 'PUT', 'DELETE', 'PATCH'}) else ('', 0)
+        if not params:
+            continue
+        if m.get('route'):
+            body = None
+            for pm in DF_SERVER_IN.finditer(params):
+                how = 'body' if pm.group(1) == 'RequestBody' or 'RequestBody' in params[max(0, pm.start() - 40):pm.end()] else 'model'
+                t = df_type_unit(u['sys'], pm.group(2))
+                if t is not None and pm.group(2).split('.')[-1] not in ('String', 'Integer', 'Long', 'Map', 'List', 'HttpServletRequest'):
+                    fs = df_fields(t)
+                    valid = bool(re.search(r'@(Valid|Validated)\b', params[max(0, pm.start() - 60):pm.end()]))
+                    body = dict(t=pm.group(2).split('.')[-1], how=how, var=pm.group(3), f=[f[1] for f in fs], names={f[0]: f[1] for f in fs},
+                                req=[[f[1], '@' + 'NotNull', 0] for f in fs if f[2] and valid])
+                    df_body_types.add(body['t'])
+                    break
+            if not body and anns & {'POST', 'PUT', 'PATCH', 'DELETE', 'Consumes'}:      # JAX-RS: 어노테이션 없는 매개변수 하나가 본문이다
+                for part in df_split_top(params):
+                    pm = re.fullmatch(r'(?:final\s+)?([A-Z][\w.]*)(?:<[^<>]*>)?\s+([a-z_]\w*)', part.strip())
+                    t = df_type_unit(u['sys'], pm.group(1)) if pm and pm.group(1).split('.')[-1] not in ('String', 'Integer', 'Long', 'Map', 'List') else None
+                    if t is not None and df_fields(t):
+                        fs = df_fields(t)
+                        body = dict(t=pm.group(1).split('.')[-1], how='body', var=pm.group(2), f=[f[1] for f in fs], names={f[0]: f[1] for f in fs}, req=[])
+                        df_body_types.add(body['t'])
+                        break
+            qs = [pm.group(1) or pm.group(2) for pm in DF_SERVER_PARAM.finditer(params)] + re.findall(r'@(?:QueryParam|FormParam)\(\s*"([^"]+)"', params)
+            if not body and qs:
+                body = dict(t='', how='param', var='', f=qs, names={q: q for q in qs}, req=[])
+            if body:
+                m['_body'] = body
+        else:
+            bm = DF_CLIENT_BODY.search(params)
+            if bm:
+                name = (bm.group(1) or bm.group(2)).split('.')[-1]
+                t = df_type_unit(u['sys'], name)
+                if t is not None:
+                    m['body'] = dict(t=name, how='body', f=[f[1] for f in df_fields(t)], names={f[0]: f[1] for f in df_fields(t)})
+                    df_body_types.add(name)
+            else:
+                qs = [q for k, q in DF_CLIENT_QUERY.findall(params) if k != 'Path']
+                if qs:
+                    m['body'] = dict(t='', how='query', f=qs, names={})
+
+# 앱 쪽: new VO() 를 만들고 setX(…) 로 채운 자리
+DF_NEW = re.compile(r'\b([A-Za-z_]\w*)\s*=\s*new\s+([A-Z]\w*)\s*\(\s*\)|\bva[lr]\s+([A-Za-z_]\w*)\s*(?::\s*\w+\s*)?=\s*([A-Z]\w*)\s*\(\s*\)')
+for i, u in enumerate(units):
+    if not df_body_types or not u['file'] or is_schema(u) or file_info[u['file']]['lang'] not in ('java', 'kotlin'):
+        continue
+    fi = file_info[u['file']]
+    for mi, m in enumerate(u['members']):
+        text = fi['code'][m['a']:m['b'] + 1]
+        sets = {}
+        for nm in DF_NEW.finditer(text):
+            var, typ = (nm.group(1), nm.group(2)) if nm.group(1) else (nm.group(3), nm.group(4))
+            if typ not in df_body_types:
+                continue
+            t = df_type_unit(u['sys'], typ)
+            names = {f[0]: f[1] for f in df_fields(t)} if t is not None else {}
+            got = sets.setdefault(typ, [])
+            for sm in re.finditer(r'\b' + re.escape(var) + r'\s*\.\s*(?:set([A-Z]\w*)\s*\(|([a-z_]\w*)\s*=(?!=))', text):
+                f = sm.group(1)[:1].lower() + sm.group(1)[1:] if sm.group(1) else sm.group(2)
+                key = names.get(f, f)
+                if key not in got:
+                    got.append(key)
+        if sets:
+            m['sets'] = [[t, f] for t, f in sets.items()]
+
+
+# 서버 쪽: 요청을 받은 메서드에서 부르는 메서드들을 따라가며 필수 검사, 옮겨 담기, SQL 을 모은다
+def df_getter_calls(text):
+    """vo.getX() 가 놓인 자리와 그것을 인자로 받는 가장 안쪽 호출 이름: [(필드, 호출 이름|'', 위치)]."""
+    out = []
+    for gm in re.finditer(r'\b([a-z_]\w*)\s*\.\s*get([A-Z]\w*)\s*\(\s*\)', text):
+        f = gm.group(2)[:1].lower() + gm.group(2)[1:]
+        p = df_paren_owner(text, gm.start())
+        callee = ''
+        if p >= 0:
+            cm = re.search(r'([A-Za-z_]\w*)\s*$', text[max(0, p - 60):p])
+            if cm and cm.group(1) not in ('if', 'while', 'for', 'switch', 'return'):
+                callee = cm.group(1)
+        out.append((gm.group(1), f, callee, gm.start()))
+    return out
+
+
+df_impls = defaultdict(list)        # 인터페이스 이름 → 그것을 구현한 유닛 (서비스 인터페이스 → …Impl 로 따라간다)
+for i, u in enumerate(units):
+    for c in u.get('conforms') or []:
+        df_impls[(NS[u['sys']], re.sub(r'<.*', '', c).split('.')[-1])].append(i)
+for i, u in enumerate(units):
+    for mi, m in enumerate(u['members']):
+        body = m.pop('_body', None)
+        if not body:
+            continue
+        fi = file_info[u['file']]
+        req, flow, moved, filled, seen, todo = list(body['req']), [], {}, set(), set(), [(i, mi, 0)]
+        fields = set(body['f']) | set(body['names'])
+        to_key = lambda f: body['names'].get(f, f)
+        while todo:
+            t, tm, d = todo.pop(0)
+            if (t, tm) in seen or d > 4:
+                continue
+            seen.add((t, tm))
+            mm = units[t]['members'][tm]
+            tf = file_info[units[t]['file']] if units[t]['file'] else None
+            if tf and not is_schema(units[t]):
+                text = tf['code'][mm['a']:mm['b'] + 1]
+                calls = {units[c]['members'][cm_]['n'].split('.')[-1]: (c, cm_) for c, cm_ in mm.get('c', [])}
+                for var, f, callee, pos in df_getter_calls(text):
+                    if f not in fields or not callee:
+                        continue
+                    tgt = calls.get(callee)
+                    if tgt and DF_REQ_FAIL(units[tgt[0]]['members'][tgt[1]].get('st')):
+                        if not any(r[0] == to_key(f) for r in req):
+                            req.append([to_key(f), callee, tf['lines'].line(mm['a'] + pos)])
+                for cm in re.finditer(r'\bif\s*\(([^{};]*?)\)\s*\{?\s*throw\b', text):
+                    if not DF_REQ_FAIL(mm.get('st')):
+                        continue
+                    for var, f, callee, pos in df_getter_calls(cm.group(1)):
+                        if f in fields and re.search(r'==\s*null|isEmpty|isBlank|hasText|null\s*==', cm.group(1)) and not any(r[0] == to_key(f) for r in req):
+                            req.append([to_key(f), mm['n'].split('.')[-1], tf['lines'].line(mm['a'] + cm.start())])
+                for sm in re.finditer(r'\.\s*set([A-Z]\w*)\s*\(\s*(?:[a-z_]\w*\s*\.\s*get([A-Z]\w*)\s*\(\s*\))?', text):
+                    dst = sm.group(1)[:1].lower() + sm.group(1)[1:]
+                    if dst not in fields:
+                        continue
+                    if sm.group(2) and re.match(r'\s*\)', text[sm.end():]):
+                        moved[dst] = sm.group(2)[:1].lower() + sm.group(2)[1:]
+                    else:
+                        filled.add(dst)
+            for st in mm.get('sql', []):
+                if body['t'] and st['ptype'] and st['ptype'].lower() != body['t'].lower():
+                    continue
+                for col, field, how, tab in st['cols']:
+                    if field in fields and how in ('w', 'k'):
+                        src_f = moved.get(field, field)
+                        flow.append([to_key(src_f) if src_f in fields else src_f, tab, col, how, field if src_f != field else '', st['short']])
+            for c, cm_ in mm.get('c', []):
+                todo.append((c, cm_, d + 1))
+            if units[t].get('decl') == 'interface' and not mm.get('sql'):
+                for x in df_impls.get((NS[units[t]['sys']], units[t]['name']), []):
+                    for xm, mem in enumerate(units[x]['members']):
+                        if mem['n'] == mm['n']:
+                            todo.append((x, xm, d + 1))
+        seen_f, rows = set(), []
+        for r in flow:
+            if tuple(r[:4]) not in seen_f:
+                seen_f.add(tuple(r[:4]))
+                rows.append(r)
+        m['flow'] = dict(t=body['t'], how=body['how'], f=body['f'], req=req[:20], cols=rows[:60],
+                         srv=sorted(to_key(f) for f in filled - set(moved) if f in fields)[:20])
+        df_stats['request_flows'] += 1
+for u in units:
+    for m in u['members']:
+        m.pop('_body', None)
