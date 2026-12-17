@@ -11,7 +11,7 @@ tree-sitter-objc 가 깔려 있으면 langs/treesitter.py 가 같은 약속으�
 OC_DECL = re.compile(r'@(implementation|protocol)\s+([A-Za-z_]\w*)(?:\s*\(\s*([A-Za-z_]\w*)?\s*\))?')
 OC_END = re.compile(r'@end\b')
 OC_METHOD = re.compile(r'(?m)^[ \t]*([-+])[ \t]*\(')
-OC_IFACE = re.compile(r'@interface\s+([A-Za-z_]\w*)\s*(?::\s*([A-Za-z_]\w*))?\s*(?:<([^>]*)>)?')
+OC_IFACE = re.compile(r'@interface\s+([A-Za-z_]\w*)\s*(?:\(\s*\w*\s*\))?\s*(?::\s*([A-Za-z_]\w*))?\s*(?:<([^>]*)>)?')     # 카테고리·클래스 확장의 (…) 도 건너뛴다
 
 
 def objc_drop_parens(s):
@@ -60,8 +60,11 @@ def objc_finish(rel):
     fi = file_info[rel]
     texts = [fi['src']]
     stem, ext = os.path.splitext(rel)
-    if ext != '.h' and os.path.exists(os.path.join(ROOT, stem + '.h')):
-        texts.append(read(stem + '.h'))
+    heads = [stem + '.h'] if ext != '.h' else []
+    heads += [os.path.join(os.path.dirname(rel), units[ui]['base'] + '.h') for ui in fi['units'] if units[ui].get('base')]     # 카테고리(API+Extra.m)는 본 클래스의 헤더(API.h)에 상속이 있다
+    for h in dict.fromkeys(heads):
+        if os.path.exists(os.path.join(ROOT, h)):
+            texts.append(read(h))
     ifaces = {}
     for t in texts:
         _, comments, _ = strip_code(t, 'c')

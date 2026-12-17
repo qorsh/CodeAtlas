@@ -42,7 +42,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ENGINE_PRE = ['engine/prelude.py', 'engine/text.py', 'engine/store.py']
 ENGINE_POST = ['engine/scan.py', 'engine/facts.py', 'engine/rules.py', 'engine/extras.py', 'engine/status.py', 'engine/export.py']
 SKIP_DIRS = {'node_modules', '.git', 'build', '.build', 'dist', '.next', '.spm', 'vendor', '.vinext', '.wrangler', '.sites-runtime',
-             'outputs', '.local', '.openai', '.gradle', '.kotlin', 'DerivedData', 'Pods', '.claude', '__pycache__', '.venv', 'venv', 'target', '.idea'}
+             'outputs', '.local', '.openai', '.gradle', '.kotlin', 'DerivedData', 'Pods', 'Carthage', '.claude', '__pycache__', '.venv', 'venv', 'target', '.idea'}
 PSEUDO = [dict(id='device', name='기기 저장소 · OS', sub='단말 안의 저장소와 시스템 서비스'), dict(id='cloud', name='외부 서비스', sub='서드파티 API · 클라우드')]
 
 
@@ -1245,6 +1245,9 @@ def upgrade_names(cfg):
     return changed
 
 
+IOS_DEP_DIRS = {'Carthage', 'Pods', 'Vendor', 'vendor', 'ThirdParty', 'Third-Party', 'thirdparty'}      # Xcode 프로젝트 옆에 두는 남의 코드
+
+
 def detect(root, name):
     """폴더를 훑어 시스템 후보를 만든다. 결과는 설정 파일에 적히고, 사람이 고칠 수 있다."""
     found = []
@@ -1283,12 +1286,12 @@ def detect(root, name):
             dirs[:] = []          # android/ · ios/ 는 Flutter 가 만든 껍데기다
         elif any(d.endswith('.xcodeproj') for d in dirs) or 'Package.swift' in fs:
             # Swift 앱과 Objective-C 앱. 둘이 섞여 있으면 파일이 많은 쪽 언어로 읽는다(시스템 하나는 언어 하나)
-            src_dirs = [d for d in dirs if not d.endswith(('.xcodeproj', '.xcworkspace', 'Tests', 'UITests'))]
+            src_dirs = [d for d in dirs if not d.endswith(('.xcodeproj', '.xcworkspace', 'Tests', 'UITests')) and d not in IOS_DEP_DIRS]      # 받아 온 의존성(Carthage 등)은 세지도 읽지도 않는다
             n_swift, n_objc = sum(count(os.path.join(cur, d), ('.swift',)) for d in src_dirs), sum(count(os.path.join(cur, d), ('.m', '.mm')) for d in src_dirs)
             objc = n_objc > n_swift
             ext = ('.m', '.mm') if objc else '.swift'
             roots = [rel(os.path.join(cur, d)) for d in src_dirs if has(os.path.join(cur, d), ext)]
-            tests = [[rel(os.path.join(cur, d)), '.m' if objc else '.swift'] for d in dirs if d.endswith('Tests') and not d.endswith('UITests')]
+            tests = [[rel(os.path.join(cur, d)), e] for d in dirs if d.endswith('Tests') and not d.endswith('UITests') for e in (('.m', '.mm') if objc else ('.swift',))]
             if roots:
                 found.append(dict(id='ios', name=app_label('ios', app_name('ios', os.path.join(root, roots[0]), cur)), sub='Objective-C' if objc else 'Swift', lang='objc' if objc else 'swift', ns='apple', roots=roots, tests=tests,
                                   rules=['client-slash-literal'] if objc else ['client-path-arg', 'client-slash-literal']))

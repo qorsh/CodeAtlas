@@ -491,16 +491,23 @@ def _oc_message(s, code):
             return None
         k += m.end()
     recv, rest, rc = s[:k], s[k:], code[k:]
-    keys, depth = [], 0
+    keys, depth, open_q = [], 0, 0
     for j, c in enumerate(rc):
         if c in '([{':
             depth += 1
         elif c in ')]}':
             depth -= 1
+        elif c == '?' and depth == 0:
+            open_q += 1                             # 괄호 없는 삼항식: 짝이 되는 ':' 는 셀렉터 조각이 아니다
         elif depth == 0 and (c.isalpha() or c == '_') and (j == 0 or not (rc[j - 1].isalnum() or rc[j - 1] == '_')):
             m = re.match(r'([A-Za-z_]\w*)\s*:', rc[j:])
             if m and not rc[j + m.end():j + m.end() + 1] == ':':
+                if open_q:
+                    open_q -= 1
+                    continue
                 keys.append((j, m.group(1), j + m.end()))
+        elif c == ':' and depth == 0 and open_q:
+            open_q -= 1
     if not keys:
         m = re.fullmatch(r'\s*([A-Za-z_]\w*)\s*', rc)
         return (recv, [(m.group(1), None)]) if m else None
@@ -518,6 +525,28 @@ def _oc_join(a, b, sep=''):
         return None
     a, b = _OC_UNK if a is None else a, _OC_UNK if b is None else b
     return a.rstrip('/') + '/' + b.lstrip('/') if sep else a + b
+
+
+def _oc_branches(s):
+    """'c ? a : b' (괄호 없는 삼항식) → [a, b]. 갈래 안의 삼항식도 편다. 삼항식이 아니면 [s]."""
+    if s is None:
+        return [None]
+    code, depth, q = strip_code(s, 'c')[0], 0, -1
+    for k, c in enumerate(code):
+        if c in '([{':
+            depth += 1
+        elif c in ')]}':
+            depth -= 1
+        elif depth == 0 and c == '?' and q < 0:
+            q, nest = k, 0
+        elif depth == 0 and q >= 0 and c == '?':
+            nest += 1
+        elif depth == 0 and q >= 0 and c == ':':
+            if nest:
+                nest -= 1
+            else:
+                return _oc_branches(s[q + 1:k]) + _oc_branches(s[k + 1:])
+    return [s]
 
 
 def oc_eval(s, look, depth=0):
@@ -704,20 +733,21 @@ def heur_objc_message(R, rid, i, u, fi, items):
                 method = mv.upper() if mv and re.fullmatch(r'[A-Za-z]+', mv) else None
             method = method_of(var, ma, q) or method
         else:
-            value = oc_eval(url_expr, look)
+            value = [oc_eval(x, look) for x in _oc_branches(url_expr)]      # [m GET:isNew ? kCreate : kUpdate …] 는 두 갈래 모두 부를 수 있는 곳이다
             if C.get('build'):                      # 만든 요청을 아는 꼴로 보내지 않았다: 만든 자리를 호출로 본다
                 lhs = re.search(r'([A-Za-z_]\w*)\s*=\s*$', code[ma:q])
                 method = method_of(lhs.group(1) if lhs else None, q, mb + 1) or method
-        path = oc_path(value)
-        if path:
-            items.append((q, 'http', [i, mi, method or C.get('default_method', 'GET'), path, rid]))
+        paths = list(dict.fromkeys(p for p in map(oc_path, value if isinstance(value, list) else [value]) if p))
+        for n, path in enumerate(paths):        # 갈래마다 다른 자리로 남긴다(연결 단계는 같은 자리를 한 번만 센다). q + n 은 같은 [ … ] 안이다
+            items.append((q + n, 'http', [i, mi, method or C.get('default_method', 'GET'), path, rid]))
+        if paths:
             read_spans.append((q, qe))
             if C.get('request') and at is not None:
                 read_spans.append((at, at + len(ex)))
-    if read_spans:          # 이 호출 안에 적힌 문자열은 여기서 읽었다: 경로 문자열 그물이 같은 것을 한 번 더 세지 않게
-        items[:] = [t for t in items if not (t[1] == 'http' and t[2][4].startswith('client-slash-literal') and any(a <= t[0] <= b for a, b in read_spans))]
+    u.setdefault('_read_spans', []).extend(read_spans)      # 이 호출 안의 문자열은 여기서 읽었다. 팩이 도는 순서와 상관없이 유닛을 다 돈 뒤에 걸러 낸다
 
 
+SLASH_NETS = {pid for pid, p in ((p['id'], p) for p in OPTS.get('rules', [])) if any(r.get('type') == 'heuristic' and r.get('name') == 'slash-literal' for r in p['rules'])} | {'client-slash-literal'}
 HEURISTICS = {'path-arg': heur_path_arg, 'base-url': heur_base_url, 'slash-literal': heur_slash_literal, 'objc-message': heur_objc_message}
 RULE_FN = {'annotation': rule_annotation, 'call': rule_call, 'code': rule_regex, 'text': rule_regex,
            'unit-annotation': rule_unit, 'unit-text': rule_unit, 'service': rule_service, 'status': rule_status}
@@ -743,6 +773,9 @@ for i, u in enumerate(units):
                 HEURISTICS[R['name']](R, rid, i, u, fi, items)
             else:
                 RULE_FN[R['type']](R, rid, i, u, fi, items)
+    spans = u.pop('_read_spans', None)
+    if spans:               # 메시지 호출로 이미 읽은 자리의 문자열은 경로 문자열 그물이 한 번 더 세지 않는다
+        items = [t for t in items if not (t[1] == 'http' and t[2][4].split('#')[0] in SLASH_NETS and any(a <= t[0] <= b for a, b in spans))]
     # 한 유닛 안에서는 코드에 적힌 순서대로 내보낸다
     for pos, kind, rec in sorted(items, key=lambda t: (t[0], t[2][4].startswith('client-') if t[1] == 'http' else False)):
         if kind == 'http':

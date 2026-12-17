@@ -580,9 +580,26 @@ public class ItemController {
     public String login() { return ""; }
     @GetMapping("/notice/list")
     public String notices() { return ""; }
+    @PostMapping("/items/create")
+    public String create() { return ""; }
+    @PostMapping("/items/update")
+    public String update() { return ""; }
 }
 """)
     put(os.path.join(src, 'iOS', 'Demo.xcodeproj', 'project.pbxproj'))
+    put(os.path.join(src, 'iOS', 'DemoTests', 'ItemAPITests.mm'), '#import "ItemAPI.h"\n@implementation ItemAPITests\n- (void)testLoad { [[ItemAPI new] loadItems]; }\n@end\n')
+    put(os.path.join(src, 'iOS', 'Demo', 'Net', 'ItemAPI+Paging.m'), """#import "ItemAPI.h"
+
+static NSString * const kCreatePath = @"/api/items/create";
+static NSString * const kUpdatePath = @"/api/items/update";
+
+@implementation ItemAPI (Paging)
+- (void)store:(BOOL)isNew {
+    AFHTTPSessionManager *manager = [AFHTTPSessionManager manager];
+    [manager POST:isNew ? kCreatePath : kUpdatePath parameters:nil progress:nil success:nil failure:nil];
+}
+@end
+""")
     put(os.path.join(src, 'iOS', 'Demo', 'Net', 'Paths.h'), """#ifndef Paths_h
 #define Paths_h
 
@@ -662,14 +679,34 @@ static NSString * const kLoginPath = @"/api/login";
     meta, units, http = load(ws)
     oc = {u['name']: u for u in units if u['sys'] == 'ios'}
     check('Objective-C: @implementation · 카테고리 · @protocol 을 유닛으로, 메서드를 셀렉터 이름으로 읽는다',
-          sorted(oc) == ['ItemAPI', 'ItemAPI+Notice', 'ItemAPIDelegate'] and [m['n'] for m in oc['ItemAPI']['m']] == ['loadItems', 'loadItem:completion:', 'save:', 'removeItem:', 'login']
+          sorted(oc) == ['ItemAPI', 'ItemAPI+Notice', 'ItemAPI+Paging', 'ItemAPIDelegate'] and [m['n'] for m in oc['ItemAPI']['m']] == ['loadItems', 'loadItem:completion:', 'save:', 'removeItem:', 'login']
           and [m['n'] for m in oc['ItemAPIDelegate']['m']] == ['itemsDidLoad:'], {k: [m['n'] for m in u.get('m', [])] for k, u in oc.items()})
-    check('Objective-C: @interface 의 상속·채택 이름을 헤더에서 가져온다', oc['ItemAPI'].get('conf') == ['NSObject', 'NSURLSessionDelegate'], oc['ItemAPI'])
+    check('Objective-C: @interface 의 상속·채택 이름을 헤더에서 가져온다 (카테고리 파일은 본 클래스의 헤더에서)', oc['ItemAPI'].get('conf') == ['NSObject', 'NSURLSessionDelegate'] and oc['ItemAPI+Paging'].get('conf') == ['NSObject', 'NSURLSessionDelegate'], (oc['ItemAPI'].get('conf'), oc['ItemAPI+Paging'].get('conf')))
+    check('Objective-C: 괄호 없는 삼항식으로 고른 주소는 두 갈래 모두 호출로 읽는다', sorted(r for m in oc['ItemAPI+Paging'].get('m', []) for _, _, r in m.get('h', [])) == ['POST /api/items/create', 'POST /api/items/update'], oc['ItemAPI+Paging'].get('m'))
+    check('Objective-C: .m · .mm 테스트 파일을 모두 찾는다', ios[0]['tests'] == [['iOS/DemoTests', '.m'], ['iOS/DemoTests', '.mm']] and 'ItemAPITests.mm' in oc['ItemAPI'].get('tests', []), (ios[0]['tests'], oc['ItemAPI'].get('tests')))
     check('Objective-C: AFNetworking · NSURLSession · NSURLRequest 호출이 #define · 상수 · stringWithFormat 을 풀어 서버 API 에 이어진다',
-          sorted(http.get(('ios', 'server'), [])) == ['DELETE /api/items/{id}', 'GET /api/items', 'GET /api/items/{id}', 'GET /api/notice/list', 'POST /api/items/save.do', 'POST /api/login'], http.get(('ios', 'server')))
+          sorted(set(http.get(('ios', 'server'), []))) == ['DELETE /api/items/{id}', 'GET /api/items', 'GET /api/items/{id}', 'GET /api/notice/list', 'POST /api/items/create', 'POST /api/items/save.do', 'POST /api/items/update', 'POST /api/login'], http.get(('ios', 'server')))
     by = {x['id']: x for x in json.load(open(os.path.join(ws, 'atlas-manifest.json'), encoding='utf-8'))['summary']['diag']['systems']}
-    check('Objective-C: 같은 호출을 경로 문자열 그물이 한 번 더 세지 않는다', by['ios']['calls'] == 6 and by['ios']['linked'] == 6, by.get('ios'))
+    check('Objective-C: 같은 호출을 경로 문자열 그물이 한 번 더 세지 않는다', by['ios']['calls'] == 8 and by['ios']['linked'] == 8, by.get('ios'))
+    # 작업 공간에서 같은 id 의 팩으로 그물을 덮어쓰면 팩이 도는 순서가 바뀐다. 그래도 한 번만 세야 한다
+    put(os.path.join(ws, 'rules', 'client-slash-literal.json'), open(os.path.join(REPO, 'atlas', 'rules', 'client-slash-literal.json'), encoding='utf-8').read())
+    atlas(cfg, 'sync')
+    by = {x['id']: x for x in json.load(open(os.path.join(ws, 'atlas-manifest.json'), encoding='utf-8'))['summary']['diag']['systems']}
+    check('Objective-C: 그물 팩을 작업 공간에서 덮어써도(도는 순서가 바뀌어도) 한 번만 센다', by['ios']['calls'] == 8 and by['ios']['linked'] == 8, by.get('ios'))
     check('Objective-C: 주석 처리한 주소는 쓰지 않는다', [h['host'] for h in meta.get('hosts_seen', [])] == ['m.demo.example'], meta.get('hosts_seen'))
+
+with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as src:
+    # Swift 앱 옆에 받아 온 의존성(Carthage/Checkouts)이 Objective-C 로 더 많아도 앱은 Swift 로 읽는다
+    put(os.path.join(src, 'iOS', 'Demo.xcodeproj', 'project.pbxproj'))
+    for k in range(3):
+        put(os.path.join(src, 'iOS', 'Demo', f'Screen{k}.swift'), f'struct Screen{k} {{}}\n')
+    for k in range(10):
+        put(os.path.join(src, 'iOS', 'Carthage', 'Checkouts', 'Lib', f'Lib{k}.m'), f'@implementation Lib{k}\n@end\n')
+    cfg = os.path.join(ws, 'atlas.config.json')
+    atlas(cfg, 'init', 'link-check-carthage')
+    atlas(cfg, 'add', src, '--name', 'mono')
+    ios = [s for s in json.load(open(cfg, encoding='utf-8'))['systems'] if s['id'] == 'ios']
+    check('Objective-C: Swift 앱 옆의 의존성 폴더(Carthage)는 언어를 정할 때 세지 않는다', len(ios) == 1 and ios[0]['lang'] == 'swift' and ios[0]['roots'] == ['iOS/Demo'], ios)
 
 # 12) 실측: 앱 쪽 캡처(HAR · 앱이 남긴 기록) 읽기와 부르는 쪽 구분
 #   · 캡처에는 남의 서버로 간 요청, 헤더와 본문의 값이 섞여 있다. 우리 서버로 간 요청의 메서드·경로·상태 코드·걸린 시간만 남아야 한다.

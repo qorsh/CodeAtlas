@@ -21,7 +21,7 @@ from collections import Counter, defaultdict
 
 SKIP_DIRS = {'node_modules', '.git', 'build', '.build', 'dist', '.next', '.spm', 'vendor', '.vinext',
              '.wrangler', '.sites-runtime', 'outputs', '.local', '.openai', '.gradle', '.kotlin',
-             'DerivedData', 'Pods', '.claude'} | set(OPTS.get('skip_dirs', []))
+             'DerivedData', 'Pods', 'Carthage', '.claude'} | set(OPTS.get('skip_dirs', []))
 SYS = {s['id']: s for s in SYSTEMS}
 TEST_ROOTS = [(s['id'], root, ext) for s in SYSTEMS for root, ext in s.get('tests', [])]
 
