@@ -731,9 +731,13 @@ def data_flow(units, n_code, resolved):
         if any(x['route'] == label for x in cm.get('send', [])):
             continue
         cols, req = {}, {x[0]: x for x in fl['req']}
-        for f, tab, col, op, via, sid, *guess in fl['cols']:
-            if [tab, col, op] not in cols.setdefault(f, []):
-                cols[f].append([tab, col, op])
+        for f, tab, col, op, via, sid, *guess in fl['cols']:      # [테이블, 컬럼, r|w|k, 추정(이름만 같음)]. 같은 칸이면 확실한 쪽을 남긴다
+            g = int(bool(guess and guess[0]))
+            have = next((x for x in cols.setdefault(f, []) if x[:3] == [tab, col, op]), None)
+            if have is None:
+                cols[f].append([tab, col, op, g])
+            elif not g:
+                have[3] = 0
         rows = [[f, int(f in body['f']), int(f in fl['f']), req[f][1] if f in req else '', cols.get(f, [])]
                 for f in dict.fromkeys(body['f'] + [x for x in fl['f'] if x in req or x in cols])]
         cm.setdefault('send', []).append(dict(route=label, to=[r['unit'], r['member']], t=fl['t'], rows=rows, srv=fl.get('srv', [])))

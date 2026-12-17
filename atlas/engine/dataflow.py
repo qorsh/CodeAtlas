@@ -73,14 +73,14 @@ def df_param_name(text):
 
 
 def df_strip_comments(sql):
-    """SQL 주석(/* … */, -- …)을 같은 길이의 공백으로. 작은따옴표 문자열 안의 것은 그대로 둔다."""
+    """SQL 주석(/* … */, -- …)을 같은 길이의 공백으로. 따옴표(작은 · 큰) 안의 것은 그대로 둔다(MySQL 은 큰따옴표도 문자열이다)."""
     out, i, n = list(sql), 0, len(sql)
     while i < n:
         c = sql[i]
-        if c == "'":
+        if c in '\'"':
             j = i + 1
-            while j < n and not (sql[j] == "'" and sql[j + 1:j + 2] != "'"):
-                j += 2 if sql[j:j + 2] == "''" else 1
+            while j < n and not (sql[j] == c and sql[j + 1:j + 2] != c):
+                j += 2 if sql[j:j + 2] == c * 2 else 1
             i = j + 1
             continue
         if sql.startswith('/*', i):
@@ -104,6 +104,17 @@ def df_unquote_ids(sql):
     return re.sub(r'"([A-Za-z_][\w$]*)"|`([A-Za-z_][\w$]*)`|\[([A-Za-z_][\w$]*)\]', lambda m: next(g for g in m.groups() if g), sql)
 
 
+def df_trim(m):
+    attrs, inner = m.group(1), re.sub(r'<[^>]+>', ' ', m.group(2)).strip()
+    for o in [x for x in df_attr(attrs, 'prefixOverrides').split('|') if x.strip()]:
+        if inner.upper().startswith(o.strip().upper()):
+            inner = inner[len(o.strip()):].strip()
+    for o in [x for x in df_attr(attrs, 'suffixOverrides').split('|') if x.strip()]:
+        if inner.upper().endswith(o.strip().upper()):
+            inner = inner[:len(inner) - len(o.strip())].strip()
+    return f" {df_attr(attrs, 'prefix')} {inner} {df_attr(attrs, 'suffix')} " if inner else ' '
+
+
 def df_mapper_sql(body):
     """매퍼 문장 본문 → SQL 글. 동적 SQL 태그를 먼저 지우고(<set> · <where> · <trim prefix> 는 그 낱말을 남긴다) 그 뒤에 CDATA 를 푼다.
     CDATA 안의 < · > 는 태그가 아니므로 태그를 지울 때 건드리지 않는다. 그다음 SQL 주석을 지우고 식별자 따옴표를 뗀다."""
@@ -115,7 +126,8 @@ def df_mapper_sql(body):
             continue
         part = re.sub(r'<selectKey\b.*?</selectKey\s*>', ' ', part, flags=re.S)
         part = re.sub(r'<(set|where)\b[^>]*>', lambda m: ' ' + m.group(1).upper() + ' ', part, flags=re.I)
-        part = re.sub(r'<trim\b([^>]*)>', lambda m: ' ' + df_attr(m.group(1), 'prefix') + ' ', part, flags=re.I)
+        for _ in range(3):              # 안쪽 <trim> 부터: prefix · suffix 를 붙이고 prefixOverrides · suffixOverrides 를 뗀다
+            part = re.sub(r'<trim\b([^>]*)>((?:(?!<trim\b).)*?)</trim\s*>', df_trim, part, flags=re.S | re.I)
         part = re.sub(r'<foreach\b([^>]*)>(.*?)</foreach\s*>', lambda m: f" {df_attr(m.group(1), 'open')} {m.group(2)} {df_attr(m.group(1), 'close')} ", part, flags=re.S | re.I)
         part = _html.unescape(re.sub(r'<[^>]+>', ' ', part))
         out.append(part)
@@ -144,12 +156,13 @@ def df_paren_owner(sql, pos):
 def df_tables(sql, tag):
     """SQL 한 문장의 (테이블, 'r'|'w', 위치) 목록과 별칭 표. 함수 안의 FROM(EXTRACT(YEAR FROM x), TRIM(… FROM …))은 테이블이 아니다."""
     s = df_blank_quotes(sql)
-    found, alias = [], {}
+    found, alias, del_alias = [], {}, ''
     for m in DF_TABLE_AT.finditer(s):
         word, name = re.sub(r'\s+', ' ', m.group(1).upper()), m.group(2)
         if name.upper() in DF_SQL_KW:
             continue
         if word == 'DELETE' and re.match(r'\s+FROM\b', s[m.end():], re.I):
+            del_alias = name.upper()
             continue                                    # DELETE a FROM … (MySQL 여러 테이블 꼴): a 는 별칭이다
         if word == 'UPDATE' and re.search(r'\b(KEY|FOR)\s+$', s[max(0, m.start() - 12):m.start()].upper()):
             continue                                    # ON DUPLICATE KEY UPDATE · FOR UPDATE
@@ -180,8 +193,15 @@ def df_tables(sql, tag):
                 cur = cm.group(1).split('.')[-1]
                 found.append((cur, 'r', k + cm.start(1)))
                 k += cm.end()
-    cte = {x.upper() for x in re.findall(r'(?:\bWITH\s+(?:RECURSIVE\s+)?|,\s*)([A-Za-z_]\w*)\s*(?:\([^()]*\)\s*)?AS\s*\(', s, re.I)} if re.search(r'\bWITH\b', s, re.I) else set()
-    found = [f for f in found if f[0].upper() not in cte]          # WITH 로 만든 이름은 테이블이 아니다
+    cte = {}                    # WITH 로 만든 이름 → 그 정의 본문의 범위. 본문 안에서 같은 이름을 부르면 실제 테이블이다(WITH orders AS (… FROM orders))
+    if re.search(r'\bWITH\b', s, re.I):
+        for x in re.finditer(r'(?:\bWITH\s+(?:RECURSIVE\s+)?|,\s*)([A-Za-z_]\w*)\s*(?:\([^()]*\)\s*)?AS\s*\(', s, re.I):
+            cte.setdefault(x.group(1).upper(), []).append((x.end() - 1, close_paren(s, x.end() - 1)))
+    found = [f for f in found if f[0].upper() not in cte or any(a < f[2] < b for a, b in cte[f[0].upper()])]
+    if del_alias:               # DELETE a FROM t a …: 별칭 a 의 테이블은 쓰기다
+        for k, f in enumerate(found):
+            if alias.get(del_alias) == f[0] or (f[0].upper() == del_alias):
+                found[k] = (f[0], 'w', f[2])
     for t, _, _ in found:
         alias.setdefault(t.upper(), t)
     return found, alias
@@ -212,13 +232,13 @@ def df_columns(sql, tag, tables, alias, camel, rmap):
             pm = re.match(r'([A-Za-z_][\w.$]*)\s*=\s*(.+)$', raw, re.S)
             if pm:
                 rows.append([bare(pm.group(1)), df_param_name(pm.group(2)), 'w', tab_of(pm.group(1), first_w)])
-    for m in re.finditer(r'([A-Za-z_][\w.$]*)\s*(?:=|<>|!=|<=|>=|<|>|\bLIKE\b|\bIN\b)\s*\(?\s*(#\{[^}]*\}|\$\{[^}]*\}|#[A-Za-z_][\w.]*#)', s, re.I):
+    for m in re.finditer(r'(?<![\w.$])(?!NOT\b)([A-Za-z_][\w.$]*)\s*(?:=|<>|!=|<=|>=|<|>|(?:\bNOT\s+)?\bLIKE\b|(?:\bNOT\s+)?\bIN\b)\s*\(?\s*(#\{[^}]*\}|\$\{[^}]*\}|#[A-Za-z_][\w.]*#)', s, re.I):
         if up and up.end() <= m.start() < up.end() + len(body):
             continue                                    # SET 안의 것은 위에서 썼다
         if ins and m.start() < (close_paren(s, ins.end() - 1) if ins else 0):
             continue
         rows.append([bare(m.group(1)), df_param_name(m.group(2)), 'k', tab_of(m.group(1), first_w or first_r)])
-    for m in re.finditer(r'([A-Za-z_][\w.$]*)\s+IN\s*\(([^()]*)\)', s, re.I):      # IN (#{a}, #{b}) 여러 값
+    for m in re.finditer(r'(?<![\w.$])(?!NOT\b)([A-Za-z_][\w.$]*)\s+(?:NOT\s+)?IN\s*\(([^()]*)\)', s, re.I):      # IN (#{a}, #{b}) 여러 값
         for v in df_split_top(m.group(2)):
             if df_param_name(v):
                 rows.append([bare(m.group(1)), df_param_name(v), 'k', tab_of(m.group(1), first_w or first_r)])
@@ -652,7 +672,13 @@ def df_vars(u, mm, typ, extra=()):
     params, _ = df_param_text(u, mm)
     pat = r'\b' + re.escape(typ) + r'(?:<[^<>]*>)?\s+([a-z_]\w*)\b'
     out |= set(re.findall(pat, params))
-    out |= set(re.findall(pat + r'\s*=', fi['code'][mm['a']:mm['b'] + 1]))
+    body = fi['code'][mm['a']:mm['b'] + 1]
+    out |= set(re.findall(pat + r'\s*=', body))
+    for _ in range(3):          # 다른 이름으로 받아 둔 것: var f = form; · final Type f = form; · val f = form (Kotlin)
+        more = {a for a, b in re.findall(r'\b(?:(?:final\s+)?var|val|' + re.escape(typ) + r')\s+([a-z_]\w*)\s*(?::\s*[\w.<>?]+\s*)?=\s*([a-z_]\w*)\s*[;\n]', body) if b in out}
+        if more <= out:
+            break
+        out |= more
     return out
 
 
@@ -666,19 +692,24 @@ for i, u in enumerate(units):
         if not body:
             continue
         fi = file_info[u['file']]
-        req, flow, moved, filled, seen, todo = list(body['req']), [], {}, set(), set(), [(i, mi, 0)]
+        # moved: 요청 VO 자신 안에서 옮겨 담은 것(vo.setB(vo.getA())). 요청 객체가 그대로 SQL 로 가므로 어디서든 쓴다.
+        # 다른 객체(맵 · 다른 VO)에 옮긴 것은 그 메서드 안에서 그 객체를 SQL 에 넘길 때만 쓴다(ctx).
+        req, flow, moved, filled, seen, todo = list(body['req']), [], {}, set(), set(), [(i, mi, 0, 'req')]
         fields = set(body['f']) | set(body['names'])
         to_key = lambda f: body['names'].get(f, f)
+        low = lambda x: x[:1].lower() + x[1:]
         while todo:
-            t, tm, d = todo.pop(0)
-            if (t, tm) in seen or d > 4:
+            t, tm, d, ctx = todo.pop(0)
+            if (t, tm, str(ctx)) in seen or d > 4:
                 continue
-            seen.add((t, tm))
+            seen.add((t, tm, str(ctx)))
             mm = units[t]['members'][tm]
             tf = file_info[units[t]['file']] if units[t]['file'] else None
             vs = df_vars(units[t], mm, body['t'], [body['var']] if (t, tm) == (i, mi) and body.get('var') else [])
+            local, args, own = defaultdict(dict), {}, {}
             if tf and not is_schema(units[t]):
                 text = tf['code'][mm['a']:mm['b'] + 1]
+                src = fi_src(tf, mm)
                 calls = {units[c]['members'][cm_]['n'].split('.')[-1]: (c, cm_) for c, cm_ in mm.get('c', [])}
                 for var, f, callee, pos in df_getter_calls(text):
                     if f not in fields or not callee or var not in vs:          # 다른 객체의 같은 이름 getter 는 요청 값이 아니다
@@ -693,32 +724,58 @@ for i, u in enumerate(units):
                     for var, f, callee, pos in df_getter_calls(cm.group(1)):
                         if f in fields and var in vs and re.search(r'==\s*null|isEmpty|isBlank|hasText|null\s*==', cm.group(1)) and not any(r[0] == to_key(f) for r in req):
                             req.append([to_key(f), mm['n'].split('.')[-1], tf['lines'].line(mm['a'] + cm.start())])
-                low = lambda x: x[:1].lower() + x[1:]
                 for sm in re.finditer(r'\b([a-z_]\w*)\s*\.\s*set([A-Z]\w*)\s*\(\s*(?:([a-z_]\w*)\s*\.\s*get([A-Z]\w*)\s*\(\s*\))?', text):
                     dst = low(sm.group(2))
                     if sm.group(4) and sm.group(3) in vs and re.match(r'\s*\)', text[sm.end():]) and low(sm.group(4)) in fields:
-                        moved.setdefault(dst, low(sm.group(4)))          # 요청 값을 옮겨 담았다 (같은 VO 든 다른 VO 든)
+                        if sm.group(1) in vs:
+                            moved.setdefault(dst, low(sm.group(4)))     # 요청 VO 안에서 옮겨 담았다
+                        else:
+                            local[sm.group(1)].setdefault(dst, low(sm.group(4)))     # 다른 객체에 옮겨 담았다: 이 객체를 넘기는 SQL 에서만
                     elif sm.group(1) in vs and dst in fields:
                         filled.add(dst)
-                for pm in re.finditer(r'\.\s*put\s*\(\s*"(\w+)"\s*,\s*([a-z_]\w*)\s*\.\s*get([A-Z]\w*)\s*\(\s*\)\s*\)', fi_src(tf, mm)):
-                    if pm.group(2) in vs and low(pm.group(3)) in fields:
-                        moved.setdefault(pm.group(1), low(pm.group(3)))   # 맵에 담아 SQL 로 넘긴다
+                for pm in re.finditer(r'\b([a-z_]\w*)\s*\.\s*put\s*\(\s*"(\w+)"\s*,\s*([a-z_]\w*)\s*\.\s*get([A-Z]\w*)\s*\(\s*\)\s*\)', src):
+                    if pm.group(3) in vs and low(pm.group(4)) in fields:
+                        local[pm.group(1)].setdefault(pm.group(2), low(pm.group(4)))   # 맵에 담아 SQL 로 넘긴다
+                for am in re.finditer(r'\b([A-Za-z_]\w*)\s*\(([^()]*)\)', text):          # 부르는 메서드마다 넘긴 변수
+                    args.setdefault(am.group(1), set()).update(x.strip() for x in am.group(2).split(',') if re.fullmatch(r'\s*[a-z_]\w*\s*', x))
+                for st in mm.get('sql', []):         # 문자열 id 로 부른 SQL: 그 호출들에 넘긴 변수 (같은 id 를 여러 번 부르면 모두)
+                    got = re.findall(r'"' + re.escape(st['short']) + r'"\s*,\s*([a-z_]\w*)', src) + re.findall(re.escape(st['id']) + r'"\s*,\s*([a-z_]\w*)', src)
+                    if got:
+                        own[st['id']] = got
+
+            def ctx_of(names):
+                names = set(names or ())
+                if names & vs:
+                    return 'req'
+                for v in sorted(names):
+                    if v in local:
+                        return dict(local[v])
+                return 'none' if names else None       # 'none': 요청과 상관없는 것을 넘겼다 · None: 무엇을 넘겼는지 모른다
             for st in mm.get('sql', []):
+                c_ = ctx_of(own[st['id']]) if st['id'] in own else ctx
                 other = bool(body['t'] and st['ptype'] and st['ptype'].lower() != body['t'].lower())     # 받는 VO 와 다른 꼴(맵 · 다른 VO · 별칭)
                 for col, field, how, tab in st['cols']:
+                    if how not in ('w', 'k'):
+                        continue
+                    if isinstance(c_, dict):           # 맵 · 다른 VO: 그 객체에 옮겨 담은 것만
+                        if field in c_:
+                            flow.append([to_key(c_[field]), tab, col, how, field if c_[field] != field else '', st['short'], 0])
+                        continue
+                    if c_ == 'none':
+                        continue
                     src_f = moved.get(field, field)
-                    if how in ('w', 'k') and src_f in fields:
-                        guess = int(other and field not in moved)       # 옮겨 담은 근거 없이 이름만 같다
+                    if src_f in fields:
+                        guess = int(c_ != 'req' and other and field not in moved)       # 무엇을 넘겼는지 모르고, 이름만 같다
                         flow.append([to_key(src_f), tab, col, how, field if src_f != field else '', st['short'], guess])
             for c, cm_ in mm.get('c', []):
-                todo.append((c, cm_, d + 1))
+                todo.append((c, cm_, d + 1, ctx_of(args.get(units[c]['members'][cm_]['n'].split('.')[-1])) if tf and not is_schema(units[t]) else None))
             if units[t].get('decl') == 'interface' and not mm.get('sql'):
                 for x in df_impls.get((NS[units[t]['sys']], units[t]['name']), []):
                     for xm, mem in enumerate(units[x]['members']):
                         if mem['n'] == mm['n']:
-                            todo.append((x, xm, d + 1))
+                            todo.append((x, xm, d + 1, ctx))
         seen_f, rows = set(), []
-        for r in flow:
+        for r in sorted(flow, key=lambda r: r[6]):          # 같은 칸이면 확실한 것을 남긴다
             if tuple(r[:4]) not in seen_f:
                 seen_f.add(tuple(r[:4]))
                 rows.append(r)

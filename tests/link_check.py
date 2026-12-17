@@ -1558,9 +1558,9 @@ with tempfile.TemporaryDirectory() as ws:
     send = mem[('LibraryApi', 'borrow')].get('send', [{}])[0]
     rows = {r[0]: r for r in send.get('rows', [])}
     check('데이터 흐름: 앱의 보내는 값 → 서버의 받는 필드 → 컬럼 (보낼 때 이름 @SerializedName 으로 맞춘다)', send.get('route') == 'POST /library/loans' and rows.get('memo', [0, 0, 0])[1:3] == [1, 1]
-          and rows['branchCode'][3] == 'requireText' and ['LOAN_RECORD', 'BRANCH_CODE', 'w'] in rows['branchCode'][4] and rows.get('status', [0, 1])[1] == 0, send)
+          and rows['branchCode'][3] == 'requireText' and ['LOAN_RECORD', 'BRANCH_CODE', 'w', 0] in rows['branchCode'][4] and rows.get('status', [0, 1])[1] == 0, send)
     q = mem[('LibraryApi', 'monthly')].get('send', [{}])[0]
-    check('데이터 흐름: 쿼리 이름(@Query)도 @ModelAttribute 로 받는 필드와 맞춘다', {r[0]: r[4] for r in q.get('rows', [])}.get('month') == [['LOAN_RECORD', 'LOAN_MONTH', 'k']], q)
+    check('데이터 흐름: 쿼리 이름(@Query)도 @ModelAttribute 로 받는 필드와 맞춘다', {r[0]: r[4] for r in q.get('rows', [])}.get('month') == [['LOAN_RECORD', 'LOAN_MONTH', 'k', 0]], q)
     warn = mem[('QuickBorrowScreen', 'quickBorrow')].get('warn', [])
     check('데이터 흐름: 필수 값을 채우지 않고 보내는 자리를 400 가능으로 표시한다 (주석 처리한 채우기는 채운 것이 아니다)', len(warn) == 1 and warn[0]['miss'] == ['branchCode'] and warn[0]['code'] == 400
           and warn[0]['route'] == 'POST /library/loans' and warn[0]['by'] == ['requireText'], warn)
@@ -1604,6 +1604,16 @@ EDGE_XML = """<?xml version="1.0" encoding="UTF-8"?>
         WHEN MATCHED THEN UPDATE SET T.CNT = #{cnt} WHEN NOT MATCHED THEN INSERT (ID, CNT) VALUES (#{id}, #{cnt})</update>
     <select id="quotedEdge" resultType="map">SELECT "NAME" FROM "EDGE_QUOTED"</select>
     <select id="inEdge" resultType="map">SELECT LOAN_ID FROM EDGE_LOAN WHERE STATUS IN (#{s1}, #{s2})</select>
+    <insert id="saveName" parameterType="hashmap">INSERT INTO EDGE_NAME (NAME) VALUES (#{name})</insert>
+    <insert id="saveShelf" parameterType="otherVO">INSERT INTO EDGE_SHELF (SHELF) VALUES (#{shelf})</insert>
+    <select id="notInEdge" resultType="map">SELECT LOAN_ID FROM EDGE_LOAN WHERE STATUS NOT IN (#{n1}, #{n2})</select>
+    <delete id="deleteJoin">DELETE a FROM EDGE_DEL a JOIN EDGE_REF r ON r.ID = a.ID WHERE r.X = #{x}</delete>
+    <select id="withSame" resultType="map">WITH EDGE_ORD AS (SELECT ID FROM EDGE_ORD WHERE X = 1) SELECT ID FROM EDGE_ORD</select>
+    <select id="dquoteEdge" resultType="map">SELECT LOAN_ID FROM EDGE_LOAN WHERE NOTE = "a -- b" AND LOAN_ID = #{dq}</select>
+    <insert id="insertSelective" parameterType="EdgeForm">INSERT INTO EDGE_SEL
+        <trim prefix="(" suffix=")" suffixOverrides=","><if test="memberId != null">MEMBER_ID,</if><if test="bookId != null">BOOK_ID,</if></trim>
+        <trim prefix="values (" suffix=")" suffixOverrides=","><if test="memberId != null">#{memberId},</if><if test="bookId != null">#{bookId},</if></trim>
+    </insert>
 </mapper>
 """
 
@@ -1640,11 +1650,21 @@ public class EdgeService {
         requireText(form.getChannel(), "channel");
         Member who = new Member();
         requireText(who.getStatus(), "who");
+        var f = form;
+        requireText(f.getBookId(), "bookId");
         Map<String, Object> p = new HashMap<>();
         p.put("bookKey", form.getBookId());
         edgeMapper.saveMap(p);
-        edgeMapper.saveOther(form);
+        edgeMapper.saveOther(build(form));
         edgeMapper.insertEdge(form);
+        Resp resp = new Resp();
+        resp.setName(form.getMemberId());
+        Map<String, Object> q = new HashMap<>();
+        q.put("name", who.getStatus());
+        edgeMapper.saveName(q);
+        OtherVO o = new OtherVO();
+        o.setShelf(form.getBranchCode());
+        edgeMapper.saveShelf(o);
         return "ok";
     }
 
@@ -1671,6 +1691,13 @@ public interface EdgeMapper {
     int mergeEdge(Map<String, Object> p);
     Object quotedEdge();
     Object inEdge(Map<String, Object> p);
+    int saveName(Map<String, Object> p);
+    int saveShelf(Object o);
+    Object notInEdge(Map<String, Object> p);
+    int deleteJoin(Map<String, Object> p);
+    Object withSame();
+    Object dquoteEdge(Map<String, Object> p);
+    int insertSelective(EdgeForm form);
 }
 """)
     put(os.path.join(J, 'EdgeForm.java'), """package edge.server;
@@ -1764,12 +1791,25 @@ public class EmptyScreen {
     check('데이터 흐름: 따옴표 친 식별자도 테이블로 읽는다', 'EDGE_QUOTED' in tables, sorted(tables))
     check('데이터 흐름: IN (#{a}, #{b}) 의 값을 모두 조건으로 읽는다', all(x in tcols.get('EDGE_LOAN', {}).get('STATUS', '') for x in ('s1', 's2')), tcols.get('EDGE_LOAN', {}).get('STATUS'))
     fl = mem[('EdgeController', 'save')].get('flow', {})
-    check('데이터 흐름: 다른 객체의 같은 이름 getter 는 필수로 치지 않는다', sorted(r[0] for r in fl.get('req', [])) == ['branchCode', 'channel', 'memberId'], fl.get('req'))
+    check('데이터 흐름: 다른 객체의 같은 이름 getter 는 필수로 치지 않는다', 'status' not in [r[0] for r in fl.get('req', [])], fl.get('req'))
+    check('데이터 흐름: 다른 이름으로 받아 둔 요청 VO(var f = form)의 검사도 필수로 친다', sorted(r[0] for r in fl.get('req', [])) == ['bookId', 'branchCode', 'channel', 'memberId'], fl.get('req'))
     check('데이터 흐름: 다 채워 보내는 호출(기본값 · 생성자 포함)에는 400 가능이 붙지 않는다', 'warn' not in mem[('FullScreen', 'send')], mem[('FullScreen', 'send')].get('warn'))
     warn = mem[('EmptyScreen', 'send')].get('warn', [])
     check('데이터 흐름: 빠진 값만 400 가능으로 알린다 (기본값 있는 필드 · 생성자가 채운 필드는 빼고)', len(warn) == 1 and warn[0]['miss'] == ['memberId'], warn)
     cols = {(r[0], r[1], r[2]): r for r in fl.get('cols', [])}
     check('데이터 흐름: 맵에 담아 넘긴 값도 컬럼까지 잇는다 (put("키", vo.getX()))', ('bookId', 'EDGE_MAP', 'BOOK_KEY') in cols and not cols[('bookId', 'EDGE_MAP', 'BOOK_KEY')][6], sorted(cols))
+    check('데이터 흐름: 다른 객체에 옮긴 값(resp.setName(form.getX()))이 그 객체를 넘기지 않는 SQL 의 같은 이름 칸에 이어지지 않는다',
+          not any(k[1] == 'EDGE_NAME' for k in cols), sorted(cols))
+    check('데이터 흐름: 다른 VO 에 옮겨 그 VO 를 넘긴 SQL 은 확실하게 잇는다', cols.get(('branchCode', 'EDGE_SHELF', 'SHELF'), [0] * 7)[6] == 0 and ('branchCode', 'EDGE_SHELF', 'SHELF') in cols, sorted(cols))
+    send = mem[('EdgeApi', 'save')].get('send', [{}])[0]
+    bc = {r[0]: r[4] for r in send.get('rows', [])}.get('branchCode', [])
+    check('데이터 흐름: 보내는 값 표에도 이름만 같은 컬럼의 추정 표시가 남는다', ['EDGE_OTHER', 'BRANCH_CODE', 'w', 1] in bc and ['EDGE_SHELF', 'SHELF', 'w', 0] in bc, bc)
+    check('데이터 흐름: NOT IN 의 컬럼 이름을 NOT 으로 읽지 않는다', 'NOT' not in tcols.get('EDGE_LOAN', {}) and all(x in tcols.get('EDGE_LOAN', {}).get('STATUS', '') for x in ('n1', 'n2')), tcols.get('EDGE_LOAN'))
+    dbops = {units[e['t']]['name']: e['ops'] for e in json.load(open(os.path.join(ws, 'atlas-data.json'), encoding='utf-8')) if e['rt'] == 'edge' and e['k'] == 'db'}
+    check('데이터 흐름: DELETE a FROM t a JOIN … 의 t 는 쓰기다', dbops.get('EDGE_DEL') == 'w' and dbops.get('EDGE_REF') == 'r', dbops)
+    check('데이터 흐름: WITH 이름과 같은 실제 테이블을 그 정의 안에서 부르면 테이블로 읽는다', 'EDGE_ORD' in tables, sorted(tables))
+    check('데이터 흐름: 큰따옴표 문자열 안의 -- 는 주석이 아니다', 'dq' in tcols.get('EDGE_LOAN', {}).get('LOAN_ID', ''), tcols.get('EDGE_LOAN', {}).get('LOAN_ID'))
+    check('데이터 흐름: <trim prefix="(" suffix=")"> 로 만든 INSERT 컬럼을 읽는다', 'memberId' in tcols.get('EDGE_SEL', {}).get('MEMBER_ID', '') and 'bookId' in tcols.get('EDGE_SEL', {}).get('BOOK_ID', ''), tcols.get('EDGE_SEL'))
     check('데이터 흐름: 받는 VO 와 다른 꼴의 SQL 은 이름이 같은 필드를 추정으로 잇는다', cols.get(('branchCode', 'EDGE_OTHER', 'BRANCH_CODE'), [0] * 7)[6] == 1
           and ('memberId', 'EDGE_LOAN', 'MEMBER_ID') in cols and cols[('memberId', 'EDGE_LOAN', 'MEMBER_ID')][6] == 0, sorted(cols))
 

@@ -1812,7 +1812,7 @@ function copyText(text){
 }
 /* 데이터 흐름: 매퍼 SQL · 보내는 값 → 받는 필드 → 컬럼 · 400 가능 (분석이 이름으로 맞춘 것. 실제 값은 없다) */
 const FOP = {w:'쓰기', r:'읽기', k:'조건'};
-const colsText = cs => cs.map(([t, c, op]) => `${t}.${c}${op === 'w' ? '' : ' (' + FOP[op] + ')'}`).join(', ');
+const colsText = cs => cs.map(([t, c, op, g]) => `${t}.${c}${op === 'w' ? '' : ' (' + FOP[op] + ')'}${g ? ' (이름만 같음)' : ''}`).join(', ');
 function dataBlocks(u, m){
   const out = [];
   for (const w of m.warn || []){ const t = UNITS[w.to[0]], tm = t.m[w.to[1]];
