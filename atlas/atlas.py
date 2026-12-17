@@ -731,7 +731,7 @@ def data_flow(units, n_code, resolved):
         if any(x['route'] == label for x in cm.get('send', [])):
             continue
         cols, req = {}, {x[0]: x for x in fl['req']}
-        for f, tab, col, op, via, sid in fl['cols']:
+        for f, tab, col, op, via, sid, *guess in fl['cols']:
             if [tab, col, op] not in cols.setdefault(f, []):
                 cols[f].append([tab, col, op])
         rows = [[f, int(f in body['f']), int(f in fl['f']), req[f][1] if f in req else '', cols.get(f, [])]

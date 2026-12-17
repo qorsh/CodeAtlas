@@ -1577,6 +1577,203 @@ with tempfile.TemporaryDirectory() as ws:
     check('데이터 흐름: 해시 씨앗을 바꿔 다시 분석해도 결과가 같다', len(seen) == 1, len(seen))
 
 
+# 데이터 흐름의 까다로운 꼴: SQL 주석 · CDATA 안의 < · 동적 SQL(<set> · <trim>) · 다른 객체의 같은 이름 getter · 기본값과 생성자 ·
+# 맵이나 다른 VO 로 넘기는 SQL · WITH · FROM 없는 DELETE · MERGE · 따옴표 식별자 · IN 여러 값
+EDGE_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="edge.server.EdgeMapper">
+    <insert id="insertEdge" parameterType="EdgeForm">
+        /* 예전: FROM ARCHIVE_LOAN */
+        INSERT INTO EDGE_LOAN (MEMBER_ID, BOOK_ID) VALUES (#{memberId}, #{bookId})
+        -- LEFT JOIN OLD_BRANCH OB
+    </insert>
+    <select id="selectEdge" parameterType="EdgeForm" resultType="map">
+        SELECT L.LOAN_ID FROM EDGE_LOAN L
+        WHERE <![CDATA[ L.LOANED_AT < #{memo} ]]> AND L.BOOK_ID IN (SELECT S.BOOK_ID FROM SHELF_BOOK S) <if test="memberId != null"> AND L.MEMBER_ID = #{memberId} </if>
+    </select>
+    <update id="updateEdge" parameterType="EdgeForm">
+        UPDATE EDGE_LOAN <set><if test="memo != null">MEMO = #{memo},</if> STATUS = #{status},</set> WHERE LOAN_ID = #{loanId}
+    </update>
+    <update id="trimEdge" parameterType="EdgeForm">
+        UPDATE EDGE_LOAN <trim prefix="SET" suffixOverrides=",">NOTE = #{note},</trim> WHERE LOAN_ID = #{loanId}
+    </update>
+    <insert id="saveMap" parameterType="hashmap">INSERT INTO EDGE_MAP (BOOK_KEY) VALUES (#{bookKey})</insert>
+    <insert id="saveOther" parameterType="otherVO">INSERT INTO EDGE_OTHER (BRANCH_CODE) VALUES (#{branchCode})</insert>
+    <select id="withEdge" resultType="map">WITH recent AS (SELECT LOAN_ID FROM EDGE_LOAN) SELECT r.LOAN_ID FROM recent r</select>
+    <delete id="deleteEdge">DELETE EDGE_TRASH WHERE LOAN_ID = #{loanId}</delete>
+    <update id="mergeEdge">MERGE INTO EDGE_STAT T USING EDGE_SRC S ON (T.ID = S.ID)
+        WHEN MATCHED THEN UPDATE SET T.CNT = #{cnt} WHEN NOT MATCHED THEN INSERT (ID, CNT) VALUES (#{id}, #{cnt})</update>
+    <select id="quotedEdge" resultType="map">SELECT "NAME" FROM "EDGE_QUOTED"</select>
+    <select id="inEdge" resultType="map">SELECT LOAN_ID FROM EDGE_LOAN WHERE STATUS IN (#{s1}, #{s2})</select>
+</mapper>
+"""
+
+with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as src:
+    print('데이터 흐름: 주석 · CDATA · 동적 SQL · 오탐 막기 · 여러 SQL 꼴')
+    sv, ap = os.path.join(src, 'edge', 'edge-server'), os.path.join(src, 'edge', 'edge-app')
+    put(os.path.join(sv, 'build.gradle'))
+    put(os.path.join(sv, 'src', 'main', 'resources', 'mapper', 'EdgeMapper.xml'), EDGE_XML)
+    J = os.path.join(sv, 'src', 'main', 'java', 'edge', 'server')
+    put(os.path.join(J, 'EdgeController.java'), """package edge.server;
+
+@RestController
+@RequestMapping("/edge")
+public class EdgeController {
+    private EdgeService edgeService;
+    @PostMapping("/loans")
+    public String save(@RequestBody EdgeForm form) { return edgeService.save(form); }
+}
+""")
+    put(os.path.join(J, 'EdgeService.java'), """package edge.server;
+
+import java.util.*;
+
+public class EdgeService {
+    private EdgeMapper edgeMapper;
+
+    public static class EdgeInvalidException extends RuntimeException {
+        public EdgeInvalidException(String m) { super(m); }
+    }
+
+    public String save(EdgeForm form) {
+        requireText(form.getMemberId(), "memberId");
+        requireText(form.getBranchCode(), "branchCode");
+        requireText(form.getChannel(), "channel");
+        Member who = new Member();
+        requireText(who.getStatus(), "who");
+        Map<String, Object> p = new HashMap<>();
+        p.put("bookKey", form.getBookId());
+        edgeMapper.saveMap(p);
+        edgeMapper.saveOther(form);
+        edgeMapper.insertEdge(form);
+        return "ok";
+    }
+
+    private void requireText(String value, String name) {
+        if (value == null) {
+            throw new EdgeInvalidException(name + " is required.");
+        }
+    }
+}
+""")
+    put(os.path.join(J, 'EdgeMapper.java'), """package edge.server;
+
+import java.util.Map;
+
+public interface EdgeMapper {
+    int insertEdge(EdgeForm form);
+    int saveMap(Map<String, Object> p);
+    int saveOther(EdgeForm form);
+    Object selectEdge(EdgeForm form);
+    int updateEdge(EdgeForm form);
+    int trimEdge(EdgeForm form);
+    Object withEdge();
+    int deleteEdge(long loanId);
+    int mergeEdge(Map<String, Object> p);
+    Object quotedEdge();
+    Object inEdge(Map<String, Object> p);
+}
+""")
+    put(os.path.join(J, 'EdgeForm.java'), """package edge.server;
+
+public class EdgeForm {
+    private String memberId;
+    private String bookId;
+    private String branchCode;
+    private String channel;
+    private String status;
+    public String getMemberId() { return memberId; }
+    public String getBookId() { return bookId; }
+    public String getBranchCode() { return branchCode; }
+    public String getChannel() { return channel; }
+    public String getStatus() { return status; }
+}
+""")
+    put(os.path.join(J, 'Member.java'), """package edge.server;
+
+public class Member {
+    private String status;
+    public String getStatus() { return status; }
+}
+""")
+    put(os.path.join(ap, 'build.gradle'))
+    put(os.path.join(ap, 'app', 'src', 'main', 'AndroidManifest.xml'), '<manifest package="edge.app"><application android:label="Edge" /></manifest>')
+    A = os.path.join(ap, 'app', 'src', 'main', 'java', 'edge', 'app')
+    put(os.path.join(A, 'EdgeApi.java'), """package edge.app;
+
+public interface EdgeApi {
+    @POST("/edge/loans")
+    Call<Void> save(@Body EdgeRequest request);
+}
+""")
+    put(os.path.join(A, 'EdgeRequest.java'), """package edge.app;
+
+public class EdgeRequest {
+    private String memberId;
+    private String bookId;
+    private String branchCode = "MAIN";
+    private String channel;
+    private String status = null;
+
+    public EdgeRequest() {
+        this.channel = "app";
+    }
+    public void setMemberId(String v) { memberId = v; }
+    public void setBookId(String v) { bookId = v; }
+}
+""")
+    put(os.path.join(A, 'FullScreen.java'), """package edge.app;
+
+public class FullScreen {
+    private EdgeApi api;
+    public void send(String member, String book) {
+        EdgeRequest r = new EdgeRequest();
+        r.setMemberId(member);
+        r.setBookId(book);
+        api.save(r);
+    }
+}
+""")
+    put(os.path.join(A, 'EmptyScreen.java'), """package edge.app;
+
+public class EmptyScreen {
+    private EdgeApi api;
+    public void send(String book) {
+        EdgeRequest r = new EdgeRequest();
+        r.setBookId(book);
+        api.save(r);
+    }
+}
+""")
+    cfg = os.path.join(ws, 'atlas.config.json')
+    atlas(cfg, 'init', 'link-check-edge')
+    atlas(cfg, 'add', os.path.join(src, 'edge'))
+    atlas(cfg, 'sync')
+    meta, units, http = load(ws)
+    tables = {u['name'] for u in units if u['kind'] == 'table'}
+    mem = {(u['name'], m['n']): m for u in units for m in u.get('m', [])}
+    check('데이터 흐름: SQL 주석(/* */ · --) 안의 FROM · JOIN 은 테이블이 아니다', not tables & {'ARCHIVE_LOAN', 'OLD_BRANCH'}, sorted(tables))
+    tcols = {u['name']: {m['n']: m['s'] for m in u.get('m', [])} for u in units if u['kind'] == 'table'}
+    check('데이터 흐름: <set> · <trim prefix="SET"> 안의 컬럼은 쓰기다', '쓰기' in tcols.get('EDGE_LOAN', {}).get('MEMO', '') and '쓰기' in tcols.get('EDGE_LOAN', {}).get('NOTE', '')
+          and '조건' not in tcols.get('EDGE_LOAN', {}).get('MEMO', ''), tcols.get('EDGE_LOAN'))
+    check('데이터 흐름: CDATA 안의 < 가 뒤의 SQL 을 지우지 않는다 (하위 질의의 테이블 · 조건 컬럼이 남는다)', 'SHELF_BOOK' in tables and 'memo' in tcols.get('EDGE_LOAN', {}).get('LOANED_AT', '')
+          and 'memberId' in tcols.get('EDGE_LOAN', {}).get('MEMBER_ID', ''), (tcols.get('EDGE_LOAN'), sorted(tables)))
+    check('데이터 흐름: WITH 로 만든 이름은 테이블이 아니다', 'recent' not in tables and 'RECENT' not in {t.upper() for t in tables}, sorted(tables))
+    check('데이터 흐름: FROM 없는 DELETE 의 테이블을 쓰기로 읽는다', 'EDGE_TRASH' in tables and 'LOAN_ID' in tcols.get('EDGE_TRASH', {}), sorted(tables))
+    check('데이터 흐름: MERGE 의 대상 · USING 테이블과 UPDATE SET · INSERT 컬럼', {'EDGE_STAT', 'EDGE_SRC'} <= tables and '쓰기' in tcols.get('EDGE_STAT', {}).get('CNT', '')
+          and 'cnt' in tcols.get('EDGE_STAT', {}).get('CNT', '') and 'id' in tcols.get('EDGE_STAT', {}).get('ID', ''), tcols.get('EDGE_STAT'))
+    check('데이터 흐름: 따옴표 친 식별자도 테이블로 읽는다', 'EDGE_QUOTED' in tables, sorted(tables))
+    check('데이터 흐름: IN (#{a}, #{b}) 의 값을 모두 조건으로 읽는다', all(x in tcols.get('EDGE_LOAN', {}).get('STATUS', '') for x in ('s1', 's2')), tcols.get('EDGE_LOAN', {}).get('STATUS'))
+    fl = mem[('EdgeController', 'save')].get('flow', {})
+    check('데이터 흐름: 다른 객체의 같은 이름 getter 는 필수로 치지 않는다', sorted(r[0] for r in fl.get('req', [])) == ['branchCode', 'channel', 'memberId'], fl.get('req'))
+    check('데이터 흐름: 다 채워 보내는 호출(기본값 · 생성자 포함)에는 400 가능이 붙지 않는다', 'warn' not in mem[('FullScreen', 'send')], mem[('FullScreen', 'send')].get('warn'))
+    warn = mem[('EmptyScreen', 'send')].get('warn', [])
+    check('데이터 흐름: 빠진 값만 400 가능으로 알린다 (기본값 있는 필드 · 생성자가 채운 필드는 빼고)', len(warn) == 1 and warn[0]['miss'] == ['memberId'], warn)
+    cols = {(r[0], r[1], r[2]): r for r in fl.get('cols', [])}
+    check('데이터 흐름: 맵에 담아 넘긴 값도 컬럼까지 잇는다 (put("키", vo.getX()))', ('bookId', 'EDGE_MAP', 'BOOK_KEY') in cols and not cols[('bookId', 'EDGE_MAP', 'BOOK_KEY')][6], sorted(cols))
+    check('데이터 흐름: 받는 VO 와 다른 꼴의 SQL 은 이름이 같은 필드를 추정으로 잇는다', cols.get(('branchCode', 'EDGE_OTHER', 'BRANCH_CODE'), [0] * 7)[6] == 1
+          and ('memberId', 'EDGE_LOAN', 'MEMBER_ID') in cols and cols[('memberId', 'EDGE_LOAN', 'MEMBER_ID')][6] == 0, sorted(cols))
+
+
 # 접두어 동점: 서로 다른 서버 둘이 같은 접두어 근거로 맞으면 아무것이나 고르지 않는다
 #   · 두 서버가 같은 API(/api/items …)를 갖고, 웹은 게이트웨이 접두어 /gw 를 붙여 부른다. /gw 를 떼면 두 서버 모두에 똑같이 맞는다.
 #   · 예전에는 집합 순서로 하나를 골라, PYTHONHASHSEED 에 따라 선이 이 서버로 갔다 저 서버로 갔다 했다.
