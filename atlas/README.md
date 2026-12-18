@@ -86,12 +86,12 @@ python3 atlas/atlas.py -w <이름> report [--last N]         # 알릴 때 붙여
 
 | 규칙 | 가리는 것 | 예 |
 |---|---|---|
-| `ip` | IPv4 주소. 사설 대역은 모두, 공인 대역은 주소로 쓰인 자리(`scheme://` · 포트 · 경로 · host/서버 같은 낱말 뒤)이거나 100 이상인 숫자가 섞였을 때. `127.0.0.1` 과 네 자리 버전(`"minVersion": "3.2.0.1"` · `v1.2.3.4` · `jar 2.11.0.3`)은 둔다 | `http://‹IP›:8080/a` |
+| `ip` | IPv4 주소. 유효한 점 넷 숫자는 주소로 본다. 사설 · 루프백 · 링크 로컬 대역은 언제나 가리고, 공인 대역은 바로 앞에 버전을 뜻하는 낱말이 있을 때만 버전으로 보고 둔다(`"minVersion": "3.2.0.1"` · `v1.2.3.4` · `jar 2.11.0.3` · `libfoo-1.2.3.4.so`). 낱말 안의 `ver`(`server 3.4.5.6`)는 단서가 아니다. `0.0.0.0` 과 넷마스크는 둔다 | `http://‹IP›:8080/a` |
 | `query` | 주소의 쿼리 값. 이름과 `{id}` · `%@` 같은 자리표는 둔다 | `/open?member=‹가림›&door=‹가림›` |
 | `credential` | 칸 이름의 마지막 낱말이 비밀(password · pw · token · secret · apiKey …)이나 사람(userId · loginId · account · 사번 …)을 뜻하고 뒤에 값이 적힌 꼴. `tokenCount` · `pageId` · `cacheKey = "list"` 는 두고, 타입(`password: String`)과 `==` 도 둔다 | `password=‹가림›` · `"loginId":"‹가림›"` |
 | `token` | `Bearer` · `Basic` 뒤의 값, JWT, 잘 알려진 키 머리글, 숫자와 글자가 섞인 32자 이상의 덩어리 | `Bearer ‹가림›` |
 | `userinfo` | `scheme://아이디:비밀번호@호스트` 와 `jdbc:oracle:thin:아이디/비밀번호@호스트` 의 계정 | `jdbc:mysql://‹가림›@db…` |
-| `host` | 밖에서 풀리지 않는 내부 이름(`*.local` · `*.internal` · `*.corp` · `*.lan` …). 주소로 쓰인 자리이거나 소문자 낱말 셋 이상일 때만(`Store.local` · `threading.local()` 은 코드다) | `https://‹가림›/x` |
+| `host` | 밖에서 풀리지 않는 내부 이름(`*.local` · `*.internal` · `*.corp` · `*.lan` …). 주소로 쓰인 자리(`://` · `@` · host/server/서버 같은 낱말 뒤 · 포트나 경로가 붙은 것)이거나 소문자 낱말 셋 이상일 때만(`Store.local` · `threading.local()` 은 코드다. 홀로 적힌 `build.corp` 는 남는다) | `https://‹가림›/x` |
 | `email` · `author` | 메일 주소의 계정, 주석의 작성자 표시(`@author …` · `Created by …` · `작성자: …`) 뒤의 이름. `author` 라는 인자 · 필드는 건드리지 않는다 | `@author ‹가림›` |
 | `pem` | `-----BEGIN … PRIVATE KEY-----` 덩어리 | |
 

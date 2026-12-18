@@ -10,8 +10,9 @@
   token       토큰처럼 생긴 글: Bearer · Basic 뒤의 값, JWT, 잘 알려진 키 머리글(AKIA… · ghp_… · sk-… · xox?-… · AIza…), 숫자와 글자가 섞인 32자 이상의 덩어리
   credential  칸 이름이 비밀(password · token · secret · key …)이나 사람(…Id · account · 사번 · 전화번호 …)을 뜻하고 뒤에 값이 적힌 꼴: 이름=값 · 이름: "값"
   query       주소의 쿼리 값: ?a=1&b=2 → ?a=‹가림›&b=‹가림› (이름은 남긴다. {id} · %@ · ${x} 같은 자리표는 값이 아니다)
-  ip          IPv4 주소. 사설 · 공인을 가리지 않는다(코드에 숫자로 적힌 주소는 대개 내부 서버다). 127.0.0.1 · 0.0.0.0 과 버전 번호(v1.2.3.4)는 둔다
-  host        밖에서 풀리지 않는 내부 이름: *.local · *.internal · *.corp · *.lan · *.intranet · *.home.arpa
+  ip          IPv4 주소. 유효한 점 넷 숫자는 주소로 본다. 사설 · 루프백 · 링크 로컬 대역은 언제나 가리고, 공인 대역은 바로 앞에 버전을 뜻하는 낱말
+              (version · ver · v · sdk · build …)이 있을 때만 버전으로 보고 둔다. 0.0.0.0 과 넷마스크(255.…)는 둔다
+  host        밖에서 풀리지 않는 내부 이름: *.local · *.internal · *.corp · *.lan · *.intranet · *.home.arpa. 주소로 쓰인 자리이거나 소문자 낱말 셋 이상일 때만
   email       메일 주소의 계정 부분
   author      주석의 작성자 표시 뒤의 이름 · 계정: @author … · Created by … · 작성자: …
 "extra" 에 정규식을 적으면 맞는 자리를 더 가리고, "keys" 에 칸 이름을 적으면 credential 이 그 이름도 본다.
@@ -73,13 +74,16 @@ NOT_VALUE = re.compile(r'^(?i:null|nil|none|undefined|true|false|yes|no|void|str
 QUERY = re.compile(r'''(?:(?<=[\w/}%@.\])])|(?<![^\s"'(]))\?(?=[\w.\-\[\]%]+=)[^\s"'<>\\)]*''')
 QUERY_PAIR = re.compile(r'''([\w.\-\[\]%]+)=([^&#]*)''')
 PLACEHOLDER = re.compile(r'^(?:|\{\{?[^{}]*\}?\}|\$\{?[\w.]*\}?|%(?:\d+\$)?[@sdifuxXcld]+|:[A-Za-z_]\w*|<[^<>]*>|\[[^\[\]]*\]|…|\*+|‹[^‹›]*›)$')
-IPV4 = re.compile(r'(?<![\w.])(?<![vV])(25[0-5]|2[0-4]\d|1?\d?\d)\.(25[0-5]|2[0-4]\d|1?\d?\d)\.(25[0-5]|2[0-4]\d|1?\d?\d)\.(25[0-5]|2[0-4]\d|1?\d?\d)(?![\w]|\.\d)')
-VERSION_BEFORE = re.compile(r'''(?i)(?:\bv|ver(?:sion)?\.?|버전|sdk|\bios|android|build|release|\bjar|\blib\w*|section|level|gradle|xcode|swift|kotlin|\bjava|node|python|firmware|revision|\brev)[\w ]{0,8}["']?\s*[:=]?\s*["']?[-_]?$''')
-ADDR_BEFORE = re.compile(r'(?i)(?:://|@|(?:host|\bip|addr(?:ess)?|server|서버|주소|아이피)\W{0,4})$')
-ADDR_AFTER = re.compile(r':\d{2,5}\b|/[\w?]')
+IPV4 = re.compile(r'(?:(?<![\w.])|(?<![\w.][vV])(?<=[vV]))(25[0-5]|2[0-4]\d|1?\d?\d)\.(25[0-5]|2[0-4]\d|1?\d?\d)\.(25[0-5]|2[0-4]\d|1?\d?\d)\.(25[0-5]|2[0-4]\d|1?\d?\d)(?![\w]|\.\d)')
+# 버전을 뜻하는 낱말. 낱말의 첫머리에서만 본다(글자 뒤가 아니거나 낙타 혹): server · driver 안의 ver 는 버전이 아니다.
+# 낱말과 숫자 사이에는 점 · 따옴표 · 콜론 · 등호 · 공백만 올 수 있다: "build server 10.…" 의 build 는 그 숫자의 단서가 아니다.
+VERSION_WORD = r'(?:(?<![A-Za-z])(?:[Vv]ersion|VERSION|[Vv]er|VER|[Vv]|[Ss]dk|SDK|[Bb]uild|BUILD|[Rr]elease|RELEASE|[Rr]evision|[Rr]ev|[Ff]irmware|[Ss]ection|jar|lib[\w\-]*)|(?<=[a-z])(?:Version|Ver|Sdk|Build|Release|Revision)|(?<=[A-Z]_)(?:VERSION|VER|SDK|BUILD|RELEASE)|버전)'
+VERSION_BEFORE = re.compile(VERSION_WORD + r'''\.?["']?\s*[:=]?\s*@?["']?[-_]?$|[\w.\-]*/[\w.\-]+@$''')      # 뒤의 것은 @범위/이름@1.2.3.4 꼴의 패키지 판 표기
+VERSION_AFTER = re.compile(r'(?i)\.(?:so|jar|aar|dylib|dll|zip|tgz|tar|gz|framework|xcframework)\b|-(?:snapshot|release|beta|alpha|rc)')
+HOST_BEFORE = re.compile(r'(?i)(?:://|@|(?:host|server|서버|주소)\w{0,8}\W{1,4})$')
 INNER_HOST = re.compile(r'(?<![\w.\-])(?:[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?\.)+(?:local|internal|corp|lan|intranet|home\.arpa)(?![\w\-]|\.[A-Za-z])')
 AUTHOR = re.compile(r'(?P<tag>@author\b[ \t]*:?[ \t]*|\b(?i:created|written|authored)[ \t]+(?i:by)[ \t]*:?[ \t]*(?=[A-Z가-힣]|[^\s,;()]*\d)|(?:작성자|수정자|담당자)[ \t]*[:=][ \t]*)(?P<who>[^\s@<>*/,;()‹›]+(?:[ \t]+[A-Z][a-z]+){0,2})')
-EMAIL = re.compile(r'(?<![\w.+\-])[A-Za-z0-9][\w.+\-]*(?=@[A-Za-z0-9][A-Za-z0-9\-]*(?:\.[A-Za-z0-9\-]+)+)')
+EMAIL = re.compile(r'(?<![\w.+\-])[A-Za-z0-9][\w.+\-]*(?=@[A-Za-z0-9][A-Za-z0-9\-]*(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,})')      # 숫자뿐인 꼬리(이름@1.2.3.4)는 메일이 아니다
 
 
 def _token(m):
@@ -96,22 +100,22 @@ def _token(m):
 
 
 def _ip(m, s):
-    """숫자 넷이 주소인가. 사설 대역은 가린다. 공인 대역은 주소로 쓰인 자리(scheme:// · 포트 · 경로 · host/서버 같은 낱말 뒤)이거나
-    100 이상인 숫자가 섞였을 때 가린다: "3.2.0.1" 같은 네 자리 버전과 구별할 길이 그것뿐이다. 버전을 뜻하는 낱말 뒤는 어느 쪽이든 둔다."""
-    a, b, c, d = (int(m.group(k)) for k in (1, 2, 3, 4))
-    before, after = s[max(0, m.start() - 30):m.start()], s[m.end():m.end() + 8]
-    if a in (0, 127, 255) or VERSION_BEFORE.search(before):
+    """유효한 점 넷 숫자는 주소로 보고 가린다. 사설 · 루프백 · 링크 로컬 대역은 언제나, 그 밖(공인 대역)은 바로 앞에 버전을 뜻하는 낱말이 있거나
+    바로 뒤가 파일 · 판 꼬리(.so · -SNAPSHOT)일 때만 버전으로 보고 둔다. 0.0.0.0 과 넷마스크(255.…)는 주소가 아니다."""
+    a, b = int(m.group(1)), int(m.group(2))
+    if a in (0, 255):
         return m.group(0)
-    private = a == 10 or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168) or (a == 169 and b == 254) or (a == 100 and 64 <= b <= 127)
-    if private or max(a, b, c, d) >= 100 or ADDR_BEFORE.search(before) or ADDR_AFTER.match(after):
+    if a in (10, 127) or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168) or (a == 169 and b == 254) or (a == 100 and 64 <= b <= 127):
         return MASK_IP
-    return m.group(0)
+    if VERSION_BEFORE.search(s[max(0, m.start() - 40):m.start()]) or VERSION_AFTER.match(s[m.end():m.end() + 14]):
+        return m.group(0)
+    return MASK_IP
 
 
 def _inner(m, s):
-    """*.local · *.internal … 이 호스트인가. Store.local · threading.local() 같은 코드와 가리기 위해, 주소로 쓰인 자리이거나 소문자 낱말 셋 이상일 때만."""
-    name, before, after = m.group(0), s[max(0, m.start() - 3):m.start()], s[m.end():m.end() + 2]
-    if before.endswith(('://', '@')) or re.match(r':\d|/', after):
+    """*.local · *.internal … 이 호스트인가. Store.local · threading.local() 같은 코드와 가리기 위해, 주소로 쓰인 자리(:// · @ · host/server/서버 같은 낱말 뒤 · 포트나 경로가 붙은 것)이거나 소문자 낱말 셋 이상일 때만."""
+    name, before, after = m.group(0), s[max(0, m.start() - 20):m.start()], s[m.end():m.end() + 2]
+    if HOST_BEFORE.search(before) or re.match(r':\d|/', after):
         return MASK
     return MASK if name == name.lower() and name.count('.') >= 2 and not after.startswith('(') else name
 
@@ -221,7 +225,7 @@ class Masker:
         if not s or not isinstance(s, str):
             return s
         if 'ip' in self.rules:
-            s = IPV4.sub(lambda m: m.group(0) if int(m.group(1)) in (0, 127) else MASK_IP, s)
+            s = IPV4.sub(lambda m: m.group(0) if int(m.group(1)) in (0, 255) else MASK_IP, s)
         if 'host' in self.rules:
             s = INNER_HOST.sub(MASK, s)
         for rx in self.extra:

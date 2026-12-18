@@ -2367,7 +2367,7 @@ public class BoxController {
         return "ok";
     }
 
-    /** 펌웨어 조회: returns 4.10.2.1 */
+    /** 펌웨어 조회: returns version 4.10.2.1 */
     @GetMapping("/users/{id}/token")
     public String token(@PathVariable Long id) { throw new IllegalStateException("서버 %(ip3)s 접속 실패, %(pww)s=%(dbpw)s"); }
 }
@@ -2404,7 +2404,7 @@ export const tok2 = () => axios.get('http://%(host)s/api/box/users/u1/token');
     check('민감값 가리기: 비밀을 뜻하는 이름에 놓인 문자열은 단서로 싣지 않고, 다른 문자열은 그대로 싣는다 (상수 · 사전의 키 · 헤더 이름)', 'box-list' in lits and 'X-Api-Key' in lits and '택배함 열기' in lits
           and not any(V[k] in t for t in lits for k in ('mkey', 'akey', 'sval', 'tval')), lits)
     doc = next(m for u in units if u['name'] == 'BoxController' for m in u.get('m', []) if m['n'] == 'token')
-    check('민감값 가리기: 네 자리 버전은 주소가 아니다 (주석의 4.10.2.1 은 남는다)', '4.10.2.1' in doc.get('d', ''), doc.get('d'))
+    check('민감값 가리기: 버전이라고 적힌 네 자리는 주소가 아니다 (주석의 version 4.10.2.1 은 남는다)', '4.10.2.1' in doc.get('d', ''), doc.get('d'))
     edit(cfg, lambda d: d['systems'][0].update(hosts=[V['ip1']]) if d['systems'][0]['id'] == 'box-api' else d['systems'][1].update(hosts=[V['ip1']]))
     atlas(cfg, 'sync')
     inst2 = load(ws)[0].get('instances', [])
@@ -2418,7 +2418,8 @@ mk = masking.Masker()
 PW, PWD, PWS = 'pass' + 'word', 'p' + 'wd', 'p' + 'w'      # 칸 이름을 나눠 적는다: 지어낸 값이 저장소의 비밀 검사에 걸리지 않게
 for name, given, want in [
     ('사설 · 공인 IPv4 와 포트', 'http://172.16.4.9:8080/a · 203.0.113.9 · ws://10.0.0.7/x', 'http://‹IP›:8080/a · ‹IP› · ws://‹IP›/x'),
-    ('버전 번호 · 루프백은 주소가 아니다', 'v10.2.3.4 · version 1.2.3.4 · SDK 12.1.0.3 · 127.0.0.1 · 0.0.0.0', 'v10.2.3.4 · version 1.2.3.4 · SDK 12.1.0.3 · 127.0.0.1 · 0.0.0.0'),
+    ('버전을 뜻하는 낱말 바로 뒤의 네 자리는 주소가 아니다 (0.0.0.0 · 넷마스크도)', 'v3.2.3.4 · version 1.2.3.4 · ver. 2.0.0.1 · SDK 12.1.0.3 · APP_VERSION = "5.4.3.2" · /api/v1.2.3.4/items · @scope/pkg@1.2.3.4 · core-2.3.4.5-SNAPSHOT · 0.0.0.0 · 255.255.255.0',
+     'v3.2.3.4 · version 1.2.3.4 · ver. 2.0.0.1 · SDK 12.1.0.3 · APP_VERSION = "5.4.3.2" · /api/v1.2.3.4/items · @scope/pkg@1.2.3.4 · core-2.3.4.5-SNAPSHOT · 0.0.0.0 · 255.255.255.0'),
     ('주소의 쿼리 값 (자리표는 둔다)', 'GET /orders/{id}?page={page}&size=%@&q=hello', 'GET /orders/{id}?page={page}&size=%@&q=‹가림›'),
     ('주소에 적힌 계정', 'jdbc:mysql://admin:pw123@db.example.com:3306/x', 'jdbc:mysql://‹가림›@db.example.com:3306/x'),
     ('밖에서 풀리지 않는 내부 이름', 'https://build.corp/x · http://wiki.team.internal:8080', 'https://‹가림›/x · http://‹가림›:8080'),
@@ -2437,11 +2438,16 @@ for name, given, want in [
     ('SQL 의 자리표', 'ORDER_ID = #{orderId} AND USER_ID = :userId', 'ORDER_ID = #{orderId} AND USER_ID = :userId'),
     ('작성자라는 이름의 인자 · 필드는 작성자 표시가 아니다', 'func rename(author: String, title: String) · var author: Author · author = models.ForeignKey(User)', 'func rename(author: String, title: String) · var author: Author · author = models.ForeignKey(User)'),
     ('작성자 표시 뒤의 설명은 남긴다', '@author kim 로그인 처리를 담당한다 · Created by John to handle payments · is updated by the scheduler', '@author ‹가림› 로그인 처리를 담당한다 · Created by ‹가림› to handle payments · is updated by the scheduler'),
-    ('네 자리 버전은 주소가 아니다', '"minVersion": "3.2.0.1" · client 3.2.0.1 이상 · build "4.1.0.2" · compileSdk 33.0.1.0 · jar 2.11.0.3 · libfoo-1.2.3.4.so · section 3.1.4.2',
-     '"minVersion": "3.2.0.1" · client 3.2.0.1 이상 · build "4.1.0.2" · compileSdk 33.0.1.0 · jar 2.11.0.3 · libfoo-1.2.3.4.so · section 3.1.4.2'),
-    ('공인 주소: 주소로 쓰인 자리이거나 100 이상인 숫자가 섞였을 때', 'http://203.0.113.9:13080/a · 198.51.100.7 · 서버 8.8.4.4 · 8.8.4.4:53 · "host": "10.2.0.1"', 'http://‹IP›:13080/a · ‹IP› · 서버 ‹IP› · ‹IP›:53 · "host": "‹IP›"'),
-    ('코드의 .local · .internal 은 호스트가 아니다', 'func cache(in store: Store = Store.local) · threading.local() · DateTime.local · self.internal · this.local = x · db.internal:3306',
-     'func cache(in store: Store = Store.local) · threading.local() · DateTime.local · self.internal · this.local = x · ‹가림›:3306'),
+    ('네 자리 버전은 주소가 아니다 (버전 낱말이 바로 앞에 있을 때)', '"minVersion": "3.2.0.1" · build "4.1.0.2" · compileSdk 33.0.1.0 · jar 2.11.0.3 · libfoo-1.2.3.4.so · section 3.1.4.2 · kVersion = @"1.2.3.4"',
+     '"minVersion": "3.2.0.1" · build "4.1.0.2" · compileSdk 33.0.1.0 · jar 2.11.0.3 · libfoo-1.2.3.4.so · section 3.1.4.2 · kVersion = @"1.2.3.4"'),
+    ('공인 주소: 숫자가 모두 작아도, 주소 자리가 아니어도 가린다', '52.78.12.34 · ssh 52.78.12.34 · 운영: 52.78.12.34 · DB 3.34.56.78 · @"13.24.35.46" · DEV 52.78.12.34 / PRD 52.78.12.35 · resolver 8.8.4.4 · http://203.0.113.9:13080/a',
+     '‹IP› · ssh ‹IP› · 운영: ‹IP› · DB ‹IP› · @"‹IP›" · DEV ‹IP› / PRD ‹IP› · resolver ‹IP› · http://‹IP›:13080/a'),
+    ('낱말 안의 ver · build 는 버전 단서가 아니다 (server · driver · build server)', 'server 211.45.12.3 · Android 서버: 211.45.12.3 · driver 3.4.5.6 · build server 52.78.12.34 · mailServer: 3.34.56.78',
+     'server ‹IP› · Android 서버: ‹IP› · driver ‹IP› · build server ‹IP› · mailServer: ‹IP›'),
+    ('사설 · 루프백 · 링크 로컬 대역은 버전 낱말 뒤여도 가린다', 'server 10.1.2.3 · SERVER_IP = "192.168.0.10" · upstream { server 10.1.2.3:8080; } · nodes: 10.1.2.3,10.1.2.4 · static let serverAddress = "172.16.5.4" · v10.2.3.4 · version 10.0.0.1 · build 192.168.1.1 · 127.0.0.1 · 169.254.1.1',
+     'server ‹IP› · SERVER_IP = "‹IP›" · upstream { server ‹IP›:8080; } · nodes: ‹IP›,‹IP› · static let serverAddress = "‹IP›" · v‹IP› · version ‹IP› · build ‹IP› · ‹IP› · ‹IP›'),
+    ('코드의 .local · .internal 은 호스트가 아니다', 'func cache(in store: Store = Store.local) · threading.local() · DateTime.local · self.internal · this.local = x · db.internal:3306 · host: nas.lan · server=db01.corp;',
+     'func cache(in store: Store = Store.local) · threading.local() · DateTime.local · self.internal · this.local = x · ‹가림›:3306 · host: ‹가림› · server=‹가림›;'),
     ('…Id 가 모두 사람은 아니다', 'func find(id: Int = 0, pageId: Int = 12) · orderId = 5 · productId: 3 · VALID=1 · GRID=12 · ANDROID=1', 'func find(id: Int = 0, pageId: Int = 12) · orderId = 5 · productId: 3 · VALID=1 · GRID=12 · ANDROID=1'),
     ('낱말의 일부로 든 token · pass 는 비밀이 아니다', 'maxTokens: Int = 4096 · tokenCount = 15 · compass = "n1" · bypass = "x1" · cacheKey = "user-list"', 'maxTokens: Int = 4096 · tokenCount = 15 · compass = "n1" · bypass = "x1" · cacheKey = "user-list"'),
     ('== 는 값을 적는 자리가 아니다', 'if (%s == null) return 400 · a::b' % PW, 'if (%s == null) return 400 · a::b' % PW),
