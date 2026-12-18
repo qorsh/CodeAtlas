@@ -24,6 +24,76 @@ for sys_id, root, ext in TEST_ROOTS:
             if hit and len(u['name']) > 4:
                 u['tests'].append(base)
 
+# ───────────────────────────── 4-1) 화면 파일의 동작 연결 ─────────────────────────────
+# Interface Builder 파일(.xib · .storyboard)은 "어느 단추가 어느 메서드를 부르는가"를 코드 밖에 적어 둔다.
+#   <button …><state key="normal" title="확인"/><connections><action selector="confirm:" destination="ID" eventType="touchUpInside"/></connections></button>
+# destination 은 같은 파일 안의 id 이고, 그 id 를 가진 요소의 customClass 가 메서드의 주인이다. 그 메서드에 ui: [[종류, 글, 이벤트, 파일]] 를 붙인다.
+# 코드에서 연결한 것(addTarget:action: · @selector)은 호출로 읽는다(langs/objc.py).
+IB_LANGS = {'objc', 'swift'}
+IB_TITLE_TAGS = ('state', 'buttonConfiguration', 'attributedString')
+
+
+def ib_label(node):
+    """요소에 적힌 글: title · text · 평소 상태의 title."""
+    for key in ('title', 'text', 'placeholder'):
+        if node.get(key):
+            return node.get(key)
+    for ch in node:
+        if ch.tag in IB_TITLE_TAGS and ch.get('title'):
+            return ch.get('title')
+    for ch in node.iter('segment'):
+        if ch.get('title'):
+            return ch.get('title')
+    return ''
+
+
+def ib_actions(path):
+    """화면 파일 하나 → [(주인 클래스, 셀렉터, 요소 종류, 글, 이벤트)]. 읽지 못하는 파일은 건너뛴다."""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.parse(path).getroot()
+    except Exception:
+        return []
+    owner, out = {}, []
+    for node in root.iter():
+        if node.get('id') and node.get('customClass'):
+            owner[node.get('id')] = node.get('customClass')
+    for node in root.iter():
+        con = node.find('connections')
+        if con is None:
+            continue
+        for act in con.findall('action'):
+            cls = owner.get(act.get('destination') or '')
+            if cls and act.get('selector'):
+                out.append((cls, act.get('selector'), node.tag, re.sub(r'\s+', ' ', ib_label(node)).strip()[:40], act.get('eventType') or ''))
+    return out
+
+
+n_ui = 0
+for s in SYSTEMS:
+    if s['lang'] not in IB_LANGS:
+        continue
+    for root in s['roots']:
+        for rel in walk(root, ['.xib', '.storyboard']):
+            for cls, sel, tag, label, event in ib_actions(os.path.join(ROOT, rel)):
+                done = False
+                for t in by_name[NS[s['id']]].get(cls, []):
+                    if not units[t]['file'] or units[t]['sys'] != s['id']:
+                        continue
+                    for x in family_of(t):
+                        # Objective-C 는 셀렉터가 곧 메서드 이름이고, Swift 는 첫 낱말이 함수 이름이다 (confirm: ↔ func confirm(_ sender:))
+                        for mi in member_names[x].get(sel, []) or (member_names[x].get(sel.split(':')[0], []) if s['lang'] == 'swift' else []):
+                            ui = units[x]['members'][mi].setdefault('ui', [])
+                            row = [tag, label, event, os.path.basename(rel)]
+                            if row not in ui and len(ui) < 6:
+                                ui.append(row)
+                                n_ui += 1
+                            done = True
+                        if done:
+                            break
+                    if done:
+                        break
+
 # ───────────────────────────── 5) 문자열 단서 ─────────────────────────────
 # 화면 문구(한글), 오류 코드, 설정 키처럼 문의 내용과 바로 맞닿는 문자열만 골라 담는다. 코드 본문은 담지 않는다.
 HANGUL = re.compile(r'[가-힣]')

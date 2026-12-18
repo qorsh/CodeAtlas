@@ -371,7 +371,8 @@ def sitter_register(lang, spec):
     skip = spec.get('skip')
     register_language(lang, exts=spec['exts'], strip=sitter_strip_fn(spec, lang_obj, parser),
                       parse=(lambda sys_id, rel, module: None if skip(rel) else inner(sys_id, rel, module)) if skip else inner,
-                      toplevel_calls=spec.get('toplevel_calls', False), extensions=spec.get('extensions', False))
+                      toplevel_calls=spec.get('toplevel_calls', False), extensions=spec.get('extensions', False),
+                      **{k: builtin[k] for k in ('calls',) if builtin and builtin.get(k)})       # 호출 읽기는 문법과 무관하게 내장 어댑터의 것을 쓴다
     SITTER_USED[lang] = 'tree-sitter'
 
 

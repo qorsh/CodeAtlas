@@ -572,6 +572,43 @@ setTimeout(() => { console.log(out.join('\n')); console.log('시간 초과'); do
   ok('편집기로 열기: 로컬 서버 없이 연 화면(공유용 사이트)에는 버튼이 없다', !(await ev(`!!document.querySelector('#insp [data-act="open-src"]')`)) && (await text('#insp .path')).includes(pc.file));
   await ev(`__T.API.ok = true; __T.state.sel = null`); await ev(`document.querySelector('#insp [data-act="close-insp"]') && document.querySelector('#insp [data-act="close-insp"]').click()`); await sleep(300);
 
+  // 7o) 설명 패널의 배치와 글 다듬기
+  //     긴 시그니처 · 긴 셀렉터 · 긴 주소 · 긴 컬럼 이름이 패널을 밀어 넓히지 않고, 이름은 구분자에서 줄이 바뀐다.
+  //     화면에 올라온 메서드 하나를 지어낸 긴 이름으로 바꿔 놓고 본다(Objective-C 셀렉터 꼴, 밑줄로 이은 테이블 · 컬럼, 같은 코드를 여러 줄에서 내려주는 메서드).
+  await ev(`(() => { const u = __T.UNITS[${pc.i}], m = u.m[${pc.mi}]; window.__keep = {n:m.n, s:m.s, d:m.d, st:m.st, send:m.send, sql:m.sql, ui:m.ui};
+    m.n = 'requestParcelPickup:LOCKERCODE:PICKUPDATE:LATITUDE:LONGITUDE:COMPLETION:';
+    m.s = '- (void)requestParcelPickup:(NSString*)memberCode LOCKERCODE:(NSString*)lockerCode PICKUPDATE:(NSString*)pickupDate LATITUDE:(NSString*)latitude LONGITUDE:(NSString*)longitude COMPLETION:(void (^)(NSDictionary *result, NSError *error))completion';
+    m.d = 'http://‹IP›:18080/parcelLockerApplication/pickupReservation/manage/registerWithVeryLongPathSegmentName?memberCode=‹가림›&lockerCode=‹가림›';
+    m.st = [[400, 31, '', 1], [400, 36, '', 1], [400, 41, '', 1], [404, 50, '보관함 없음', 0]];
+    m.ui = [['button', '찾으러 가기', 'touchUpInside', 'Main.storyboard']];
+    m.send = [{route:'POST /parcel/pickups', t:'ParcelPickupReservationRequest', rows:[['pickupReservationDate', 1, 1, 'requireText', [['TB_PARCEL_PICKUP_RESERVATION', 'PICKUP_RESERVATION_DATE', 'w', 0]]], ['lockerCode', 0, 1, 'requireText', [['TB_PARCEL_PICKUP_RESERVATION', 'LOCKER_CODE', 'w', 0]]]], srv:[]}];
+    m.sql = [['demo.ParcelMapper.insertPickupReservation', 'x.xml', 3, 'insert', [['TB_PARCEL_PICKUP_RESERVATION', 'w']], [['PICKUP_RESERVATION_DATE', 'pickupReservationDate', 'w', 'TB_PARCEL_PICKUP_RESERVATION']]]];
+    __T.selectUnit(${pc.i}, ${pc.mi}); })()`); await sleep(500);
+  for (const [w, h] of [[1440, 900], [1000, 800]]){
+    await send('Emulation.setDeviceMetricsOverride', {width:w, height:h, deviceScaleFactor:1, mobile:false}); await sleep(500);
+    const lay = await ev(`(() => { const box = document.querySelector('#insp'), br = box.getBoundingClientRect(), wide = [];
+      for (const e of box.querySelectorAll('*')){ const r = e.getBoundingClientRect(); if (r.width && (r.right > br.right + 1 || r.left < br.left - 1)) wide.push(e.className || e.tagName); }
+      const scroll = [...box.querySelectorAll('.side-body, .mdetail, .mlist')].filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.className + ' ' + e.scrollWidth + '>' + e.clientWidth);
+      const row = box.querySelector('.mrow.on'), ln = row.querySelector('.l').getBoundingClientRect(), rr = row.getBoundingClientRect();
+      // 줄마다 끝 글자를 모은다: 표의 칸에서 줄이 바뀐 자리가 구분자 뒤이거나 낙타 혹 앞이어야 한다
+      const breaks = []; for (const td of box.querySelectorAll('.ftab td')){ const tn = [...td.childNodes].filter(n => n.nodeType === 3); let prevTop = null, prevCh = '';
+        for (const n of tn) for (let i = 0; i < n.length; i++){ const g = document.createRange(); g.setStart(n, i); g.setEnd(n, i + 1); const q = g.getClientRects()[0]; if (!q) continue; const ch = n.data[i];
+          if (prevTop !== null && q.top > prevTop + 4 && prevCh.trim() && ch.trim() && !/[_.,:\/]/.test(prevCh) && !(/[a-z0-9]/.test(prevCh) && /[A-Z]/.test(ch))) breaks.push(prevCh + '|' + ch); prevTop = q.top; prevCh = ch; } }
+      return {wide:[...new Set(wide)].slice(0, 5), scroll, lineIn: ln.right <= rr.right + 1 && ln.width > 0, breaks:breaks.slice(0, 5), bw:Math.round(br.width)}; })()`);
+    ok(`설명 패널 (${w}px): 긴 시그니처 · 셀렉터 · 주소가 패널을 넘치지 않고 줄 번호가 보인다`, lay.wide.length === 0 && lay.scroll.length === 0 && lay.lineIn, JSON.stringify(lay));
+    ok(`설명 패널 (${w}px): 컬럼 · 필드 이름은 낱말 중간이 아니라 구분자(_ . 낙타 혹)에서 줄이 바뀐다`, lay.breaks.length === 0, JSON.stringify(lay));
+  }
+  await send('Emulation.clearDeviceMetricsOverride'); await sleep(400);
+  const ex = await ev(`[...document.querySelectorAll('#insp .mdetail .xrow')].map(e => e.innerText.replace(/\\s+/g, ' ')).filter(t => /^40[04]/.test(t))`);
+  ok('내려주는 응답 코드: 같은 메서드가 같은 코드를 여러 줄에서 내려주면 한 줄로 묶고 줄 번호를 모은다', ex.filter(t => t.startsWith('400?')).length === 1 && /3곳 L31 · L36 · L41/.test(ex.find(t => t.startsWith('400?')) || '') && ex.some(t => t.startsWith('404') && t.includes('L50')), JSON.stringify(ex));
+  ok('화면에서 부르는 곳: 화면 파일이 이어 둔 단추가 메서드 설명에 나온다', (await text('#insp .mdetail')).includes('화면에서 부르는 곳') && (await text('#insp .mdetail')).includes('찾으러 가기') && (await text('#insp .mdetail')).includes('touchUpInside'));
+  ok('패널은 비치지 않는다: 지도 위에 뜬 패널의 바탕이 불투명하다', await ev(`[...document.querySelectorAll('.panel')].every(e => { const m = /rgba?\\(([^)]+)\\)/.exec(getComputedStyle(e).backgroundColor), p = m ? m[1].split(',') : []; return p.length === 3 || Number(p[3]) === 1; })`), await ev(`[...document.querySelectorAll('.panel')].map(e => getComputedStyle(e).backgroundColor).join(' | ')`));
+  // 중간 축척: 시스템 제목이 모듈 이름표의 줄을 침범하지 않는다 (제목 · 부제의 아래 끝 < 첫 모듈 이름표의 위 끝)
+  const fitT = await ev(`(() => { const T = __T, out = []; for (const z of [0.14, 0.18, 0.22, 0.27, 0.33]){ for (const s of T.SYSL){ const r = T.titleBox(s, z); if (r && r.bottom > r.limit + 0.5) out.push(s.id + '@' + z + ' ' + Math.round(r.bottom) + '>' + Math.round(r.limit)); } } return out; })()`);
+  ok('중간 축척에서 시스템 제목이 모듈 이름표와 겹치지 않는다', fitT.length === 0, JSON.stringify(fitT.slice(0, 6)));
+  await ev(`(() => { const m = __T.UNITS[${pc.i}].m[${pc.mi}]; Object.assign(m, window.__keep); for (const k of ['d', 'st', 'send', 'sql', 'ui']) if (window.__keep[k] === undefined) delete m[k]; __T.state.sel = null; })()`);
+  await ev(`document.querySelector('#insp [data-act="close-insp"]') && document.querySelector('#insp [data-act="close-insp"]').click()`); await sleep(300);
+
   // 8) 자동 정렬로 되돌리기
   await tap('#level .lvnav'); await sleep(300);
   await tap('#trace [data-act="arrange-reset"]'); await sleep(400);

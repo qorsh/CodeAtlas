@@ -47,6 +47,18 @@ PSEUDO = [dict(id='device', name='기기 저장소 · OS', sub='단말 안의 �
 
 
 # ───────────────────────────── 엔진 실행 ─────────────────────────────
+def load_mask():
+    """민감값 가리기(atlas/mask.py). 엔진(설명 글)과 연결 단계(경로 · 주소)가 같은 규칙을 쓴다."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('atlas_mask', os.path.join(HERE, 'mask.py'))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+MASKING = load_mask()
+
+
 def engine_files():
     return ENGINE_PRE + sorted(os.path.relpath(p, HERE) for p in glob.glob(os.path.join(HERE, 'langs', '*.py'))) + ENGINE_POST
 
@@ -94,14 +106,14 @@ def parser_signature():
 
 def engine_version(cfg=None):
     h = hashlib.sha1(parser_signature().encode())
-    for path in [os.path.join(HERE, rel) for rel in engine_files()] + rule_files(cfg):
+    for path in [os.path.join(HERE, rel) for rel in engine_files() + ['mask.py']] + rule_files(cfg):
         h.update(open(path, 'rb').read())
     return h.hexdigest()[:10]
 
 
 def run_group(root, systems, opts):
     """묶음 하나를 분석한다. 엔진·어댑터 파일들을 새 이름공간에서 차례로 실행하고 RESULT 를 돌려준다."""
-    ns = {'__name__': 'atlas_group', 'ROOT': root, 'SYSTEMS': systems, 'OPTS': opts}
+    ns = {'__name__': 'atlas_group', 'ROOT': root, 'SYSTEMS': systems, 'OPTS': opts, 'MASKER': MASKING.Masker(opts.get('mask', True))}
     for rel in engine_files():
         path = os.path.join(HERE, rel)
         exec(compile(open(path, encoding='utf-8').read(), path, 'exec'), ns)
@@ -1062,6 +1074,27 @@ def link(cfg, results, sources, rules):
                              missing_ns=sorted({ns for _, res in results for ns, _ in res.get('stats', {}).get('dataflow', {}).get('missing_ns', [])})[:6]),
                    tables=sum(1 for u in units if u['kind'] == 'table'),
                    unmatched_db=sum(1 for x in dbacc if not any(k[1] == norm_table(x[3]) for k in table_idx)))
+    # 민감값 가리기: 코드에서 나온 경로 · 주소 · 예시에 섞인 값(IP, 계정, 키)을 결과에 싣기 전에 가린다. 맞추는 일은 위에서 원래 글로 끝났다.
+    # 설정에 사람이 적은 것(시스템 이름, 서버 구성의 주소)은 가리지 않는다.
+    mk = MASKING.Masker(cfg.get('mask', True))
+    if mk.on:
+        code_sys = {s['id'] for s in cfg['systems']}
+        for key in ('offmap', 'hosts_seen'):
+            for o in meta.get(key, []):
+                shown = mk.struct(o['host'])
+                if shown != o['host']:
+                    o.update(host=shown, masked=1)          # 가린 주소는 설정에 옮겨 적을 수 없다: 화면이 등록 단추를 내지 않는다
+                if o.get('paths'):
+                    o['paths'] = mk.deep(o['paths'])
+        if meta.get('pending'):
+            meta['pending'] = mk.deep(meta['pending'])
+        names = ('id', 'sys', 'mod', 'name', 'kind', 'decl', 'file', 'src', 'n', 'conf', 'nested', 'exports', 'tests')      # 이름 · 경로는 값이 아니다
+        units = [mk.deep(u, keep=names) if u.get('sys') in code_sys and u.get('kind') != 'infra' else u for u in units]
+        for e in edges:
+            if e.get('routes'):
+                e['routes'] = mk.deep(e['routes'])
+        for key in ('diag', 'unread', 'findings'):
+            summary[key] = mk.deep(summary[key])
     return [meta] + units + [dict(rt='edge', **e) for e in edges], summary
 
 
@@ -1113,6 +1146,7 @@ def recent_changes(cfg, roots, records):
         sys_roots.setdefault(sy['source'], []).append((sy['id'], [x.strip('/') for x in sy.get('roots', [])]))
     inside = lambda f, r: r in ('', '.') or f == r or f.startswith(r + '/')
     commits, files, srcs = [], {}, {}
+    mk = MASKING.Masker(cfg.get('mask', True))          # 커밋 제목도 사람이 쓴 글이다
     for src in cfg['sources']:
         name, root = src['name'], roots[src['name']]
         if not git(root, 'rev-parse', '--git-dir'):
@@ -1131,7 +1165,7 @@ def recent_changes(cfg, roots, records):
                 continue
             touched = sorted({sid for sid, rs in sys_roots.get(name, []) for f in paths if any(inside(f, r) for r in rs)})
             ci = len(commits)
-            commits.append(dict(t=int(parts[1]), h=parts[0], s=parts[2].strip()[:120], src=name, sys=touched, n=len(paths)))
+            commits.append(dict(t=int(parts[1]), h=parts[0], s=mk.text(parts[2].strip()[:120]), src=name, sys=touched, n=len(paths)))
             n += 1
             for f in paths:
                 if f in unit_files.get(name, ()):
@@ -1170,7 +1204,7 @@ def cmd_sync(cfg, args):
         results, report = [], []
         for g in groups_of(cfg):
             opts = dict(ns=g['ns'], api_hosts=cfg.get('api_hosts', []), rules=rules, parser=cfg.get('parser', 'auto'),
-                        strings_xml=[p for s in g['systems'] for p in s.get('strings_xml', [])], skip_dirs=cfg.get('skip_dirs', []))
+                        strings_xml=[p for s in g['systems'] for p in s.get('strings_xml', [])], skip_dirs=cfg.get('skip_dirs', []), mask=cfg.get('mask', True))
             key, nfiles = group_key(roots[g['source']], g, opts, version)
             cpath = os.path.join(store, 'groups', re.sub(r'[^\w.-]', '_', g['id']) + '.json')
             cached = json.load(open(cpath, encoding='utf-8')) if os.path.exists(cpath) and not args.force else None

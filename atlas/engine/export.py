@@ -1,4 +1,7 @@
-"""분석 엔진 · 결과 묶기. 유닛, 묶음 안 연결, 바깥 접점(ports)을 RESULT 에 담는다."""
+"""분석 엔진 · 결과 묶기. 유닛, 묶음 안 연결, 바깥 접점(ports)을 RESULT 에 담는다.
+
+설명으로 싣는 글(문서 주석 · 시그니처 · 문자열 단서 · 예외 문구)은 여기서 민감값을 가린다(atlas/mask.py). 캐시에도 가린 글만 남는다.
+접점의 경로와 주소는 연결 단계가 맞추는 데 써야 하므로 그대로 두고, 연결 단계가 결과를 쓸 때 가린다."""
 # ───────────────────────────── 6) 결과 묶기 ─────────────────────────────
 # 번호는 모두 이 묶음 안의 순번이다. 전체 번호로 바꾸는 일은 연결 단계가 한다.
 for u in units:
@@ -17,7 +20,7 @@ for i, u in enumerate(units):
     rec = dict(id=u['id'], sys=u['sys'], mod=u['module'], name=u['name'], kind=u['kind'], decl=u.get('decl'),
                file=u['file'], line=ln.line(min(a for a, _ in u['ranges'])) if ln and u['ranges'] else 0, loc=u['loc'])
     if u['doc']:
-        rec['doc'] = u['doc']
+        rec['doc'] = MASKER.text(u['doc'])
     if u['conforms']:
         rec['conf'] = u['conforms'][:6]
     if u['nested']:
@@ -27,25 +30,27 @@ for i, u in enumerate(units):
     if u['tests']:
         rec['tests'] = sorted(set(u['tests']))[:8]
     if u.get('x'):
-        rec['lit'] = u['x']
+        rec['lit'] = [MASKER.text(t) for t in u['x']]
     if u.get('status'):
-        rec['status'] = u['status']
+        rec['status'] = MASKER.deep(u['status'], 'text')
     mem = []
     for old in u['_order']:
         m = u['members'][old]
-        o = dict(n=m['n'], s=m['s'], l=ln.line(m['a']), e=ln.line(m['b']))
+        o = dict(n=m['n'], s=MASKER.text(m['s']), l=ln.line(m['a']), e=ln.line(m['b']))
         if m['k'] != 'func':
             o['k'] = m['k']
         if m.get('d'):
-            o['d'] = m['d'][:220]
+            o['d'] = MASKER.text(m['d'])[:220]         # 가린 뒤에 자른다: 잘린 값은 모양으로 찾을 수 없다
         if m.get('route'):
             o['route'] = m['route']
         if m.get('st'):
-            o['st'] = m['st']
+            o['st'] = MASKER.deep(m['st'], 'text')
         if m.get('c'):
             o['c'] = [[t, units[t]['_remap'][tm]] for t, tm in m['c']]
         if m.get('x'):
-            o['lit'] = m['x']
+            o['lit'] = [MASKER.text(t) for t in m['x']]
+        if m.get('ui'):           # 화면 파일(.xib · .storyboard)이 이 메서드에 이어 둔 요소: [[종류, 글, 이벤트, 파일]]
+            o['ui'] = [[k, MASKER.text(t), e, f] for k, t, e, f in m['ui']]
         if m.get('sql'):          # 이 메서드가 쓰는 매퍼 문장: [전체 id, 파일, 줄, 종류, [[테이블, r|w]], [[컬럼, 필드, r|w|k, 테이블]]]
             o['sql'] = [[x['id'], x['file'], x['line'], x['tag'], x['tables'], x['cols']] for x in m['sql'][:8]]
         if m.get('flow'):         # 요청을 받는 메서드: 받는 VO 와 필드, 필수로 보는 필드, 필드가 닿는 컬럼
@@ -89,6 +94,6 @@ RESULT = dict(
         unread_sites=[[kind, name, argi, i, _m(i, mi), v, above] for kind, name, argi, i, mi, v, above in unread_sites][:6000],
     ),
     stats=dict(files=sum(1 for k in file_info if k), units=len(units), members=sum(len(u['members']) for u in units), literals=n_lit,
-               annotations=n_ann, string_calls=n_scall, status_sites=n_status, dataflow=dict(df_stats, missing_ns=sorted(df_missing_ns.items(), key=lambda kv: -kv[1])[:8]), rule_hits=dict(rule_hits),
+               annotations=n_ann, string_calls=n_scall, status_sites=n_status, ui_actions=n_ui, dataflow=dict(df_stats, missing_ns=sorted(df_missing_ns.items(), key=lambda kv: -kv[1])[:8]), rule_hits=dict(rule_hits),
                parsers={s['id']: SITTER_USED.get(s['lang'], 'builtin') for s in SYSTEMS}),
 )

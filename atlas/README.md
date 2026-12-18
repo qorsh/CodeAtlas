@@ -41,6 +41,9 @@ python3 atlas/atlas.py -w <이름> report [--last N]         # 알릴 때 붙여
 - 언어: Swift, Objective-C, Kotlin, Dart(Flutter), TypeScript/JavaScript, Java, Python, Prisma 스키마(이상 내장 파서), Go(tree-sitter 필요)
 - 규칙: NestJS, Express, Spring(MVC·Data·RestTemplate·Kafka), JPA, Retrofit, FastAPI·Flask, SQLAlchemy, axios·fetch, requests·httpx, AFNetworking·NSURLSession(Objective-C), Go(net/http·gin·echo·chi 라우터, http 클라이언트), Prisma, 코드 속 SQL, 어느 제품에나 있을 만한 외부·기기 서비스
 - 데이터 흐름(`engine/dataflow.py`): MyBatis · iBatis 매퍼 XML 의 문장을 매퍼 인터페이스 메서드(namespace + id)나 문자열 id 로 부르는 자리(`dao.insertBySqlId(NAMESPACE + "id", vo)`, `sqlSession.selectList("ns.id")`)에 붙이고, SQL 의 테이블(읽기 · 쓰기)과 컬럼 ↔ 필드 표(`mapUnderscoreToCamelCase` 반영)를 만든다. 서버가 받는 VO 의 필드 · 필수 검사 · 닿는 컬럼과 앱이 보내는 VO 의 필드(Objective-C 는 `parameters:` 사전의 키)를 연결 단계(`atlas.py` 의 `data_flow`)가 이름으로 맞춰 "보내는 값 → 받는 필드 → 컬럼"과 "400 가능"을 만든다. 매퍼가 다른 폴더에 있으면 시스템 설정에 `"mapper_roots": ["폴더"]`, 낙타 이름 설정을 직접 정하려면 `"mybatis_camel": true`
+- 메서드 간 호출: 공통 엔진은 `a.b(…)` 꼴을 읽는다. 호출을 그렇게 쓰지 않는 언어는 어댑터가 `register_language(…, calls=함수)` 로 "어디서 무엇을 부르고 받는 쪽이 누구인지"의 단서만 넘기고, 대상을 고르는 일은 엔진(`engine/scan.py` 의 `hinted_targets`)이 한다. Objective-C 가 이 길을 쓴다(`langs/objc.py`): `[self a:b:]` · `[super …]` · 블록 안의 `[weakSelf …]` · 프로퍼티 · ivar · 지역 변수의 타입 · 클래스 메서드와 `[[X alloc] init…]` 사슬 · `id<프로토콜>` 델리게이트(그 프로토콜을 채택한 클래스의 구현) · `@selector(…)`
+- 화면 파일의 동작 연결(`engine/extras.py`): Swift · Objective-C 시스템의 `.storyboard` · `.xib` 에서 `<action selector destination>` 을 읽어, 그 메서드에 어느 단추(글 · 이벤트 · 파일)가 이어져 있는지 붙인다
+- 민감값 가리기(`mask.py`): 설명으로 싣는 글(문서 주석 · 시그니처 · 문자열 단서 · 예외 문구 · 커밋 제목)과 코드에 적힌 주소 · 경로에서 값만 모양으로 찾아 `‹가림›` · `‹IP›` 로 바꾼다. 아래 "민감값 가리기" 참고
 - 프레임워크 없이 경로 문자열을 직접 쓰는 클라이언트용 휴리스틱 3종(`client-*`). 넓게 잡으므로 시스템 설정의 `rules` 에 적었을 때만 켜진다
 - 호출의 인자에서 더해 이은 문자열은 한 경로로 읽는다(`engine/facts.py` 의 `join_concat`): `base + "/orders/" + id + "/cancel"` → `/orders/{…}/cancel`, `base + "/orders/" + id` → `/orders/{…}`. 사이에 낀 것이 이름이나 `a.b()` 꼴의 호출 하나일 때만 잇는다
 
@@ -76,6 +79,27 @@ python3 atlas/atlas.py -w <이름> report [--last N]         # 알릴 때 붙여
 - `unit: true` 는 타입 선언에 붙은 것일 때 그 타입(예외 클래스)의 코드로 삼는다. 그 예외를 던지는 자리가 모두 그 코드의 자리가 된다.
 - 예외를 던지는 자리(`throw new X(…)`, `raise X(…)`, `orElseThrow(() -> new X(…))`)는 규칙 없이 엔진이 찾는다. X 의 코드는 ① 규칙이 붙인 것 ② 상속한 프레임워크 예외의 이름 ③ `@ExceptionHandler` 가 정한 것 ④ 클래스 이름으로 어림한 것 순서로 정하고, ④ 는 결과에 '추정'으로 표시된다.
 - 결과는 멤버의 `st: [[코드, 줄, 문구, 추정 여부]]` 로 나간다. 문구는 그 문장에 함께 적힌 문자열 하나다.
+
+### 민감값 가리기
+
+분석은 코드 본문을 결과에 넣지 않지만, 설명으로 싣는 글에는 사람이 적어 둔 값이 섞여 있을 수 있다(시험하던 주소와 계정, 내부 서버의 IP, 키). `mask.py` 가 그런 값을 모양으로 찾아 가린다. 이름(클래스 · 메서드 · 필드 · 경로)은 건드리지 않고, 어느 제품의 이름이나 주소도 알지 못한다.
+
+| 규칙 | 가리는 것 | 예 |
+|---|---|---|
+| `ip` | IPv4 주소(사설 · 공인 모두). `127.0.0.1` · 버전 번호(`v1.2.3.4`)는 둔다 | `http://‹IP›:8080/a` |
+| `query` | 주소의 쿼리 값. 이름과 `{id}` · `%@` 같은 자리표는 둔다 | `/open?member=‹가림›&door=‹가림›` |
+| `credential` | 칸 이름이 비밀(password · token · secret · key …)이나 사람(…Id · account · 사번 …)을 뜻하고 뒤에 값이 적힌 꼴 | `password=‹가림›` · `"loginId":"‹가림›"` |
+| `token` | `Bearer` · `Basic` 뒤의 값, JWT, 잘 알려진 키 머리글, 숫자와 글자가 섞인 32자 이상의 덩어리 | `Bearer ‹가림›` |
+| `userinfo` | `scheme://아이디:비밀번호@호스트` 의 계정 | `jdbc:mysql://‹가림›@db…` |
+| `host` | 밖에서 풀리지 않는 내부 이름(`*.local` · `*.internal` · `*.corp` · `*.lan` …) | `https://‹가림›/x` |
+| `email` · `author` | 메일 주소의 계정, 주석의 작성자 표시(`@author …` · `Created by …` · `작성자: …`) | `@author ‹가림›` |
+| `pem` | `-----BEGIN … PRIVATE KEY-----` 덩어리 | |
+
+- 기본으로 켜져 있다. 설정 파일에 `"mask": false` 를 적으면 전부 끄고, `"mask": {"off": ["email", "author"]}` 처럼 규칙을 골라 끈다. `"extra": ["정규식"]` 은 맞는 자리를 더 가리고, `"keys": ["칸 이름"]` 은 `credential` 이 그 이름도 보게 한다. 설정을 바꾸면 다음 `sync` 가 다시 분석한다.
+- 설명 글은 엔진이 결과를 묶을 때 가리므로 캐시(`atlas-store/`)에도 가린 글만 남는다. 경로와 호스트는 연결 단계가 원래 글로 맞춘 뒤, 결과 파일(`atlas-data.json` · `atlas-manifest.json` · `atlas-changes.json`)을 쓸 때 가린다. 이때는 `query` 를 쓰지 않는다(`?cmd=list` 처럼 값이 곧 API 이름인 경로가 있다).
+- 코드에 숫자로 적힌 서버 주소는 "지도에 없는 주소" 목록에 `‹IP›:포트` 로 나오고 `masked` 표시가 붙는다. 가린 주소는 화면에서 레거시로 등록할 수 없다. 설정 파일의 `external` 에 주소를 직접 적거나 `ip` 규칙을 끄고 다시 분석한다.
+- 설정 파일에 사람이 적은 것(시스템 이름, 서버 주소, 서버 구성)과 접속 로그에서 온 실측은 이 규칙의 대상이 아니다(실측의 값은 `ingest --values` 가 따로 가린다).
+- 모양으로 찾는 것이라 놓치는 값이 있을 수 있다. 밖으로 내보내기 전에 `site/` 의 파일을 한 번 훑어보고, 제품에만 있는 꼴은 `extra` 에 적는다.
 
 ### 제품 전용 규칙은 작업 공간에
 

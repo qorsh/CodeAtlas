@@ -121,6 +121,79 @@ def family_of(t):
     return families.get((NS.get(u['sys'], ''), base), [t]) if LANGUAGES[file_info[u['file']]['lang']].get('extensions') else [t]
 
 
+def ancestors_of(t):
+    """상속·채택한 이름을 따라 올라가며 만나는 유닛을 가까운 것부터 돌려준다 (같은 이름공간 안에서)."""
+    out, seen, queue = [], {t}, [t]
+    while queue:
+        x = queue.pop(0)
+        for name in units[x]['conforms']:
+            for p in by_name[NS[units[x]['sys']]].get(name, []):
+                for q in ([p] if not units[p]['file'] else family_of(p)):
+                    if q not in seen and units[q]['file']:
+                        seen.add(q)
+                        out.append(q)
+                        queue.append(q)
+    return out
+
+
+definers = {}      # (이름공간, 멤버 이름) → 그 멤버를 가진 유닛들. 받는 쪽의 타입을 모르는 호출에서 "하나뿐인 구현"을 찾을 때 쓴다
+
+
+def definers_of(ns, callee):
+    if not definers:
+        for t, u in enumerate(units):
+            if u['file'] and not is_schema(u):
+                for name in member_names[t]:
+                    definers.setdefault((NS[u['sys']], name), []).append(t)
+    return definers.get((ns, callee), [])
+
+
+def first_member(cands, callee, skip=None):
+    for t in cands:
+        for tm in member_names[t].get(callee, []):
+            if (t, tm) != skip:
+                return (t, tm)
+    return None
+
+
+def hinted_targets(i, mi, h):
+    """어댑터가 준 단서(LANGUAGES[…]['calls'])로 호출 대상을 고른다. 못 고르면 [] 이고, 이름만 아는 받는 쪽은 None 을 돌려 공통 규칙에 맡긴다.
+
+      self    자기 → 같은 가족(확장·카테고리) → 조상        sup     조상만
+      type    그 이름의 타입과 가족 → 그 조상                protos  그 프로토콜을 채택한 타입들의 구현 (없으면 프로토콜의 선언)
+      any     타입 없이 받는 쪽(id): 그 멤버를 가진 타입이 이름공간에 하나뿐일 때
+    """
+    ns, callee, me = NS[units[i]['sys']], h['callee'], (i, mi)
+    if h.get('self') or h.get('sup'):
+        own = [] if h.get('sup') else [i] + [x for x in family_of(i) if x != i]
+        t = first_member(own + ancestors_of(i), callee, me)
+        if t or not h.get('any'):
+            return [t] if t else []
+    if h.get('type'):
+        named = [x for t in by_name[ns].get(h['type'], []) if units[t]['file'] and not is_schema(units[t]) for x in family_of(t)]
+        if not named:
+            return []                                   # 프레임워크나 라이브러리의 타입: 이 지도에 대상이 없다
+        t = first_member(named, callee, me) or next((x for a in named for x in [first_member(ancestors_of(a), callee, me)] if x), None)
+        return [t] if t else []
+    if h.get('protos'):
+        impl = [t for t, x in enumerate(units) if x['file'] and NS[x['sys']] == ns and x.get('decl') != 'protocol' and set(h['protos']) & set(x.get('adopts') or x['conforms'])]
+        impl = list(dict.fromkeys(x for t in impl for x in family_of(t)))
+        hits = [x for x in (first_member([t], callee, me) for t in impl) if x]
+        if hits:
+            return hits[:4] if len({units[t].get('base') or units[t]['name'] for t, _ in hits}) <= 4 else []
+        decl = [t for p in h['protos'] for t in by_name[ns].get(p, []) if units[t]['file']]
+        t = first_member(decl, callee, me)
+        return [t] if t else []
+    if h.get('any'):
+        owners = [t for t in definers_of(ns, callee) if t != i or len(member_names[t][callee]) > 1 or h.get('later')]
+        kinds = {units[t].get('base') or units[t]['name'] for t in owners if units[t].get('decl') != 'protocol'}
+        if len(kinds) == 1 and (callee.count(':') or len(callee) > 3) and callee.rstrip(':') not in STOP:
+            t = first_member([t for t in owners if units[t].get('decl') != 'protocol'], callee, me)
+            return [t] if t else []
+        return []
+    return None
+
+
 for i, u in enumerate(units):
     if is_schema(u):
         continue
@@ -130,11 +203,21 @@ for i, u in enumerate(units):
     for mi, m in enumerate(u['members']):
         calls = []
         seen = set()
-        for cm in CALL.finditer(m.pop('_text')):
-            recv, callee = cm.group(1), cm.group(2)
+        found = [(cm.group(1), cm.group(2), None) for cm in CALL.finditer(m.pop('_text'))]
+        if LANGUAGES[lang].get('calls'):                # 호출을 a.b(…) 로 쓰지 않는 언어: 어댑터가 찾은 호출과 받는 쪽의 단서
+            found += [(h.get('recv') or '', h['callee'], h) for h in LANGUAGES[lang]['calls'](i, u, m)]
+        for recv, callee, hint in found:
             if callee in TS_KEYWORDS or callee in ('guard', 'when', 'catch', 'func', 'fun'):
                 continue
             target = None
+            if hint is not None:
+                picked = hinted_targets(i, mi, hint)
+                if picked is not None:
+                    for target in picked:
+                        if target not in seen:
+                            seen.add(target)
+                            calls.append(list(target))
+                    continue
             if recv is None or recv in ('self', 'this', 'Self'):
                 for t in [i] + [x for x in fam if x != i]:
                     for tm in member_names[t].get(callee, []):

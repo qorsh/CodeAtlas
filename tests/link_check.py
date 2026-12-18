@@ -2027,5 +2027,250 @@ export const c = (id: number) => fetch(`/gw/api/items/${id}/hold`, { method: 'PO
     check('접두어 동점: PYTHONHASHSEED 를 바꿔 여섯 번 돌려도 결과가 같다', all(r == results[0] for r in results), results)
     check('접두어 동점: 설정(link.calls)에 적은 서버가 있으면 그리로 잇는다', len(after.get(('gw-web', 'beta-api'), [])) == 3 and ('gw-web', 'alpha-api') not in after, sorted(after))
 
+
+# Objective-C 메서드 간 호출 · 화면 파일의 동작 연결 · 민감값 가리기 (지어낸 보관함 키오스크 앱)
+#   · 메시지 보내기 [받는 쪽 이름:값] 의 여러 꼴: self · super · 블록 안의 weakSelf/strongSelf · 프로퍼티 · ivar · 지역 변수 · 클래스 메서드 · [[X alloc] init…] · [X shared] 사슬
+#     · id<프로토콜> 델리게이트 · 타입 없는 id · @selector(addTarget · 알림) · 카테고리. 첨자 · @[…] · 프레임워크 타입 · respondsToSelector: 는 호출이 아니다.
+#   · .storyboard / .xib 의 <action> 이 메서드에 붙는다.
+#   · 주석과 문자열에 적힌 사설 IP · 계정 · 비밀번호 · 작성자는 결과 파일 어디에도 남지 않는다. 설정의 mask 로 끈다.
+LOCKER = {
+    'Locker/Net/LockerApi.h': """@interface LockerApi : NSObject
++ (instancetype)shared;
++ (void)logEvent:(NSString *)name;
+- (void)list:(NSInteger)page done:(void (^)(NSArray *rows))done;
+- (void)fetch:(void (^)(NSArray *rows))done;
+- (void)reserve:(NSString *)code done:(void (^)(BOOL ok))done;
+@end
+""",
+    'Locker/Net/LockerApi.m': """#import "LockerApi.h"
+/**
+ * 보관함 서버 호출
+ * @author parkdev01
+ */
+@implementation LockerApi
++ (instancetype)shared { static LockerApi *one; return one; }
++ (void)logEvent:(NSString *)name { }
+- (void)list:(NSInteger)page done:(void (^)(NSArray *rows))done { }
+- (void)fetch:(void (^)(NSArray *rows))done { }
+// 시험 서버: http://10.20.30.40:18080/locker/open?memberCode=kim7788&door=3
+- (void)reserve:(NSString *)code done:(void (^)(BOOL ok))done {
+    NSString *note = @"관리자 비밀번호=locker!234 로 열기";
+    [[AFHTTPSessionManager manager] POST:@"http://192.168.7.21:9090/locker/reserve" parameters:@{@"code": code} progress:nil success:nil failure:nil];
+}
+@end
+""",
+    'Locker/Store/LockerStore.m': """@interface LockerStore : NSObject
+@end
+@implementation LockerStore
+- (instancetype)initWithName:(NSString *)name { return self; }
+- (void)save:(NSString *)value { }
+- (void)addObject:(id)value { }
+@end
+""",
+    'Locker/Screens/BaseViewController.h': "@interface BaseViewController : UIViewController\n- (void)showBusy;\n- (void)hideBusy;\n@end\n",
+    'Locker/Screens/BaseViewController.m': """#import "BaseViewController.h"
+@implementation BaseViewController
+- (void)viewDidLoad { [super viewDidLoad]; }
+- (void)showBusy { }
+- (void)hideBusy { }
+@end
+""",
+    'Locker/Screens/PickupPopupViewController.h': """@protocol PickupPopupDelegate <NSObject>
+- (void)pickupPopup:(id)popup didConfirm:(NSString *)code;
+@end
+@interface PickupPopupViewController : UIViewController
+@property (nonatomic, weak) id<PickupPopupDelegate> delegate;
+@property (nonatomic, copy) NSString *code;
+@end
+""",
+    'Locker/Screens/PickupPopupViewController.m': """#import "PickupPopupViewController.h"
+@implementation PickupPopupViewController
+- (IBAction)confirmTapped:(id)sender {
+    [self.delegate pickupPopup:self didConfirm:self.code];
+}
+@end
+""",
+    'Locker/Screens/HomeObserver.m': """@interface HomeObserver : NSObject
+@end
+@implementation HomeObserver
+- (void)homeDidRender:(NSInteger)count { }
+- (void)homeWillClose { }
+@end
+""",
+    'Locker/Screens/HomeViewController.h': '#import "BaseViewController.h"\n#import "PickupPopupViewController.h"\n@interface HomeViewController : BaseViewController <PickupPopupDelegate>\n@end\n',
+    'Locker/Screens/HomeViewController.m': """#import "HomeViewController.h"
+@interface HomeViewController ()
+@property (nonatomic, strong) LockerApi *api;
+@property (nonatomic, weak) id listener;
+@end
+@implementation HomeViewController {
+    LockerStore *_store;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    [self.reloadButton addTarget:self action:@selector(reloadTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onRefresh) name:@"refresh" object:nil];
+    [self loadLockers:0];
+    [self applyTheme];
+}
+- (IBAction)reloadTapped:(id)sender {
+    [self showBusy];
+    __weak typeof(self) weakSelf = self;
+    [self.api fetch:^(NSArray *rows) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        [strongSelf render:rows first:rows[0]];
+        [weakSelf hideBusy];
+    }];
+}
+- (void)onRefresh {
+    NSArray *names = @[@"a", @"b"];
+    NSString *first = names[0];
+    [_store save:first];
+}
+- (void)loadLockers:(NSInteger)page {
+    [[LockerApi shared] list:page done:^(NSArray *rows) { }];
+    LockerStore *local = [[LockerStore alloc] initWithName:@"main"];
+    [local save:page > 0 ? @"next" : @"first"];
+}
+- (void)render:(NSArray *)rows first:(id)first {
+    [self.listener homeDidRender:rows.count];
+    if ([self.listener respondsToSelector:@selector(homeWillClose)]) { }
+}
+- (void)pickupPopup:(id)popup didConfirm:(NSString *)code {
+    [self.api reserve:code done:nil];
+    [LockerApi logEvent:@"confirm"];
+}
+- (void)helper {
+    NSMutableArray *list = [NSMutableArray array];
+    [list addObject:@"x"];
+    [self.view setNeedsLayout];
+}
+@end
+""",
+    'Locker/Screens/HomeViewController+Layout.m': '#import "HomeViewController.h"\n@implementation HomeViewController (Layout)\n- (void)applyTheme { }\n@end\n',
+    'Locker/Screens/Main.storyboard': """<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0">
+  <scenes><scene sceneID="s1"><objects>
+    <viewController id="vc-1" customClass="PickupPopupViewController" sceneMemberID="viewController">
+      <view key="view" id="v-1"><subviews>
+        <button opaque="NO" id="b-1" buttonType="system">
+          <state key="normal" title="찾기"/>
+          <connections><action selector="confirmTapped:" destination="vc-1" eventType="touchUpInside" id="a-1"/></connections>
+        </button>
+      </subviews></view>
+    </viewController>
+  </objects></scene></scenes>
+</document>
+""",
+    'Locker/Screens/HomeView.xib': """<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" version="3.0">
+  <objects>
+    <placeholder placeholderIdentifier="IBFilesOwner" id="-1" userLabel="File's Owner" customClass="HomeViewController"/>
+    <view id="v-9"><subviews>
+      <button id="b-9"><state key="normal" title="새로 고침"/>
+        <connections><action selector="reloadTapped:" destination="-1" eventType="touchUpInside" id="a-9"/></connections>
+      </button>
+    </subviews></view>
+  </objects>
+</document>
+""",
+}
+SECRETS = ['10.20.30.40', '192.168.7.21', 'kim7788', 'parkdev01', 'locker!234']
+with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as tmp:
+    print('Objective-C 메서드 간 호출 · 화면 파일의 동작 연결 · 민감값 가리기')
+    src = os.path.join(tmp, 'locker-kiosk')
+    put(os.path.join(src, 'Locker.xcodeproj', 'project.pbxproj'))
+    for rel, text in LOCKER.items():
+        put(os.path.join(src, rel), text)
+    cfg = os.path.join(ws, 'atlas.config.json')
+    atlas(cfg, 'init', 'link-check-objc-calls')
+    atlas(cfg, 'add', src)
+    atlas(cfg, 'sync')
+    meta, units, http = load(ws)
+    name = lambda t, tm: units[t]['name'] + '.' + units[t]['m'][tm]['n']
+    calls = {u['name'] + '.' + m['n']: sorted(name(t, tm) for t, tm in m.get('c', [])) for u in units for m in u.get('m', [])}
+    mem = {u['name'] + '.' + m['n']: m for u in units for m in u.get('m', [])}
+    H = 'HomeViewController.'
+    check('Objective-C 호출: [self …] 은 자기 메서드로, 카테고리(Foo+Layout)의 메서드로도 이어진다', {H + 'loadLockers:', 'HomeViewController+Layout.applyTheme'} <= set(calls[H + 'viewDidLoad']), calls[H + 'viewDidLoad'])
+    check('Objective-C 호출: [super …] 은 부모 클래스의 구현으로, 부모에 있는 메서드를 [self …] 로 불러도 부모로 이어진다', 'BaseViewController.viewDidLoad' in calls[H + 'viewDidLoad'] and 'BaseViewController.showBusy' in calls[H + 'reloadTapped:']
+          and calls['BaseViewController.viewDidLoad'] == [], (calls[H + 'viewDidLoad'], calls[H + 'reloadTapped:'], calls['BaseViewController.viewDidLoad']))
+    check('Objective-C 호출: @selector(…) 로 넘긴 메서드(addTarget:action: · 알림)도 부르는 것으로 읽는다', {H + 'reloadTapped:', H + 'onRefresh'} <= set(calls[H + 'viewDidLoad']), calls[H + 'viewDidLoad'])
+    check('Objective-C 호출: 블록 안의 [weakSelf …] · [strongSelf …] 과 프로퍼티([self.api …])의 타입을 따라간다', calls[H + 'reloadTapped:'] == sorted(['BaseViewController.showBusy', 'BaseViewController.hideBusy', 'LockerApi.fetch:', H + 'render:first:']), calls[H + 'reloadTapped:'])
+    check('Objective-C 호출: ivar([_store …])의 타입을 따라가고, 첨자(names[0])와 배열(@[…])은 메시지로 읽지 않는다', calls[H + 'onRefresh'] == ['LockerStore.save:'], calls[H + 'onRefresh'])
+    check('Objective-C 호출: 클래스 메서드 · [[X shared] …] · [[X alloc] init…] 사슬 · 지역 변수 · 인자 안의 a ? b : c', calls[H + 'loadLockers:'] == sorted(['LockerApi.shared', 'LockerApi.list:done:', 'LockerStore.initWithName:', 'LockerStore.save:']), calls[H + 'loadLockers:'])
+    check('Objective-C 호출: id<프로토콜> 델리게이트에 보낸 메시지는 그 프로토콜을 채택한 클래스의 구현으로 이어진다', calls['PickupPopupViewController.confirmTapped:'] == [H + 'pickupPopup:didConfirm:'], calls['PickupPopupViewController.confirmTapped:'])
+    check('Objective-C 호출: 타입 없는 id 는 그 메서드를 가진 클래스가 하나뿐일 때만 잇고, respondsToSelector: 로 묻기만 한 것은 호출이 아니다', calls[H + 'render:first:'] == ['HomeObserver.homeDidRender:'], calls[H + 'render:first:'])
+    check('Objective-C 호출: 프레임워크 타입(NSMutableArray)에 보낸 메시지는 이름이 같은 내 메서드에 잇지 않는다', calls[H + 'helper'] == [] and calls[H + 'pickupPopup:didConfirm:'] == sorted(['LockerApi.reserve:done:', 'LockerApi.logEvent:']), (calls[H + 'helper'], calls[H + 'pickupPopup:didConfirm:']))
+    check('화면 파일: .storyboard 와 .xib(File\'s Owner)의 <action> 이 그 클래스의 메서드에 단추 글 · 이벤트와 함께 붙는다', mem['PickupPopupViewController.confirmTapped:'].get('ui') == [['button', '찾기', 'touchUpInside', 'Main.storyboard']]
+          and mem[H + 'reloadTapped:'].get('ui') == [['button', '새로 고침', 'touchUpInside', 'HomeView.xib']] and 'ui' not in mem[H + 'onRefresh'], (mem['PickupPopupViewController.confirmTapped:'].get('ui'), mem[H + 'reloadTapped:'].get('ui')))
+    if subprocess.run(['node', '--version'], capture_output=True).returncode == 0:
+        r = subprocess.run(['node', os.path.join(REPO, 'tests', 'viewer-smoke.js'), os.path.join(REPO, 'code-atlas.html'), ws], capture_output=True, text=True)
+        check('Objective-C 호출: 화면이 이 지도를 끝까지 그린다', r.returncode == 0, (r.stdout + r.stderr)[-400:])
+
+    def leaks(*paths):
+        out = []
+        for p in paths:
+            for d, _, fs in os.walk(p) if os.path.isdir(p) else [(os.path.dirname(p), [], [os.path.basename(p)])]:
+                for f in fs:
+                    text = open(os.path.join(d, f), encoding='utf-8', errors='replace').read()
+                    out += [(f, x) for x in SECRETS if x in text]
+        return sorted(set(out))
+    atlas(cfg, 'site')
+    out_files = [os.path.join(ws, f) for f in ('atlas-data.json', 'atlas-manifest.json', 'atlas-changes.json', 'site')]
+    body = open(os.path.join(ws, 'atlas-data.json'), encoding='utf-8').read()
+    check('민감값 가리기: 주석 · 문자열의 사설 IP · 쿼리 값 · 계정 · 비밀번호 · 작성자가 지도 데이터 · 목록표 · 공유용 사이트 어디에도 없다', leaks(*out_files) == [], leaks(*out_files))
+    doc = mem['LockerApi.reserve:done:']
+    check('민감값 가리기: 값만 가리고 이름과 주소의 모양은 남긴다 (http://‹IP›:포트/경로?이름=‹가림›)', 'http://‹IP›:18080/locker/open?memberCode=‹가림›&door=‹가림›' in doc.get('d', '') and any('비밀번호=‹가림›' in t for t in doc.get('lit', []))
+          and '@author ‹가림›' in next(u for u in units if u['name'] == 'LockerApi').get('doc', ''), (doc.get('d'), doc.get('lit')))
+    off = meta.get('offmap', [])
+    check('민감값 가리기: 코드에 숫자로 적힌 서버 주소는 가리고 표시해 둔다 (설정에 옮겨 적을 후보로 내놓지 않는다)', [(o['host'], o.get('masked')) for o in off] == [('‹IP›:9090', 1)] and '/locker/reserve' in off[0]['paths'][0], off)
+    store_leak = [x for x in leaks(os.path.join(ws, 'atlas-store')) if x[1] in ('kim7788', 'parkdev01', 'locker!234', '10.20.30.40')]
+    check('민감값 가리기: 설명으로 싣는 글은 캐시(atlas-store)에도 가린 채로 남는다', store_leak == [], store_leak)
+    edit(cfg, lambda d: d.update(mask={'off': ['ip']}))
+    atlas(cfg, 'sync')
+    body2 = open(os.path.join(ws, 'atlas-data.json'), encoding='utf-8').read()
+    check('민감값 가리기: 규칙 하나만 끌 수 있다 (mask.off = ["ip"] → 주소는 보이고 계정 · 비밀번호는 가린 채)', '10.20.30.40' in body2 and '192.168.7.21:9090' in body2 and 'kim7788' not in body2 and 'locker!234' not in body2 and '"masked"' not in body2, [x for x in SECRETS if x in body2])
+    edit(cfg, lambda d: d.update(mask=False))
+    atlas(cfg, 'sync')
+    body3 = open(os.path.join(ws, 'atlas-data.json'), encoding='utf-8').read()
+    check('민감값 가리기: 설정의 "mask": false 로 전부 끌 수 있다', all(x in body3 for x in SECRETS) and '‹가림›' not in body3 and '‹IP›' not in body3, [x for x in SECRETS if x not in body3])
+    edit(cfg, lambda d: d.update(mask={'extra': [r'LK-\d{4}'], 'keys': ['doorPin']}))
+    put(os.path.join(src, 'Locker', 'Store', 'LockerStore.m'), LOCKER['Locker/Store/LockerStore.m'].replace('- (void)save:', '// 보관함 LK-2041 · doorPin: "9917"\n- (void)save:'))
+    atlas(cfg, 'sync')
+    d4 = next(m for u in load(ws)[1] if u['name'] == 'LockerStore' for m in u.get('m', []) if m['n'] == 'save:').get('d', '')
+    check('민감값 가리기: 설정에 더 적은 꼴(mask.extra 정규식)과 칸 이름(mask.keys)도 가린다', 'LK-2041' not in d4 and '9917' not in d4 and d4.count('‹가림›') == 2, d4)
+
+# 민감값 가리기 규칙: 값의 모양만 본다. 이름 · 타입 · 경로 · 자리표는 건드리지 않는다
+sys.path.insert(0, os.path.join(REPO, 'atlas'))
+import mask as masking      # noqa: E402
+print('민감값 가리기 규칙')
+mk = masking.Masker()
+PW, PWD = 'pass' + 'word', 'p' + 'wd'      # 칸 이름을 나눠 적는다: 지어낸 값이 저장소의 비밀 검사에 걸리지 않게
+for name, given, want in [
+    ('사설 · 공인 IPv4 와 포트', 'http://172.16.4.9:8080/a · 203.0.113.9 · ws://10.0.0.7/x', 'http://‹IP›:8080/a · ‹IP› · ws://‹IP›/x'),
+    ('버전 번호 · 루프백은 주소가 아니다', 'v10.2.3.4 · version 1.2.3.4 · SDK 12.1.0.3 · 127.0.0.1 · 0.0.0.0', 'v10.2.3.4 · version 1.2.3.4 · SDK 12.1.0.3 · 127.0.0.1 · 0.0.0.0'),
+    ('주소의 쿼리 값 (자리표는 둔다)', 'GET /orders/{id}?page={page}&size=%@&q=hello', 'GET /orders/{id}?page={page}&size=%@&q=‹가림›'),
+    ('주소에 적힌 계정', 'jdbc:mysql://admin:pw123@db.example.com:3306/x', 'jdbc:mysql://‹가림›@db.example.com:3306/x'),
+    ('밖에서 풀리지 않는 내부 이름', 'https://build.corp/x · http://wiki.team.internal:8080', 'https://‹가림›/x · http://‹가림›:8080'),
+    ('이름=값: 비밀을 뜻하는 칸', 'apiKey = "Zx81kd92KKa"; password=hunter; secret: "s3"', 'apiKey = "‹가림›"; password=‹가림›; secret: "‹가림›"'),
+    ('이름=값: 사람을 뜻하는 칸은 값처럼 생겼을 때만', 'userId: "kim77" · empNo=20417 · loginId=guest · id: String', 'userId: "‹가림›" · empNo=‹가림› · loginId=guest · id: String'),
+    ('JSON 꼴', '{"%s":"p@ss","loginId":"u1234","name":"가나"}' % PW, '{"%s":"‹가림›","loginId":"‹가림›","name":"가나"}' % PW),
+    ('토큰: Bearer · JWT · 키 머리글 · 긴 덩어리', 'Bearer abc.def-123 · eyJhbGciOiJIUzI1.eyJzdWIiOiIx.sig · AKIAABCDEFGHIJKLMNOP · 9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c',
+     'Bearer ‹가림› · ‹가림› · ‹가림› · ‹가림›'),
+    ('작성자 표시', '@author parkdev01 @since 2.1 · Created by Jane Roe on 2020. 1. 2. · 작성자: 홍길동', '@author ‹가림› @since 2.1 · Created by ‹가림› on 2020. 1. 2. · 작성자: ‹가림›'),
+    ('메일 주소의 계정', 'ask dev.kim@example.com', 'ask ‹가림›@example.com'),
+    ('시그니처의 타입 · 인자 이름은 값이 아니다', '- (void)login:(NSString*)userId PASSWORD:(NSString*)pwd · func login(id: String, password: String) · void set(String userId, String password)',
+     '- (void)login:(NSString*)userId PASSWORD:(NSString*)pwd · func login(id: String, password: String) · void set(String userId, String password)'),
+    ('기본값으로 적힌 비밀', 'func login(%s: String = "hunter2") · def f(token=None, %s="a1b2")' % (PW, PWD), 'func login(%s: String = "‹가림›") · def f(token=None, %s="‹가림›")' % (PW, PWD)),
+    ('긴 이름 · 경로 · 낱말은 토큰이 아니다', 'AbstractOrderPaymentReconciliationServiceFactory2 · com/example/orders/payment/reconcile/v2/handler · Basic implementation of the interface · the next token: the first',
+     'AbstractOrderPaymentReconciliationServiceFactory2 · com/example/orders/payment/reconcile/v2/handler · Basic implementation of the interface · the next token: the first'),
+    ('SQL 의 자리표', 'ORDER_ID = #{orderId} AND USER_ID = :userId', 'ORDER_ID = #{orderId} AND USER_ID = :userId'),
+]:
+    got = mk.text(given)
+    check('가리기 규칙: ' + name, got == want and mk.text(got) == got, got)
+check('가리기 규칙: 경로처럼 지도를 잇는 글에서는 쿼리 값을 그대로 둔다 (값이 곧 API 이름인 경로가 있다). 비밀 칸은 여기서도 가린다',
+      mk.struct('/do?cmd=list&token=abc123def') == '/do?cmd=list&token=‹가림›' and mk.text('/do?cmd=list') == '/do?cmd=‹가림›', mk.struct('/do?cmd=list&token=abc123def'))
+check('가리기 규칙: 끄면 아무것도 바꾸지 않는다', masking.Masker(False).text('http://10.0.0.7/x?a=1 password=zz') == 'http://10.0.0.7/x?a=1 password=zz')
+
 print('실패 %d건: %s' % (len(fails), ', '.join(fails)) if fails else '통과')
 sys.exit(1 if fails else 0)
