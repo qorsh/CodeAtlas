@@ -1,6 +1,6 @@
 {
   "id": "objc-clients",
-  "title": "Objective-C 네트워크 호출: AFNetworking(GET:·POST: …), NSURLSession(dataTaskWithURL:·dataTaskWithRequest:), NSURLRequest. 주소는 #define·문자열 상수·stringWithFormat 조립을 풀어 읽는다",
+  "title": "Objective-C 네트워크 호출: AFNetworking(GET:·POST: …), NSURLSession(dataTaskWithURL:·dataTaskWithRequest:), NSURLRequest. 주소는 #define·문자열 상수·stringWithFormat 조립을 풀어 읽는다. params 는 보내는 값(사전)이 든 인자 조각이다",
   "langs": [
     "objc"
   ],
@@ -10,13 +10,13 @@
       "type": "heuristic",
       "name": "objc-message",
       "calls": [
-        {"sel": "GET", "method": "GET"},
-        {"sel": "POST", "method": "POST"},
-        {"sel": "PUT", "method": "PUT"},
-        {"sel": "PATCH", "method": "PATCH"},
-        {"sel": "DELETE", "method": "DELETE"},
-        {"sel": "HEAD", "method": "HEAD"},
-        {"sel": "dataTaskWithHTTPMethod", "method_from": "dataTaskWithHTTPMethod", "url_from": "URLString"},
+        {"sel": "GET", "method": "GET", "params": "parameters"},
+        {"sel": "POST", "method": "POST", "params": "parameters"},
+        {"sel": "PUT", "method": "PUT", "params": "parameters"},
+        {"sel": "PATCH", "method": "PATCH", "params": "parameters"},
+        {"sel": "DELETE", "method": "DELETE", "params": "parameters"},
+        {"sel": "HEAD", "method": "HEAD", "params": "parameters"},
+        {"sel": "dataTaskWithHTTPMethod", "method_from": "dataTaskWithHTTPMethod", "url_from": "URLString", "params": "parameters"},
         {"sel": "dataTaskWithURL", "method": "GET"},
         {"sel": "downloadTaskWithURL", "method": "GET"},
         {"sel": "dataTaskWithRequest", "request": true},

@@ -8,7 +8,7 @@ if (!htmlPath || !dataDir){ console.error('사용법: node tests/viewer-smoke.js
 let js = fs.readFileSync(htmlPath, 'utf8').match(/<script>\n([\s\S]*)<\/script>/)[1];
 js = js.replace(/\n\}\)\(\);\s*$/, `\nglobalThis.__T = {cam, state, load, runScenario, runFreeSearch, selectUnit, runImpact, fitAll, search, draw, clearAll, showAbnormal, showTrend, trendPick, trendGrid, responseExits, show, checkChanges, get RT(){return RT}, get TREND(){return TREND}, get CHG(){return CHG},
   get SCENARIOS(){return SCENARIOS}, get NOTES(){return NOTES}, get UNITS(){return UNITS}, get EDGES(){return EDGES}, get SYSL(){return SYSL}, get MODS(){return MODS},
-  get WORLD(){return WORLD}, get fitZ(){return fitZ}, get vis(){return vis}};\n})();`);
+  get WORLD(){return WORLD}, get fitZ(){return fitZ}, get vis(){return vis}, get SYSE(){return SYSE}, trunkLabel, bez};\n})();`);
 const ctxStub = () => new Proxy({}, { get(t, k){ if (k in t) return t[k]; if (k === 'measureText') return s => ({width: String(s).length*6});
   if (k === 'createRadialGradient' || k === 'createLinearGradient') return () => ({addColorStop(){}}); return () => {}; }, set(t, k, v){ t[k] = v; return true; } });
 const els = {};
@@ -38,6 +38,10 @@ eval(js);
   if (T.SYSL.length !== new Set(T.UNITS.map(u => u.sys)).size) throw new Error('지도에 놓이지 않은 시스템이 있다');
   T.fitAll(true); T.draw(clock += 16); if (!T.vis.length && T.fitZ*260 >= 1.5) throw new Error('전체 보기에 유닛이 하나도 들어오지 않는다');
   console.log('배치 ' + [...new Set(T.SYSL.map(s => Math.round(s.x)))].sort((a,b) => a-b).map(x => T.SYSL.filter(s => Math.round(s.x) === x).map(s => s.id).join('+')).join(' → '));
+  // 시스템 사이 선: 이름표의 숫자(고유 API 수 등)와, 선이 두 끝이 아닌 다른 시스템 상자를 가로지르는지
+  const inBox = (p, s) => p[0] > s.x && p[0] < s.x + s.w && p[1] > s.y && p[1] < s.y + s.h;
+  const crossing = T.SYSE.filter(e => e.geo && T.SYSL.some(s => s !== e.a && s !== e.b && Array.from({length:41}, (_, k) => T.bez(e.geo, k/40)).some(p => inBox(p, s))));
+  console.log('시스템 사이 선 ' + T.SYSE.filter(e => e.g !== 'use').map(e => `${e.a.id}→${e.b.id} ${T.trunkLabel(e)}`).join(' · ') + ` · 다른 상자를 가로지르는 선 ${crossing.length}개${crossing.length ? ' (' + crossing.map(e => e.a.id + '→' + e.b.id).join(', ') + ')' : ''}`);
   for (const s of T.SYSL) for (const z of [T.fitZ*0.6, T.fitZ, 0.12, 0.33, 0.85, 3]){ T.cam.z = z; T.cam.x = s.x + s.w*0.4; T.cam.y = s.y + s.h*0.4; T.draw(clock += 16); }
   console.log(`예시 문의 ${T.SCENARIOS.length}건 · 사람이 쓴 설명 ${Object.keys(T.NOTES).length}건`);
   for (const sc of T.SCENARIOS){ T.runScenario(sc); step(70); const tr = T.state.trace;

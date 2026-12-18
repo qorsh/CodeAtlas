@@ -629,6 +629,133 @@ def oc_path(v):
     return path
 
 
+def _oc_keys_of(s, look, depth=0):
+    """사전을 만드는 식 → (키 목록, 다 아는가) 또는 None(무엇인지 모름).
+    @{@"a": x, kB: y} · [NSDictionary dictionaryWithObjectsAndKeys:x, @"a", nil] · …WithObjects:@[…] forKeys:@[…]
+    · [NSMutableDictionary dictionary] (빈 사전) · [X mutableCopy] · dictionaryWithDictionary:X · nil"""
+    if depth > 6 or s is None:
+        return None
+    s, code = _oc_clean(s)
+    if not s:
+        return None
+    if s in ('nil', 'NULL', 'Nil'):
+        return [], True
+    if re.fullmatch(r'[A-Za-z_]\w*', s):
+        hit = look(s)
+        return _oc_keys_of(hit[0], hit[1], depth + 1) if hit else None
+    keys, exact = [], True
+
+    def key(k):
+        nonlocal exact
+        v = oc_eval(k, look)
+        if v and _OC_UNK not in v and re.fullmatch(r'[\w.\-\[\]]+', v):
+            if v not in keys:
+                keys.append(v)
+        else:
+            exact = False
+
+    def items(inner, icode):
+        return [(a, b) for a, b in _oc_split(inner, icode) if b.strip()]
+    if code.startswith('@{') and _oc_close(code, 1) == len(code) - 1:
+        for a, b in items(s[2:-1], code[2:-1]):
+            depth_, cut = 0, -1
+            for k, c in enumerate(b):
+                depth_ += c in '([{'
+                depth_ -= c in ')]}'
+                if c == ':' and depth_ == 0:
+                    cut = k
+                    break
+            if cut < 0:
+                exact = False
+                continue
+            key(a[:cut])
+        return keys, exact
+    if code.startswith('[@{') and _oc_close(code, 0) == len(code) - 1:            # [@{…} mutableCopy]
+        e = _oc_close(code, 2)
+        if e > 0 and re.fullmatch(r'\s*(?:mutableCopy|copy)\s*\]', code[e + 1:]):
+            return _oc_keys_of(s[1:e + 1], look, depth + 1)
+        return None
+    if code.startswith('[') and _oc_close(code, 0) == len(code) - 1:
+        msg = _oc_message(s[1:-1], code[1:-1])
+        if not msg:
+            return None
+        recv, parts = msg
+        sel = parts[0][0]
+        if sel in ('dictionaryWithObjectsAndKeys', 'initWithObjectsAndKeys') and parts[0][1] is not None:
+            a = _oc_clean(parts[0][1])
+            vals = items(*a)
+            if vals and vals[-1][0].strip() in ('nil', 'NULL'):
+                vals = vals[:-1]
+            for k in range(1, len(vals), 2):
+                key(vals[k][0])
+            return keys, exact
+        if sel in ('dictionaryWithObjects', 'initWithObjects') and len(parts) > 1 and parts[1][0] == 'forKeys':
+            a, b = _oc_clean(parts[1][1])
+            if not (b.startswith('@[') and _oc_close(b, 1) == len(b) - 1):
+                return None
+            for k, _ in items(a[2:-1], b[2:-1]):
+                key(k)
+            return keys, exact
+        if sel in ('dictionaryWithDictionary', 'initWithDictionary') and parts[0][1] is not None:
+            return _oc_keys_of(parts[0][1], look, depth + 1)
+        if parts[0][1] is None and sel in ('mutableCopy', 'copy'):
+            return _oc_keys_of(recv, look, depth + 1)
+        if parts[0][1] is None and sel in ('dictionary', 'new', 'init') or sel == 'dictionaryWithCapacity' or sel == 'initWithCapacity':
+            if re.search(r'Dictionary\b', recv) or (sel in ('init', 'initWithCapacity') and re.search(r'Dictionary\s+alloc\s*\]', recv)):
+                return [], True
+    return None
+
+
+def oc_param_keys(expr, look, src, code, pos):
+    """[m POST:url parameters:EXPR …] 의 EXPR → (보내는 키, 다 아는가) 또는 None.
+    EXPR 이 지역 변수면 그 변수에 넣은 사전과, 그 뒤 pos 앞까지 [d setObject:x forKey:@"k"] · [d setValue:x forKey:@"k"] · d[@"k"] = x ·
+    [d addEntriesFromDictionary:@{…}] 로 더한 키를 합친다. 그 변수를 다른 메서드에 넘겼으면 거기서 더 넣을 수 있으므로 '다 안다'고 하지 않는다."""
+    ex, ec = _oc_clean(expr or '')
+    if not re.fullmatch(r'[A-Za-z_]\w*', ex):
+        return _oc_keys_of(expr, look)
+    hit = look(ex)
+    if not hit or hit[2] is None:
+        return None                                     # 매개변수로 받은 사전: 무엇이 들었는지 모른다
+    got = _oc_keys_of(hit[0], hit[1])
+    if got is None:
+        return None
+    keys, exact = list(got[0]), got[1]
+    a = hit[2] + len(hit[0])
+    v = re.escape(ex)
+    for m in re.finditer(r'\[\s*' + v + r'\s+(setObject|setValue|addEntriesFromDictionary|removeObjectForKey|removeAllObjects)\b', code[a:pos]):
+        b = a + m.start()
+        e = _oc_close(code, b)
+        msg = _oc_message(src[b + 1:e], code[b + 1:e]) if e > 0 else None
+        parts = dict(msg[1]) if msg else {}
+        if m.group(1) in ('setObject', 'setValue') and 'forKey' in parts:
+            kv = oc_eval(parts['forKey'], look)
+            if kv and _OC_UNK not in kv:
+                keys += [kv] if kv not in keys else []
+            else:
+                exact = False
+        elif m.group(1) == 'addEntriesFromDictionary' and parts.get('addEntriesFromDictionary') is not None:
+            more = _oc_keys_of(parts['addEntriesFromDictionary'], look)
+            if more is None:
+                exact = False
+            else:
+                keys += [k for k in more[0] if k not in keys]
+                exact = exact and more[1]
+        else:
+            exact = False                               # 지우는 것은 갈래에 따라 다를 수 있다
+    for m in re.finditer(r'(?<![\w.])' + v + r'\s*\[', code[a:pos]):
+        b = a + m.end() - 1
+        e = _oc_close(code, b)
+        if e > 0 and re.match(r'\s*=(?!=)', code[e + 1:pos]):
+            kv = oc_eval(src[b + 1:e], look)
+            if kv and _OC_UNK not in kv:
+                keys += [kv] if kv not in keys else []
+            else:
+                exact = False
+    if re.search(r':\s*' + v + r'\s*[\]\s,)]', code[a:pos]) or re.search(r'\(\s*' + v + r'\s*[,)]', code[a:pos]):
+        exact = False                                   # 다른 메서드·함수에 넘겼다
+    return keys, exact
+
+
 def heur_objc_message(R, rid, i, u, fi, items):
     """[manager POST:url …] · [session dataTaskWithURL:url …] · [session dataTaskWithRequest:req …] · [NSMutableURLRequest requestWithURL:url] 를 호출로 읽는다."""
     if fi['lang'] != 'objc':
@@ -738,6 +865,11 @@ def heur_objc_message(R, rid, i, u, fi, items):
                 lhs = re.search(r'([A-Za-z_]\w*)\s*=\s*$', code[ma:q])
                 method = method_of(lhs.group(1) if lhs else None, q, mb + 1) or method
         paths = list(dict.fromkeys(p for p in map(oc_path, value if isinstance(value, list) else [value]) if p))
+        if paths and mi is not None and C.get('params') and C['params'] in parts:      # 보내는 값: parameters: 로 넘긴 사전의 키
+            got = oc_param_keys(parts[C['params']], look, src, code, q)
+            if got is not None:                         # 주소에 붙인 쿼리(?a=%@&b=%@)의 이름도 보내는 값이다
+                got = (got[0] + [k for v in (value if isinstance(value, list) else [value]) if v for k in re.findall(r'[?&]([A-Za-z_][\w.\-]*)=', v) if k not in got[0]], got[1])
+            u['members'][mi].setdefault('_oc_send', []).append(dict(method=method or C.get('default_method', 'GET'), keys=list(dict.fromkeys(got[0])) if got else None, exact=bool(got and got[1])))
         for n, path in enumerate(paths):        # 갈래마다 다른 자리로 남긴다(연결 단계는 같은 자리를 한 번만 센다). q + n 은 같은 [ … ] 안이다
             items.append((q + n, 'http', [i, mi, method or C.get('default_method', 'GET'), path, rid]))
         if paths:

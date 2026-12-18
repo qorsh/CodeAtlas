@@ -474,19 +474,25 @@ function prepare(recs){
      유닛끼리의 선은 그대로 메서드에서 API 로 바로 잇는다(무엇이 무엇을 부르는지는 그쪽이 보여 준다). */
   const ma = new Map(), sa = new Map();
   const via = new Map(SCALE === 1 ? (META.via || []).map(v => [v[0]+'|'+v[1], v[2].filter(id => SYS[id] && SYS[id].units.length)]) : []);
-  const trunk = (a, b, g, w, hop) => { const k = a+'|'+b+'|'+g; let x = sa.get(k); if (!x){ x = {a:SYS[a],b:SYS[b],g,w:0}; sa.set(k,x); } x.w += w; if (hop) x.hop = true; };
+  /* 선의 숫자(w)는 서로 다른 것의 수다: API 선은 그 사이로 오가는 고유 API(메서드 + 경로) 수, DB 선은 테이블 수, 나머지는 유닛끼리의 선 수.
+     유닛끼리의 선을 세면 한 인터페이스가 API 셋을 부를 때 1, 화면 넷이 같은 API 를 부를 때 4 가 되어 실제와 어긋난다. */
+  const trunk = (a, b, g, keys, hop) => { const k = a+'|'+b+'|'+g; let x = sa.get(k); if (!x){ x = {a:SYS[a],b:SYS[b],g,w:0,keys:new Set(),n:0}; sa.set(k,x); } for (const t of keys) x.keys.add(t); x.n += keys.length ? 1 : 0; x.tab = (x.tab || 0) + keys.filter(t => t.startsWith('tab ')).length; x.w = x.keys.size; if (hop) x.hop = true; };
+  const keysOf = e => e.g === 'mirror' && e.how === 'table' ? ['tab ' + e.s] : e.g === 'http' ? (e.routes && e.routes.length ? e.routes.map(r => UNITS[e.t].sys + ' ' + r) : ['#' + e.i]) : e.g === 'db' ? ['t' + e.t] : ['#' + e.i];
   for (const e of EDGES){
     const a = UNITS[e.s], b = UNITS[e.t];
     if (a.module !== b.module){ const k = a.module.idx+'|'+b.module.idx+'|'+e.g; let x = ma.get(k); if (!x){ x = {a:a.module,b:b.module,g:e.g,w:0,cross:a.sys!==b.sys}; ma.set(k,x); } x.w += 1; }
     if (a.sys !== b.sys){
       const way = e.g === 'http' ? via.get(a.sys+'|'+b.sys) : null;
-      if (way && way.length){ e.via = way; const hops = [a.sys, ...way, b.sys]; for (let i = 0; i < hops.length-1; i++) trunk(hops[i], hops[i+1], 'http', 1, true); }
-      else trunk(a.sys, b.sys, e.g, 1);
+      if (way && way.length){ e.via = way; const hops = [a.sys, ...way, b.sys]; for (let i = 0; i < hops.length-1; i++) trunk(hops[i], hops[i+1], 'http', keysOf(e), true); }
+      else trunk(a.sys, b.sys, e.g, keysOf(e));
     }
   }
-  if (SCALE === 1) for (const c of META.chains || []) for (let i = 0; i < c.length-1; i++){ const a = SYS[c[i]], b = SYS[c[i+1]]; if (a && b && a.units.length && b.units.length) trunk(a.id, b.id, 'http', 0, true); }   // 아직 지나가는 호출이 없는 길도 보이게
+  if (SCALE === 1) for (const c of META.chains || []) for (let i = 0; i < c.length-1; i++){ const a = SYS[c[i]], b = SYS[c[i+1]]; if (a && b && a.units.length && b.units.length) trunk(a.id, b.id, 'http', [], true); }   // 아직 지나가는 호출이 없는 길도 보이게
   MODE = [...ma.values()]; SYSE = [...sa.values()];
 }
+
+/* 시스템 사이 선의 이름표: 무엇을 세었는지 함께 적는다 */
+function trunkLabel(e){ return e.g === 'http' ? `API ${e.w}개` : e.g === 'db' ? `DB 테이블 ${e.w}개` : e.g === 'mirror' && e.tab === e.n ? `같은 테이블 ${e.w}개` : `${EK[e.g].ko} ${e.w}`; }
 
 function packColumns(items, aspect, gx, gy){
   const total = items.reduce((s,i) => s+i.h+gy, 0); let best = null;
@@ -527,12 +533,24 @@ function layout(){
     for (const a of baseIds) for (const b of outs[a]) if (rank[b] < rank[a] + 1 && rank[a] + 1 < baseIds.length){ rank[b] = rank[a] + 1; moved = true; }
     if (!moved) break;
   }
+  /* API 를 내주지만 지도 안에서 부르는 곳도, 부르는 곳도 없는 서버(옛 서버 등)는 깊이가 0 이라 앱과 한 열에 선다. 그러면 큰 서버 상자가
+     앱 열을 둘로 나누고 앱 → 다른 서버 선이 그 상자를 가로지른다. API 를 내주는 다른 서버들이 선 열로 보낸다. */
+  const ins = {}; for (const a of baseIds) for (const b of outs[a]) ins[b] = (ins[b] || 0) + 1;
+  const serves = id => SYS[id] && SYS[id].units.some(u => u.m.some(m => m.route));
+  const srvRank = Math.max(0, ...baseIds.filter(id => ins[id] && serves(id)).map(id => rank[id]));
+  if (srvRank > 0) for (const id of baseIds) if (!rank[id] && !ins[id] && !outs[id].size && serves(id)) rank[id] = srvRank;
   const deepest = Math.max(1, ...baseIds.filter(id => id !== 'device' && id !== 'cloud').map(id => rank[id]));
   if ('device' in rank) rank.device = -1;
   if ('cloud' in rank) rank.cloud = deepest;
   let COLS = WSCOLS && WSCOLS.map(c => c.filter(id => id in rank)).filter(c => c.length);
   if (COLS){ const placed = new Set(COLS.flat()), rest = baseIds.filter(id => !placed.has(id)); if (rest.length) COLS.push(rest); }
-  else COLS = [...new Set(baseIds.map(id => rank[id]))].sort((a,b) => a-b).map(r => baseIds.filter(id => rank[id] === r));
+  else {
+    COLS = [...new Set(baseIds.map(id => rank[id]))].sort((a,b) => a-b).map(r => baseIds.filter(id => rank[id] === r));
+    /* 한 열이 길어 여러 줄로 나뉠 때 앞 열과 이어진 시스템은 왼쪽 줄에, 뒤 열로 가는 시스템은 오른쪽 줄에, 어디와도 잇지 않은 것은 그 사이에 둔다.
+       그래야 열 사이를 건너는 선이 같은 열의 다른 상자를 가로지르지 않는다. */
+    const side = id => { let v = 0; for (const b of outs[id]) if (rank[b] > rank[id]) v++; for (const a of baseIds) if (outs[a].has(id) && rank[a] < rank[id]) v--; return Math.sign(v); };
+    COLS = COLS.map(c => c.map((id, k) => [side(id), k, id]).sort((x, y) => x[0]-y[0] || x[1]-y[1]).map(x => x[2]));
+  }
   const GAPX = 1300, GAPY = 800, GAPC = 3200, tag = k => k ? '@' + k : '';
   const sized = COLS.flat().map(id => SYS[id]).filter(s => s && s.w);
   const HT = WSCOLS ? Infinity : Math.max(Math.sqrt(sized.reduce((a,s) => a + (s.w+GAPX)*(s.h+GAPY), 0)/1.7), ...sized.map(s => s.h));   // 전체가 가로로 조금 긴 꼴이 되게 하는 열 높이
@@ -923,7 +941,7 @@ function draw(now){
     for (const e of SYSE){
       if (!show[e.g] || e.g === 'use' && e.w < 6 || Math.min(e.a.w, e.b.w)*z < 70) continue;
       if (dense && !(state.hoverEdge && state.hoverEdge.e === e)) continue;
-      const p = bez(e.geo, e.lt), x = SX(p[0]), y = SY(p[1]), label = e.hop && !e.w ? '들어가는 길' : `${EK[e.g].ko} ${e.w}${e.hop ? ' · 경유' : ''}`, tw = ctx.measureText(label).width + 12;
+      const p = bez(e.geo, e.lt), x = SX(p[0]), y = SY(p[1]), label = e.hop && !e.w ? '들어가는 길' : `${trunkLabel(e)}${e.hop ? ' · 경유' : ''}`, tw = ctx.measureText(label).width + 12;
       ctx.globalAlpha = aTrunk; ctx.fillStyle = 'rgba(2,10,18,.9)'; ctx.fillRect(x-tw/2, y-8, tw, 16);
       ctx.strokeStyle = rgba(EK[e.g].c, 0.7); ctx.lineWidth = 1; ctx.strokeRect(Math.round(x-tw/2)+.5, Math.round(y-8)+.5, tw, 16);
       ctx.fillStyle = EK[e.g].c; ctx.fillText(label, x, y+0.5);
@@ -1727,7 +1745,7 @@ function renderInspector(){
   for (const e of u.out) if (e.g !== 'use') cross.push([e, UNITS[e.t], '→']);
   for (const e of u.in) if (e.g !== 'use') cross.push([e, UNITS[e.s], '←']);
   const xr = cross.sort((a,b) => 'http db msg svc mirror'.indexOf(a[0].g) - 'http db msg svc mirror'.indexOf(b[0].g)).slice(0,14).map(([e,t,dir]) => {
-    const lab = e.g === 'http' ? 'API' : e.g === 'db' ? (e.k === 'rel' ? '관계' : 'DB ' + ({r:'읽기', w:'쓰기', rw:'읽기·쓰기'}[e.ops]||'')) : e.g === 'svc' ? '서비스' : e.g === 'msg' ? '메시지' : '대응 구현';
+    const lab = e.g === 'http' ? 'API' : e.g === 'db' ? (e.k === 'rel' ? '관계' : 'DB ' + ({r:'읽기', w:'쓰기', rw:'읽기·쓰기'}[e.ops]||'')) : e.g === 'svc' ? '서비스' : e.g === 'msg' ? '메시지' : e.how === 'table' ? '같은 테이블' : '대응 구현';
     return `<button class="xrow" data-u="${t.i}" style="--c:${EK[e.g].c}"><span class="k">${lab}</span><span class="n">${dir} ${esc(SYS[t.sys].name)} · ${esc(t.name)}${e.routes ? `<span class="r">${e.routes.slice(0,4).map(esc).join('<br>')}${e.routes.length > 4 ? ` 외 ${e.routes.length-4}` : ''}</span>` : ''}</span></button>`; }).join('');
   const auto = `${K[1]}. ${inUse.length ? `${inUse.length}곳에서 사용하고 ` : ''}${outUse.length ? `${outUse.length}곳에 의존합니다.` : '다른 유닛에 의존하지 않습니다.'}`;
   const sm = state.sel.m, an = AI.notes[u.id], busy = AI.noteBusy === u.i;
@@ -1925,7 +1943,7 @@ function edgePanel(e){
   });
   const kind = e.k === 'ext' ? '확장 파일 (같은 타입의 일부)' : e.k === 'rel' ? '테이블 관계' : EK[e.g].ko;
   const end = (u, lab) => `<button class="xrow" data-u="${u.i}" style="--c:${SYS[u.sys].color}"><span class="k">${lab}</span><span class="n">${esc(u.name)}<span class="r">${esc(SYS[u.sys].name)} · ${esc(u.mod)}</span></span></button>`;
-  const none = e.g === 'mirror' ? `코드에서 서로 부르는 관계가 아니라, 같은 규칙을 두 플랫폼에 각각 구현한 대응 관계입니다(${e.how === 'doc' ? '코드 주석에 명시됨' : '이름이 같음'}). 한쪽을 고치면 다른 쪽도 확인해야 합니다.` : e.g === 'svc' ? '이 유닛이 해당 외부·기기 서비스의 API를 사용합니다.' : '타입이나 프로퍼티로 참조하고 있고, 메서드 호출로는 잡히지 않았습니다.';
+  const none = e.g === 'mirror' && e.how === 'table' ? `두 시스템의 SQL 에 같은 이름으로 나오는 테이블입니다. 같은 DB 에 붙어 있다면 한 테이블이므로, 한쪽이 쓴 값을 다른 쪽이 읽고 컬럼을 바꾸면 양쪽이 함께 영향을 받습니다. 코드만으로는 같은 DB 인지 알 수 없어 합치지 않고 이어 두었습니다(컬럼 목록은 시스템마다 그 SQL 에 나온 것입니다).` : e.g === 'mirror' ? `코드에서 서로 부르는 관계가 아니라, 같은 규칙을 두 플랫폼에 각각 구현한 대응 관계입니다(${e.how === 'doc' ? '코드 주석에 명시됨' : '이름이 같음'}). 한쪽을 고치면 다른 쪽도 확인해야 합니다.` : e.g === 'svc' ? '이 유닛이 해당 외부·기기 서비스의 API를 사용합니다.' : '타입이나 프로퍼티로 참조하고 있고, 메서드 호출로는 잡히지 않았습니다.';
   return `<div class="side-head"${state.min ? ' data-act="min-insp"' : ''}><div><span class="crumb" style="color:${EK[e.g].c}">연결 · ${esc(kind)}</span><h2>${esc(a.name)} → ${esc(b.name)}</h2></div>${minBtn()}<button class="x" data-act="close-insp" aria-label="연결 정보 닫기">닫기</button></div>
   <div class="side-body">
     <section><h3>양쪽 끝 <em>누르면 그쪽으로 이동</em></h3><div class="xlink">${end(a, '출발')}${end(b, '도착')}</div></section>
