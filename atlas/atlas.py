@@ -731,7 +731,9 @@ def data_flow(units, n_code, resolved):
         if body.get('per'):           # 한 메서드가 여러 API 에 다른 사전을 보낸다: 이 API 의 메서드로 보낸 사전만 쓴다
             if r['method'] not in body['per']:
                 continue
-            body = dict(body, **body['per'][r['method']])
+            body = dict(body, q=[], **body['per'][r['method']])
+        if body.get('q'):             # 주소에 붙인 쿼리의 이름: 서버가 본문(@RequestBody)으로 받으면 본문에 담기지 않으므로 보낸 값이 아니다
+            body = dict(body, f=body['f'] + ([k for k in body['q'] if k not in body['f']] if fl['how'] != 'body' else []))
         label = f"{r['method']} {r['path']}"
         if any(x['route'] == label for x in cm.get('send', [])):
             continue

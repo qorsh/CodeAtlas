@@ -867,9 +867,10 @@ def heur_objc_message(R, rid, i, u, fi, items):
         paths = list(dict.fromkeys(p for p in map(oc_path, value if isinstance(value, list) else [value]) if p))
         if paths and mi is not None and C.get('params') and C['params'] in parts:      # 보내는 값: parameters: 로 넘긴 사전의 키
             got = oc_param_keys(parts[C['params']], look, src, code, q)
-            if got is not None:                         # 주소에 붙인 쿼리(?a=%@&b=%@)의 이름도 보내는 값이다
-                got = (got[0] + [k for v in (value if isinstance(value, list) else [value]) if v for k in re.findall(r'[?&]([A-Za-z_][\w.\-]*)=', v) if k not in got[0]], got[1])
-            u['members'][mi].setdefault('_oc_send', []).append(dict(method=method or C.get('default_method', 'GET'), keys=list(dict.fromkeys(got[0])) if got else None, exact=bool(got and got[1])))
+            # 주소에 붙인 쿼리(?a=%@&b=%@)의 이름은 따로 둔다. 서버가 쿼리 · 폼으로 받을 때만(@RequestParam · @ModelAttribute) 보낸 값이다
+            qkeys = list(dict.fromkeys(k for v in (value if isinstance(value, list) else [value]) if v for k in re.findall(r'[?&]([A-Za-z_][\w.\-]*)=', v)))
+            u['members'][mi].setdefault('_oc_send', []).append(dict(method=method or C.get('default_method', 'GET'), keys=list(dict.fromkeys(got[0])) if got else None,
+                                                                    q=qkeys, exact=bool(got and got[1])))
         for n, path in enumerate(paths):        # 갈래마다 다른 자리로 남긴다(연결 단계는 같은 자리를 한 번만 센다). q + n 은 같은 [ … ] 안이다
             items.append((q + n, 'http', [i, mi, method or C.get('default_method', 'GET'), path, rid]))
         if paths:

@@ -627,15 +627,22 @@ for i, u in enumerate(units):
         if not sends or any(x['keys'] is None for x in sends):
             continue
         keys = list(dict.fromkeys(k for x in sends for k in x['keys']))
-        same = all(x['keys'] == sends[0]['keys'] and x['method'] == sends[0]['method'] for x in sends)
+        qs = list(dict.fromkeys(k for x in sends for k in x.get('q', [])))
+        same = all(x['keys'] == sends[0]['keys'] and x.get('q') == sends[0].get('q') and x['method'] == sends[0]['method'] for x in sends)
         how = 'body' if sends[0]['method'] in ('POST', 'PUT', 'PATCH') else 'query'
-        m['body'] = dict(t='', how=how, f=keys, names={}, own=int(same and all(x['exact'] for x in sends)))
-        if not same:            # 여러 번 보내는데 HTTP 메서드마다 사전이 하나면, 연결 단계가 API 의 메서드로 그 사전을 골라 쓴다
-            per = {}
+        m['body'] = dict(t='', how=how, f=keys, names={}, own=int(same and all(x['exact'] for x in sends)), **({'q': qs} if qs else {}))
+        if not same:            # 여러 번 보낸다: 연결 단계가 API 의 HTTP 메서드로 그 사전을 골라 쓴다.
+            per = {}            # 같은 HTTP 메서드로 서로 다른 사전을 보내면 그 메서드의 키를 합쳐 보이고 400 가능은 따지지 않는다(own 0)
             for x in sends:
                 per.setdefault(x['method'], []).append(x)
-            m['body']['per'] = {k: dict(f=v[0]['keys'], how='body' if k in ('POST', 'PUT', 'PATCH') else 'query', own=int(all(y['exact'] for y in v)))
-                                for k, v in per.items() if all(y['keys'] == v[0]['keys'] for y in v)}
+            m['body']['per'] = {}
+            for k, v in per.items():
+                one = all(y['keys'] == v[0]['keys'] and y.get('q') == v[0].get('q') for y in v)
+                e = dict(f=list(dict.fromkeys(f for y in v for f in y['keys'])), how='body' if k in ('POST', 'PUT', 'PATCH') else 'query', own=int(one and all(y['exact'] for y in v)))
+                q = list(dict.fromkeys(f for y in v for f in y.get('q', [])))
+                if q:
+                    e['q'] = q
+                m['body']['per'][k] = e
         df_stats['objc_params'] += 1
 
 # 앱 쪽: new VO() 를 만들고 setX(…) 로 채운 자리
