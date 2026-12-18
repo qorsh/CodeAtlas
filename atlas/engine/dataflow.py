@@ -15,6 +15,7 @@
              요청 VO 를 넘겨받아 쓰는 SQL 의 컬럼 (setY(getX()) 로 옮겨 담은 것 포함)
        앱:   Retrofit @Body 의 VO 필드(@SerializedName 이름), @Query 이름
              new VO() 를 만들어 setX(…) 로 채우는 자리마다 채운 필드
+             Objective-C: [m POST:url parameters:사전 …] 의 사전 키(@{…} · dictionaryWithObjectsAndKeys · setObject:forKey: · d[@"k"] = …)
   어느 앱 호출이 어느 서버 API 로 가는지는 연결 단계가 정한다. 거기서 이 정보를 맞춰 '보내는 값 → 받는 필드 → 컬럼'과 '400 가능'을 만든다.
 결과에는 이름(테이블·컬럼·필드·문장 id)과 줄 번호만 담는다. SQL 본문은 담지 않는다.
 """
@@ -616,6 +617,20 @@ for i, u in enumerate(units):
                 qs = [q for k, q in DF_CLIENT_QUERY.findall(params) if k != 'Path']
                 if qs:
                     m['body'] = dict(t='', how='query', f=qs, names={})
+
+# 앱 쪽 · Objective-C: [m POST:url parameters:@{@"a": x} …] 처럼 호출하는 메서드가 사전을 만들어 곧바로 보낸다(rules.py 의 objc-message 가 읽어 둔 _oc_send).
+# 호출 선언과 값을 채우는 자리가 한 메서드라, 키를 다 알면(own) 연결 단계가 이 메서드 자신에 '400 가능'을 붙인다.
+# 한 메서드가 여러 번 보내면 키를 합치고 '다 안다'고 하지 않는다(어느 호출이 어느 API 인지 이 단계에서는 가리지 않는다).
+for i, u in enumerate(units):
+    for m in u['members']:
+        sends = m.pop('_oc_send', None)
+        if not sends or any(x['keys'] is None for x in sends):
+            continue
+        keys = list(dict.fromkeys(k for x in sends for k in x['keys']))
+        same = all(x['keys'] == sends[0]['keys'] and x['method'] == sends[0]['method'] for x in sends)
+        how = 'body' if sends[0]['method'] in ('POST', 'PUT', 'PATCH') else 'query'
+        m['body'] = dict(t='', how=how, f=keys, names={}, own=int(same and all(x['exact'] for x in sends)))
+        df_stats['objc_params'] += 1
 
 # 앱 쪽: new VO() 를 만들고 setX(…) 로 채운 자리
 DF_NEW = re.compile(r'\b([A-Za-z_]\w*)\s*=\s*new\s+([A-Z]\w*)\s*\(\s*\)|\bva[lr]\s+([A-Za-z_]\w*)\s*(?::\s*\w+\s*)?=\s*([A-Z]\w*)\s*\(\s*\)')

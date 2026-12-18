@@ -713,6 +713,7 @@ def data_flow(units, n_code, resolved):
     """보내는 값 → 받는 필드 → 컬럼. 앱의 호출 선언(body: 보내는 VO 의 필드 또는 쿼리 이름)과 그 호출이 닿는 서버 메서드(flow: 받는 VO 의 필드,
     필수로 보는 필드, 필드가 닿는 컬럼)를 보낼 때 이름으로 맞춰 호출 선언에 send 로 붙인다.
     그 호출 선언을 부르는 앱 메서드가 new VO() 로 값을 채워 보내는데 서버가 필수로 보는 필드를 채우지 않으면 그 메서드에 warn('400 가능')을,
+    (Objective-C 처럼 호출하는 메서드가 보낼 사전을 직접 만들어 키를 다 아는 경우(body.own)는 그 메서드 자신에)
     서버 메서드에 risk 를 붙인다. 값을 어디서 넘겨받아 보내는 자리(VO 를 만들지 않는 곳)는 모르는 것으로 두고 표시하지 않는다."""
     callers = {}
     for ui in range(n_code):
@@ -743,6 +744,14 @@ def data_flow(units, n_code, resolved):
         cm.setdefault('send', []).append(dict(route=label, to=[r['unit'], r['member']], t=fl['t'], rows=rows, srv=fl.get('srv', [])))
         n['apis'] += 1
         n['fields'] += sum(1 for x in rows if x[1] and x[2])
+        if body.get('own'):           # 호출하는 자리가 곧 값을 채우는 자리(Objective-C 의 parameters: 사전): 이 메서드 자신을 본다
+            miss = [f for f in req if f not in body['f']]
+            if miss:
+                cm.setdefault('warn', []).append(dict(code=400, route=label, to=[r['unit'], r['member']], miss=miss, by=sorted({req[f][1] for f in miss}),
+                                                      lines=sorted({req[f][2] for f in miss if req[f][2]})))
+                rm.setdefault('risk', []).append([u, mi, miss])
+                n['risky'] += 1
+            continue
         if body['how'] != 'body':
             continue
         for cu, cmi in sorted(callers.get((u, mi), [])):
@@ -949,6 +958,19 @@ def link(cfg, results, sources, rules):
                 for t in b_names.get(u['name'], []):
                     if (i, t) not in mirror and (t, i) not in mirror:
                         mirror[(i, t)] = 'name'
+    # 같은 이름의 테이블이 여러 시스템 아래에 따로 생긴 것(두 서버의 SQL 이 같은 테이블 이름을 쓴다): 합치지 않고 대응 관계로 잇는다.
+    # 코드만으로는 두 서버가 같은 DB 에 붙는지 알 수 없고(설정이 환경마다 다르거나 밖에서 들어온다), 서버마다 SQL 에 나온 컬럼이 달라 따로 보는 편이 낫다.
+    same_tab = {}
+    for i in range(n_code):
+        if units[i]['kind'] == 'table':
+            same_tab.setdefault(norm_table(units[i]['name']), []).append(i)
+    for key, idx in same_tab.items():
+        first = {}
+        for i in idx:
+            first.setdefault(units[i]['sys'], i)
+        tabs = list(first.values())
+        for t in tabs[1:]:
+            mirror.setdefault((tabs[0], t), 'table')
 
     for (s, t), a in agg.items():
         edges.append(dict(s=s, t=t, k='http', w=a['w'], routes=a['routes'], by=a['rules'], **({} if a['sure'] else {'guess': 1})))

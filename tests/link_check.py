@@ -11,6 +11,7 @@
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1576,6 +1577,103 @@ with tempfile.TemporaryDirectory() as ws:
         seen.add(json.dumps([x for x in recs2 if x['rt'] != 'meta'], sort_keys=True))
     check('데이터 흐름: 해시 씨앗을 바꿔 다시 분석해도 결과가 같다', len(seen) == 1, len(seen))
 
+
+# 데이터 흐름 · Objective-C: 호출하는 메서드가 parameters: 로 넘길 사전을 직접 만든다. 그 키가 보내는 값이고, 키를 다 알면 그 메서드에 '400 가능'을 붙인다.
+#   · fixtures/library 를 복사하고 지어낸 iOS 키오스크 앱(Objective-C)을 더한다. 대출 등록 API 는 memberId · bookId · branchCode 를 필수로 본다.
+#   · 같은 이름의 테이블(LOAN_RECORD)이 두 서버 아래에 따로 생기면 '같은 테이블'로 잇는다. 시스템 사이 선의 숫자는 고유 API 수이고, 선이 다른 상자를 가로지르지 않는다.
+OBJC_KIOSK = """#import "KioskLoanClient.h"
+
+#define KIOSK_SERVER @"https://kiosk.demo.example"
+static NSString * const kLoanPath = @"/library/loans";
+static NSString * const kBranchKey = @"branchCode";
+
+@implementation KioskLoanClient
+// 지점 화면: 필수 값을 다 채워 보낸다 (키 하나는 상수)
+- (void)borrowBook:(NSString *)bookId member:(NSString *)memberId branch:(NSString *)branch {
+    AFHTTPSessionManager *manager = [AFHTTPSessionManager manager];
+    NSString *url = [NSString stringWithFormat:@"%@%@", KIOSK_SERVER, kLoanPath];
+    NSDictionary *params = @{@"memberId": memberId,
+                             @"bookId": bookId,
+                             kBranchKey: branch};
+    [manager POST:url parameters:params progress:nil success:nil failure:nil];
+}
+// 바로 빌리기: 지점 코드를 주석으로 막아 두고 보낸다
+- (void)quickBorrow:(NSString *)bookId member:(NSString *)memberId {
+    NSDictionary *params = @{@"memberId" : memberId,
+                             @"bookId" : bookId,
+                             // @"branchCode" : @"MAIN",
+                             };
+    [[AFHTTPSessionManager manager] POST:[KIOSK_SERVER stringByAppendingString:kLoanPath] parameters:params progress:nil success:nil failure:nil];
+}
+// 메모와 함께: 사전을 채워 가며 만든다
+- (void)borrowWithMemo:(NSString *)memo book:(NSString *)bookId member:(NSString *)memberId {
+    NSMutableDictionary *body = [NSMutableDictionary dictionary];
+    [body setObject:memberId forKey:@"memberId"];
+    [body setValue:bookId forKey:@"bookId"];
+    body[@"memo"] = memo;
+    [[AFHTTPSessionManager manager] POST:[KIOSK_SERVER stringByAppendingString:kLoanPath] parameters:body progress:nil success:nil failure:nil];
+}
+// 받은 사전을 그대로 보낸다: 무엇이 들었는지 모른다
+- (void)borrowWith:(NSDictionary *)given {
+    [[AFHTTPSessionManager manager] POST:[KIOSK_SERVER stringByAppendingString:kLoanPath] parameters:given progress:nil success:nil failure:nil];
+}
+// 다른 메서드가 더 채울 수 있다
+- (void)borrowCommon:(NSString *)bookId {
+    NSMutableDictionary *p = [@{@"bookId": bookId} mutableCopy];
+    [self addSession:p];
+    [[AFHTTPSessionManager manager] POST:[KIOSK_SERVER stringByAppendingString:kLoanPath] parameters:p progress:nil success:nil failure:nil];
+}
+// 한 달 대출 목록: 쿼리 이름
+- (void)monthly:(NSString *)memberId month:(NSString *)month {
+    [[AFHTTPSessionManager manager] GET:[KIOSK_SERVER stringByAppendingString:kLoanPath]
+                             parameters:[NSDictionary dictionaryWithObjectsAndKeys:memberId, @"memberId", month, @"month", nil]
+                               progress:nil success:nil failure:nil];
+}
+@end
+"""
+with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as tmp:
+    print('데이터 흐름 · Objective-C: parameters: 사전의 키 · 400 가능 · 같은 테이블 · 시스템 사이 선')
+    src = os.path.join(tmp, 'library')
+    shutil.copytree(os.path.join(REPO, 'fixtures', 'library'), src)
+    put(os.path.join(src, 'library-kiosk', 'Kiosk.xcodeproj', 'project.pbxproj'))
+    put(os.path.join(src, 'library-kiosk', 'Kiosk', 'Net', 'KioskLoanClient.h'), '@interface KioskLoanClient : NSObject\n@end\n')
+    put(os.path.join(src, 'library-kiosk', 'Kiosk', 'Net', 'KioskLoanClient.m'), OBJC_KIOSK)
+    cfg = os.path.join(ws, 'atlas.config.json')
+    atlas(cfg, 'init', 'link-check-dataflow-objc')
+    atlas(cfg, 'add', src)
+    kiosk = [s['id'] for s in json.load(open(cfg, encoding='utf-8'))['systems'] if s['lang'] == 'objc']
+    out = atlas(cfg, 'sync')
+    meta, units, http = load(ws)
+    recs = json.load(open(os.path.join(ws, 'atlas-data.json'), encoding='utf-8'))
+    km = {m['n'].split(':')[0]: m for u in units if u['name'] == 'KioskLoanClient' for m in u.get('m', [])}
+    check('Objective-C 데이터 흐름: 키오스크 앱이 Objective-C 시스템으로 잡히고 대출 API 에 이어진다', len(kiosk) == 1 and all(km.get(n, {}).get('h') for n in ('borrowBook', 'quickBorrow', 'borrowWithMemo', 'monthly')), (kiosk, {n: m.get('h') for n, m in km.items()}))
+    body = {n: m.get('body') for n, m in km.items()}
+    check('Objective-C 데이터 흐름: @{…} 사전의 키가 보내는 값이 된다 (상수 키를 풀고, 주석 처리한 키는 빼고)', body['borrowBook'] == dict(t='', how='body', f=['memberId', 'bookId', 'branchCode'], own=1)
+          and body['quickBorrow'] == dict(t='', how='body', f=['memberId', 'bookId'], own=1), body)
+    check('Objective-C 데이터 흐름: setObject:forKey: · setValue:forKey: · d[@"k"] = … 로 채운 사전, dictionaryWithObjectsAndKeys (GET 은 쿼리)', body['borrowWithMemo'] == dict(t='', how='body', f=['memberId', 'bookId', 'memo'], own=1)
+          and body['monthly'] == dict(t='', how='query', f=['memberId', 'month'], own=1), body)
+    check('Objective-C 데이터 흐름: 받은 사전 · 다른 메서드에 넘긴 사전은 다 안다고 하지 않는다', body['borrowWith'] is None and body['borrowCommon'] == dict(t='', how='body', f=['bookId']), body)
+    rows = {r[0]: r for r in km['borrowWithMemo'].get('send', [{}])[0].get('rows', [])}
+    check('Objective-C 데이터 흐름: 보내는 값 → 서버의 받는 필드 → 컬럼', rows.get('memo', [0, 0, 0])[1:3] == [1, 1] and ['LOAN_RECORD', 'MEMO', 'w', 0] in rows['memo'][4]
+          and rows.get('branchCode', [0, 1])[1] == 0 and rows['branchCode'][3] == 'requireText', rows)
+    q = {r[0]: r[4] for r in km['monthly'].get('send', [{}])[0].get('rows', [])}
+    check('Objective-C 데이터 흐름: 쿼리로 보낸 키도 @ModelAttribute 로 받는 필드 · 컬럼과 맞춘다', q.get('month') == [['LOAN_RECORD', 'LOAN_MONTH', 'k', 0]], q)
+    warn = {n: m.get('warn') for n, m in km.items() if m.get('warn')}
+    check('Objective-C 데이터 흐름: 필수 값을 빼고 보내는 메서드 자신에 400 가능 (빠진 것만, 모르는 사전은 표시하지 않는다)', sorted(warn) == ['borrowWithMemo', 'quickBorrow']
+          and all(w[0]['miss'] == ['branchCode'] and w[0]['route'] == 'POST /library/loans' and w[0]['by'] == ['requireText'] for w in warn.values()), warn)
+    risk = {(units[c]['name'], units[c]['m'][cm]['n'].split(':')[0]) for c, cm, _ in next(m for u in units if u['name'] == 'LoanController' for m in u.get('m', []) if m['n'] == 'borrow').get('risk', [])}
+    check('Objective-C 데이터 흐름: 서버 쪽에도 필수 값 없이 부르는 곳으로 iOS 메서드가 나온다', {('KioskLoanClient', 'quickBorrow'), ('KioskLoanClient', 'borrowWithMemo'), ('QuickBorrowScreen', 'quickBorrow')} <= risk, risk)
+    check('Objective-C 데이터 흐름: 실행 결과의 400 가능 호출 수에 iOS 가 더해진다', '400 가능 호출 3곳' in out, out[-600:])
+    same = [(units[e['s']]['sys'], units[e['s']]['name'], units[e['t']]['sys'], units[e['t']]['name']) for e in recs if e['rt'] == 'edge' and e['k'] == 'mirror' and e.get('how') == 'table']
+    check('같은 테이블: 두 서버 아래 따로 생긴 같은 이름의 테이블을 하나로 합치지 않고 서로 잇는다', len(same) == 2 and {(a[1], a[0] != a[2]) for a in same} == {('LOAN_RECORD', True), ('BOOK', True)}
+          and all(s[1] == s[3] for s in same) and len([u for u in units if u['kind'] == 'table' and u['name'] == 'LOAN_RECORD']) == 2, same)
+    if subprocess.run(['node', '--version'], capture_output=True).returncode == 0:
+        r = subprocess.run(['node', os.path.join(REPO, 'tests', 'viewer-smoke.js'), os.path.join(REPO, 'code-atlas.html'), ws], capture_output=True, text=True)
+        line = next((x for x in r.stdout.splitlines() if x.startswith('시스템 사이 선')), '')
+        app = next(s['id'] for s in meta['systems'] if s['id'] not in kiosk and 'server' not in s['id'] and not s.get('ext') and s['id'] not in ('device', 'cloud'))
+        check('시스템 사이 선: 숫자는 고유 API 수다 (앱 인터페이스 하나가 API 둘을 불러도 2, 키오스크 메서드 여섯이 API 둘을 불러도 2)', r.returncode == 0 and f'{app}→library-server API 2개' in line and f'{kiosk[0]}→library-server API 2개' in line, (line, (r.stdout + r.stderr)[-400:]))
+        check('시스템 사이 선: 부르는 곳이 없는 옛 서버를 서버 열에 두어, 앱 → 서버 선이 다른 상자를 가로지르지 않는다', '다른 상자를 가로지르는 선 0개' in line, line)
+        check('시스템 사이 선: 같은 테이블로 이어진 두 서버 사이에 그 수가 나온다', '같은 테이블 2개' in line, line)
 
 # 데이터 흐름의 까다로운 꼴: SQL 주석 · CDATA 안의 < · 동적 SQL(<set> · <trim>) · 다른 객체의 같은 이름 getter · 기본값과 생성자 ·
 # 맵이나 다른 VO 로 넘기는 SQL · WITH · FROM 없는 DELETE · MERGE · 따옴표 식별자 · IN 여러 값

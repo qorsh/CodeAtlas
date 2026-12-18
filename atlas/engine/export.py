@@ -51,7 +51,7 @@ for i, u in enumerate(units):
         if m.get('flow'):         # 요청을 받는 메서드: 받는 VO 와 필드, 필수로 보는 필드, 필드가 닿는 컬럼
             o['flow'] = m['flow']
         if m.get('body'):         # 앱의 호출 선언: 보내는 VO(또는 쿼리 이름)와 필드
-            o['body'] = dict(t=m['body']['t'], how=m['body']['how'], f=m['body']['f'])
+            o['body'] = dict(t=m['body']['t'], how=m['body']['how'], f=m['body']['f'], **({'own': 1} if m['body'].get('own') else {}))
         if m.get('sets'):         # new VO() 를 만들어 채운 필드
             o['sets'] = m['sets']
         mem.append(o)
