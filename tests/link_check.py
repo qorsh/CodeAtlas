@@ -1623,6 +1623,22 @@ static NSString * const kBranchKey = @"branchCode";
     [self addSession:p];
     [[AFHTTPSessionManager manager] POST:[KIOSK_SERVER stringByAppendingString:kLoanPath] parameters:p progress:nil success:nil failure:nil];
 }
+// 빌리고 나서 목록: 한 메서드가 두 API 에 서로 다른 사전을 보낸다
+- (void)borrowAndList:(NSString *)bookId member:(NSString *)memberId branch:(NSString *)branch month:(NSString *)month {
+    AFHTTPSessionManager *manager = [AFHTTPSessionManager manager];
+    [manager POST:[KIOSK_SERVER stringByAppendingString:kLoanPath] parameters:@{@"memberId": memberId, @"bookId": bookId, @"branchCode": branch} progress:nil success:nil failure:nil];
+    [manager GET:[KIOSK_SERVER stringByAppendingString:kLoanPath] parameters:@{@"month": month} progress:nil success:nil failure:nil];
+}
+// 지점 코드는 주소의 쿼리로 보낸다
+- (void)borrowByQuery:(NSString *)bookId member:(NSString *)memberId branch:(NSString *)branch {
+    NSString *url = [NSString stringWithFormat:@"%@%@?branchCode=%@", KIOSK_SERVER, kLoanPath, branch];
+    [[AFHTTPSessionManager manager] POST:url parameters:@{@"memberId": memberId, @"bookId": bookId} progress:nil success:nil failure:nil];
+}
+// alloc · initWithObjectsAndKeys 로 만든 사전: 책 번호와 지점 코드가 빠졌다
+- (void)borrowAlloc:(NSString *)memberId {
+    NSDictionary *params = [[NSDictionary alloc] initWithObjectsAndKeys:memberId, @"memberId", nil];
+    [[AFHTTPSessionManager manager] POST:[KIOSK_SERVER stringByAppendingString:kLoanPath] parameters:params progress:nil success:nil failure:nil];
+}
 // 한 달 대출 목록: 쿼리 이름
 - (void)monthly:(NSString *)memberId month:(NSString *)month {
     [[AFHTTPSessionManager manager] GET:[KIOSK_SERVER stringByAppendingString:kLoanPath]
@@ -1659,11 +1675,17 @@ with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as tmp:
     q = {r[0]: r[4] for r in km['monthly'].get('send', [{}])[0].get('rows', [])}
     check('Objective-C 데이터 흐름: 쿼리로 보낸 키도 @ModelAttribute 로 받는 필드 · 컬럼과 맞춘다', q.get('month') == [['LOAN_RECORD', 'LOAN_MONTH', 'k', 0]], q)
     warn = {n: m.get('warn') for n, m in km.items() if m.get('warn')}
-    check('Objective-C 데이터 흐름: 필수 값을 빼고 보내는 메서드 자신에 400 가능 (빠진 것만, 모르는 사전은 표시하지 않는다)', sorted(warn) == ['borrowWithMemo', 'quickBorrow']
-          and all(w[0]['miss'] == ['branchCode'] and w[0]['route'] == 'POST /library/loans' and w[0]['by'] == ['requireText'] for w in warn.values()), warn)
+    check('Objective-C 데이터 흐름: 필수 값을 빼고 보내는 메서드 자신에 400 가능 (빠진 것만, 모르는 사전은 표시하지 않는다)', sorted(warn) == ['borrowAlloc', 'borrowWithMemo', 'quickBorrow']
+          and all(w[0]['miss'] == ['branchCode'] and w[0]['route'] == 'POST /library/loans' and w[0]['by'] == ['requireText'] for n, w in warn.items() if n != 'borrowAlloc'), warn)
+    check('Objective-C 데이터 흐름: [[NSDictionary alloc] initWithObjectsAndKeys:…] 도 읽는다', body['borrowAlloc'] == dict(t='', how='body', f=['memberId'], own=1)
+          and sorted(warn.get('borrowAlloc', [{}])[0].get('miss', [])) == ['bookId', 'branchCode'], (body['borrowAlloc'], warn.get('borrowAlloc')))
+    check('Objective-C 데이터 흐름: 주소에 붙인 쿼리(?branchCode=%@)도 보내는 값이다', 'branchCode' in body['borrowByQuery']['f'] and 'borrowByQuery' not in warn, (body['borrowByQuery'], warn.get('borrowByQuery')))
+    two = {x['route']: {r[0] for r in x['rows'] if r[1]} for x in km['borrowAndList'].get('send', [])}
+    check('Objective-C 데이터 흐름: 한 메서드가 두 API 에 다른 사전을 보내면 API 마다 그 사전의 키만 보낸 값으로 본다', two == {'POST /library/loans': {'memberId', 'bookId', 'branchCode'}, 'GET /library/loans': {'month'}}
+          and 'borrowAndList' not in warn, (two, warn.get('borrowAndList')))
     risk = {(units[c]['name'], units[c]['m'][cm]['n'].split(':')[0]) for c, cm, _ in next(m for u in units if u['name'] == 'LoanController' for m in u.get('m', []) if m['n'] == 'borrow').get('risk', [])}
-    check('Objective-C 데이터 흐름: 서버 쪽에도 필수 값 없이 부르는 곳으로 iOS 메서드가 나온다', {('KioskLoanClient', 'quickBorrow'), ('KioskLoanClient', 'borrowWithMemo'), ('QuickBorrowScreen', 'quickBorrow')} <= risk, risk)
-    check('Objective-C 데이터 흐름: 실행 결과의 400 가능 호출 수에 iOS 가 더해진다', '400 가능 호출 3곳' in out, out[-600:])
+    check('Objective-C 데이터 흐름: 서버 쪽에도 필수 값 없이 부르는 곳으로 iOS 메서드가 나온다', {('KioskLoanClient', 'quickBorrow'), ('KioskLoanClient', 'borrowWithMemo'), ('KioskLoanClient', 'borrowAlloc'), ('QuickBorrowScreen', 'quickBorrow')} <= risk, risk)
+    check('Objective-C 데이터 흐름: 실행 결과의 400 가능 호출 수에 iOS 가 더해진다', '400 가능 호출 4곳' in out, out[-600:])
     same = [(units[e['s']]['sys'], units[e['s']]['name'], units[e['t']]['sys'], units[e['t']]['name']) for e in recs if e['rt'] == 'edge' and e['k'] == 'mirror' and e.get('how') == 'table']
     check('같은 테이블: 두 서버 아래 따로 생긴 같은 이름의 테이블을 하나로 합치지 않고 서로 잇는다', len(same) == 2 and {(a[1], a[0] != a[2]) for a in same} == {('LOAN_RECORD', True), ('BOOK', True)}
           and all(s[1] == s[3] for s in same) and len([u for u in units if u['kind'] == 'table' and u['name'] == 'LOAN_RECORD']) == 2, same)
@@ -1671,9 +1693,38 @@ with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as tmp:
         r = subprocess.run(['node', os.path.join(REPO, 'tests', 'viewer-smoke.js'), os.path.join(REPO, 'code-atlas.html'), ws], capture_output=True, text=True)
         line = next((x for x in r.stdout.splitlines() if x.startswith('시스템 사이 선')), '')
         app = next(s['id'] for s in meta['systems'] if s['id'] not in kiosk and 'server' not in s['id'] and not s.get('ext') and s['id'] not in ('device', 'cloud'))
-        check('시스템 사이 선: 숫자는 고유 API 수다 (앱 인터페이스 하나가 API 둘을 불러도 2, 키오스크 메서드 여섯이 API 둘을 불러도 2)', r.returncode == 0 and f'{app}→library-server API 2개' in line and f'{kiosk[0]}→library-server API 2개' in line, (line, (r.stdout + r.stderr)[-400:]))
+        check('시스템 사이 선: 숫자는 고유 API 수다 (앱 인터페이스 하나가 API 둘을 불러도 2, 키오스크 메서드 아홉이 API 둘을 불러도 2)', r.returncode == 0 and f'{app}→library-server API 2개' in line and f'{kiosk[0]}→library-server API 2개' in line, (line, (r.stdout + r.stderr)[-400:]))
         check('시스템 사이 선: 부르는 곳이 없는 옛 서버를 서버 열에 두어, 앱 → 서버 선이 다른 상자를 가로지르지 않는다', '다른 상자를 가로지르는 선 0개' in line, line)
         check('시스템 사이 선: 같은 테이블로 이어진 두 서버 사이에 그 수가 나온다', '같은 테이블 2개' in line, line)
+    doc = json.load(open(cfg, encoding='utf-8'))
+    doc['link']['mirror_systems'] = [x['id'] for x in doc['systems'] if x['id'] != 'legacy-server']
+    json.dump(doc, open(cfg, 'w', encoding='utf-8'), ensure_ascii=False)
+    atlas(cfg, 'sync')
+    recs = json.load(open(os.path.join(ws, 'atlas-data.json'), encoding='utf-8'))
+    check('같은 테이블: 대응 관계를 볼 시스템(link.mirror_systems)에서 뺀 서버의 테이블은 잇지 않는다', not any(e['rt'] == 'edge' and e['k'] == 'mirror' and e.get('how') == 'table' for e in recs), [e for e in recs if e.get('how') == 'table'])
+    doc['link'].pop('mirror_systems')
+    doc['link']['same_tables'] = False
+    json.dump(doc, open(cfg, 'w', encoding='utf-8'), ensure_ascii=False)
+    atlas(cfg, 'sync')
+    recs = json.load(open(os.path.join(ws, 'atlas-data.json'), encoding='utf-8'))
+    check('같은 테이블: link.same_tables 가 false 면 잇지 않는다', not any(e['rt'] == 'edge' and e['k'] == 'mirror' and e.get('how') == 'table' for e in recs), [e for e in recs if e.get('how') == 'table'])
+
+# 같은 테이블 잇기는 매퍼 SQL 에서 만든 테이블만: 서비스마다 자기 DB 를 밝힌 Prisma 모델은 이름이 같아도 다른 DB 다
+with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as src:
+    print('데이터 흐름 · 같은 테이블: Prisma 스키마를 가진 두 서비스의 같은 이름 모델은 잇지 않는다')
+    for svc in ('ticket-svc', 'review-svc'):
+        put(os.path.join(src, svc, 'package.json'), '{"name": "%s", "dependencies": {"express": "4"}}' % svc)
+        put(os.path.join(src, svc, 'src', 'app.ts'), "import express from 'express';\nconst app = express();\napp.get('/%s/users', (req, res) => res.json([]));\n" % svc.split('-')[0])
+        put(os.path.join(src, svc, 'prisma', 'schema.prisma'), 'model Account {\n  id   Int    @id\n  name String\n}\n')
+    cfg = os.path.join(ws, 'atlas.config.json')
+    atlas(cfg, 'init', 'link-check-prisma-same')
+    atlas(cfg, 'add', src)
+    atlas(cfg, 'sync')
+    meta, units, http = load(ws)
+    recs = json.load(open(os.path.join(ws, 'atlas-data.json'), encoding='utf-8'))
+    acc = sorted(u['sys'] for u in units if u['name'] == 'Account')
+    check('같은 테이블: 두 서비스의 Prisma 모델 Account 는 저마다 자기 DB 에 있고 서로 잇지 않는다', acc == ['review-svc-db', 'ticket-svc-db']
+          and not any(e['rt'] == 'edge' and e['k'] == 'mirror' for e in recs), (acc, [e for e in recs if e.get('k') == 'mirror']))
 
 # 데이터 흐름의 까다로운 꼴: SQL 주석 · CDATA 안의 < · 동적 SQL(<set> · <trim>) · 다른 객체의 같은 이름 getter · 기본값과 생성자 ·
 # 맵이나 다른 VO 로 넘기는 SQL · WITH · FROM 없는 DELETE · MERGE · 따옴표 식별자 · IN 여러 값

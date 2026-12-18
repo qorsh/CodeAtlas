@@ -728,6 +728,10 @@ def data_flow(units, n_code, resolved):
         body, fl = cm.get('body'), rm.get('flow')
         if not body or not fl:
             continue
+        if body.get('per'):           # 한 메서드가 여러 API 에 다른 사전을 보낸다: 이 API 의 메서드로 보낸 사전만 쓴다
+            if r['method'] not in body['per']:
+                continue
+            body = dict(body, **body['per'][r['method']])
         label = f"{r['method']} {r['path']}"
         if any(x['route'] == label for x in cm.get('send', [])):
             continue
@@ -960,10 +964,13 @@ def link(cfg, results, sources, rules):
                         mirror[(i, t)] = 'name'
     # 같은 이름의 테이블이 여러 시스템 아래에 따로 생긴 것(두 서버의 SQL 이 같은 테이블 이름을 쓴다): 합치지 않고 대응 관계로 잇는다.
     # 코드만으로는 두 서버가 같은 DB 에 붙는지 알 수 없고(설정이 환경마다 다르거나 밖에서 들어온다), 서버마다 SQL 에 나온 컬럼이 달라 따로 보는 편이 낫다.
+    # 매퍼 SQL 에서 만든 테이블(decl 'table')만 잇는다. Prisma 모델처럼 스키마가 자기 DB 를 따로 밝힌 것은 서비스마다 다른 DB 라 잇지 않는다.
+    # 이름은 대소문자만 가리지 않고 그대로 견준다(LOAN_RECORD 와 LOANRECORD 는 다른 테이블). 대응 관계를 보는 시스템(link.mirror_systems)만,
+    # link.same_tables 가 false 면 잇지 않는다.
     same_tab = {}
     for i in range(n_code):
-        if units[i]['kind'] == 'table':
-            same_tab.setdefault(norm_table(units[i]['name']), []).append(i)
+        if units[i]['kind'] == 'table' and units[i].get('decl') == 'table' and units[i]['sys'] in MS and L.get('same_tables', True) is not False:
+            same_tab.setdefault(units[i]['name'].upper(), []).append(i)
     for key, idx in same_tab.items():
         first = {}
         for i in idx:

@@ -630,6 +630,12 @@ for i, u in enumerate(units):
         same = all(x['keys'] == sends[0]['keys'] and x['method'] == sends[0]['method'] for x in sends)
         how = 'body' if sends[0]['method'] in ('POST', 'PUT', 'PATCH') else 'query'
         m['body'] = dict(t='', how=how, f=keys, names={}, own=int(same and all(x['exact'] for x in sends)))
+        if not same:            # 여러 번 보내는데 HTTP 메서드마다 사전이 하나면, 연결 단계가 API 의 메서드로 그 사전을 골라 쓴다
+            per = {}
+            for x in sends:
+                per.setdefault(x['method'], []).append(x)
+            m['body']['per'] = {k: dict(f=v[0]['keys'], how='body' if k in ('POST', 'PUT', 'PATCH') else 'query', own=int(all(y['exact'] for y in v)))
+                                for k, v in per.items() if all(y['keys'] == v[0]['keys'] for y in v)}
         df_stats['objc_params'] += 1
 
 # 앱 쪽: new VO() 를 만들고 setX(…) 로 채운 자리

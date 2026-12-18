@@ -681,7 +681,7 @@ def _oc_keys_of(s, look, depth=0):
             return None
         recv, parts = msg
         sel = parts[0][0]
-        if sel == 'dictionaryWithObjectsAndKeys' and parts[0][1] is not None:
+        if sel in ('dictionaryWithObjectsAndKeys', 'initWithObjectsAndKeys') and parts[0][1] is not None:
             a = _oc_clean(parts[0][1])
             vals = items(*a)
             if vals and vals[-1][0].strip() in ('nil', 'NULL'):
@@ -689,7 +689,7 @@ def _oc_keys_of(s, look, depth=0):
             for k in range(1, len(vals), 2):
                 key(vals[k][0])
             return keys, exact
-        if sel == 'dictionaryWithObjects' and len(parts) > 1 and parts[1][0] == 'forKeys':
+        if sel in ('dictionaryWithObjects', 'initWithObjects') and len(parts) > 1 and parts[1][0] == 'forKeys':
             a, b = _oc_clean(parts[1][1])
             if not (b.startswith('@[') and _oc_close(b, 1) == len(b) - 1):
                 return None
@@ -867,7 +867,9 @@ def heur_objc_message(R, rid, i, u, fi, items):
         paths = list(dict.fromkeys(p for p in map(oc_path, value if isinstance(value, list) else [value]) if p))
         if paths and mi is not None and C.get('params') and C['params'] in parts:      # 보내는 값: parameters: 로 넘긴 사전의 키
             got = oc_param_keys(parts[C['params']], look, src, code, q)
-            u['members'][mi].setdefault('_oc_send', []).append(dict(method=method or C.get('default_method', 'GET'), keys=got[0] if got else None, exact=bool(got and got[1])))
+            if got is not None:                         # 주소에 붙인 쿼리(?a=%@&b=%@)의 이름도 보내는 값이다
+                got = (got[0] + [k for v in (value if isinstance(value, list) else [value]) if v for k in re.findall(r'[?&]([A-Za-z_][\w.\-]*)=', v) if k not in got[0]], got[1])
+            u['members'][mi].setdefault('_oc_send', []).append(dict(method=method or C.get('default_method', 'GET'), keys=list(dict.fromkeys(got[0])) if got else None, exact=bool(got and got[1])))
         for n, path in enumerate(paths):        # 갈래마다 다른 자리로 남긴다(연결 단계는 같은 자리를 한 번만 센다). q + n 은 같은 [ … ] 안이다
             items.append((q + n, 'http', [i, mi, method or C.get('default_method', 'GET'), path, rid]))
         if paths:
