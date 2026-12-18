@@ -195,9 +195,9 @@ footer{margin-top:56px;color:var(--sub);font-size:13px}
 <p>지도에는 코드 본문이 들어가지 않지만, 설명으로 싣는 글(주석, 시그니처, 화면 문구, 예외 문구, 커밋 제목)과 코드에 적힌 주소에는 사람이 적어 둔 값이 섞여 있을 수 있습니다. 분석할 때 그런 값을 모양으로 찾아 <code>‹가림›</code> · <code>‹IP›</code> 로 바꿉니다. 기본으로 켜져 있고, 지도 데이터 · 목록표 · 올리는 화면(<code>site</code>)에는 가린 글만 남습니다. 분석하는 컴퓨터의 캐시(<code>atlas-store</code>)에는 설명 글은 가린 채로, 호출을 잇는 데 쓰는 주소와 경로는 원래대로 남으므로 캐시 폴더는 밖에 올리지 않습니다. 클래스 · 메서드 · 필드 · 경로 같은 이름은 그대로 둡니다.</p>
 <div class="panel tw"><table>
 <tr><th>규칙</th><th>가리는 것</th><th>가린 모습</th></tr>
-<tr><td><code>ip</code></td><td>숫자로 적힌 주소(IPv4). 사설 대역과 공인 대역을 모두 가립니다. <code>127.0.0.1</code> 과 버전 번호는 둡니다</td><td><code>http://‹IP›:8080/a</code></td></tr>
+<tr><td><code>ip</code></td><td>숫자로 적힌 주소(IPv4). 사설 대역은 모두, 공인 대역은 주소로 쓰인 자리(<code>http://</code> 뒤, 포트나 경로가 붙은 것, "서버" · host 같은 낱말 뒤)이거나 100 이상인 숫자가 섞였을 때 가립니다. <code>127.0.0.1</code> 과 네 자리 버전(<code>3.2.0.1</code>)은 둡니다</td><td><code>http://‹IP›:8080/a</code></td></tr>
 <tr><td><code>query</code></td><td>주소의 쿼리 값. 이름과 <code>{id}</code> 같은 자리표는 둡니다</td><td><code>/open?member=‹가림›</code></td></tr>
-<tr><td><code>credential</code></td><td>칸 이름이 비밀(password, token, secret, key …)이나 사람(…Id, account, 사번 …)을 뜻하고 뒤에 값이 적힌 꼴</td><td><code>loginId: "‹가림›"</code></td></tr>
+<tr><td><code>credential</code></td><td>칸 이름이 비밀(password, pw, token, secret, apiKey …)이나 사람(userId, loginId, account, 사번 …)을 뜻하고 뒤에 값이 적힌 꼴. 그런 이름에 놓인 문자열은 "코드 속 문자열"에도 싣지 않습니다</td><td><code>loginId: "‹가림›"</code></td></tr>
 <tr><td><code>token</code></td><td><code>Bearer</code> · <code>Basic</code> 뒤의 값, JWT, 잘 알려진 키 머리글, 숫자와 글자가 섞인 32자 이상의 덩어리</td><td><code>Bearer ‹가림›</code></td></tr>
 <tr><td><code>userinfo</code></td><td>주소에 적힌 계정(<code>scheme://아이디:비밀번호@호스트</code>)</td><td><code>jdbc:mysql://‹가림›@db…</code></td></tr>
 <tr><td><code>host</code></td><td>밖에서 풀리지 않는 내부 이름(<code>*.local</code>, <code>*.internal</code>, <code>*.corp</code>, <code>*.lan</code> …)</td><td><code>https://‹가림›/x</code></td></tr>
@@ -214,7 +214,7 @@ footer{margin-top:56px;color:var(--sub);font-size:13px}
 "mask": {"keys": ["badgeNo"]}          이 칸 이름 뒤의 값도 가린다</pre></div>
     <p class="who"><code>off</code> · <code>extra</code> · <code>keys</code> 는 함께 적을 수 있습니다. 제품에만 있는 번호 꼴(사번, 사내 식별자)은 <code>extra</code> 에, 제품에서만 쓰는 칸 이름은 <code>keys</code> 에 적습니다.</p></div>
   <div class="panel"><h3>숫자 주소로 적힌 서버를 레거시로 등록하려면</h3>
-    <p>코드에 숫자로 적힌 서버 주소는 "지도에 없는 주소" 목록에 <code>‹IP›:포트</code> 로 나오고, 화면의 "레거시로 등록" 단추가 나오지 않습니다(가린 글로는 주소를 맞출 수 없습니다). 둘 중 하나로 합니다.</p>
+    <p>코드에 숫자로 적힌 서버 주소는 "지도에 없는 주소" 목록에 <code>‹IP›:포트</code> 로 나오고(지도 안 서버로 이어진 '등록 전' 주소도 같습니다), 화면의 "레거시로 등록" 단추가 나오지 않습니다(가린 글로는 주소를 맞출 수 없습니다). 둘 중 하나로 합니다.</p>
     <ul class="tight"><li>설정 파일의 <code>external</code> 에 그 주소를 <b>직접 적습니다.</b> 설정에 사람이 적은 주소는 가리지 않고, 호출을 잇는 일은 원래 주소로 합니다.</li><li><code>"mask": {"off": ["ip"]}</code> 로 <code>ip</code> 규칙을 끄고 다시 분석한 뒤 화면에서 등록합니다. 이 동안에는 숫자 주소가 지도와 올리는 파일에 그대로 실리므로, 밖에 올리기 전에 다시 켭니다.</li></ul>
     <div class="cmd"><pre>"external": [{"id": "legacy", "name": "레거시 서버", "hosts": ["192.0.2.10:8080"]}]</pre></div></div>
 </div>

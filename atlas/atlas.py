@@ -1079,13 +1079,26 @@ def link(cfg, results, sources, rules):
     mk = MASKING.Masker(cfg.get('mask', True))
     if mk.on:
         code_sys = {s['id'] for s in cfg['systems']}
-        for key in ('offmap', 'hosts_seen'):
+        for key in ('offmap', 'hosts_seen', 'instances'):
+            kept, seen = [], {}
             for o in meta.get(key, []):
-                shown = mk.struct(o['host'])
+                if o.get('owner') or (key == 'instances' and not o.get('loose')):      # 설정에 사람이 적은 주소는 그대로. 코드에서 배운 주소('등록 전' 포함)만 가린다
+                    kept.append(o)
+                    continue
+                shown = mk.host(o['host'])
                 if shown != o['host']:
                     o.update(host=shown, masked=1)          # 가린 주소는 설정에 옮겨 적을 수 없다: 화면이 등록 단추를 내지 않는다
                 if o.get('paths'):
                     o['paths'] = mk.deep(o['paths'])
+                if key == 'instances':                       # 가리면 같은 글이 되는 주소들은 한 줄로 합친다
+                    k = (o['host'], o['sys'])
+                    if k in seen:
+                        seen[k]['said'] = sorted(set(seen[k]['said']) | set(o['said']))
+                        continue
+                    seen[k] = o
+                kept.append(o)
+            if key in meta:
+                meta[key] = kept
         if meta.get('pending'):
             meta['pending'] = mk.deep(meta['pending'])
         names = ('id', 'sys', 'mod', 'name', 'kind', 'decl', 'file', 'src', 'n', 'conf', 'nested', 'exports', 'tests')      # 이름 · 경로는 값이 아니다

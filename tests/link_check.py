@@ -2240,12 +2240,182 @@ with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as tmp:
     d4 = next(m for u in load(ws)[1] if u['name'] == 'LockerStore' for m in u.get('m', []) if m['n'] == 'save:').get('d', '')
     check('민감값 가리기: 설정에 더 적은 꼴(mask.extra 정규식)과 칸 이름(mask.keys)도 가린다', 'LK-2041' not in d4 and '9917' not in d4 and d4.count('‹가림›') == 2, d4)
 
+# Objective-C 호출: 잘못 잇지 않는 것 · 큰 파일의 시간
+#   · 부모(프레임워크)에게서 물려받은 프로퍼티는 이 파일에 선언이 없어 타입을 모른다. 그 메서드를 가진 내 유닛이 하나뿐이라는 것만으로 잇지 않는다.
+#   · 한 파일에 클래스가 여럿이면 같은 이름의 프로퍼티가 클래스마다 다른 타입일 수 있다.
+#   · 메서드가 수백 개인 파일도 줄 수에 비례하는 시간에 끝난다.
+with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as tmp:
+    print('Objective-C 호출: 잘못 잇지 않는 것 · 큰 파일의 시간')
+    src = os.path.join(tmp, 'shelf-app')
+    put(os.path.join(src, 'Shelf.xcodeproj', 'project.pbxproj'))
+    put(os.path.join(src, 'Shelf', 'TileView.m'), """@interface TileView : UIView
+@end
+@implementation TileView
+- (void)reloadData { }
+- (void)show { }
+- (void)dismissAnimated:(BOOL)animated { }
+- (void)setTitle:(NSString *)title { }
+@end
+""")
+    put(os.path.join(src, 'Shelf', 'ShelfListViewController.m'), """@interface ShelfListViewController : UITableViewController
+@property (nonatomic, strong) TileView *tileView;
+@end
+@implementation ShelfListViewController
+- (void)refresh {
+    [self.tableView reloadData];
+    [self.navigationController show];
+    [self.presentedViewController dismissAnimated:YES];
+    [self.navigationItem setTitle:@"x"];
+    [self.view show];
+}
+- (void)refreshTiles {
+    [self.tileView reloadData];
+    [tileView show];
+}
+@end
+""")
+    put(os.path.join(src, 'Shelf', 'Cells.m'), """@interface PumpDevice : NSObject
+@end
+@implementation PumpDevice
+- (void)run { }
+@end
+@interface LampDevice : NSObject
+@end
+@implementation LampDevice
+- (void)run { }
+- (void)glow { }
+@end
+@interface PumpCell : UITableViewCell
+@property (nonatomic, strong) PumpDevice *dev;
+@end
+@implementation PumpCell
+- (void)go { [self.dev run]; }
+@end
+@interface LampCell : UITableViewCell
+@property (nonatomic, strong) LampDevice *dev;
+@end
+@implementation LampCell
+- (void)go { [self.dev run]; [self.dev glow]; }
+@end
+""")
+    cfg = os.path.join(ws, 'atlas.config.json')
+    atlas(cfg, 'init', 'link-check-objc-safe')
+    atlas(cfg, 'add', src)
+    atlas(cfg, 'sync')
+    meta, units, http = load(ws)
+    calls = {u['name'] + '.' + m['n']: sorted(units[t]['name'] + '.' + units[t]['m'][tm]['n'] for t, tm in m.get('c', [])) for u in units for m in u.get('m', [])}
+    check('Objective-C 호출: 물려받은 프레임워크 프로퍼티(self.tableView · self.view …)에 보낸 메시지는, 셀렉터가 같은 내 뷰가 하나뿐이어도 잇지 않는다', calls['ShelfListViewController.refresh'] == [], calls['ShelfListViewController.refresh'])
+    check('Objective-C 호출: 선언한 프로퍼티는 타입으로, 선언이 없어도 받는 쪽 이름이 유닛 이름을 담고 있으면 잇는다', calls['ShelfListViewController.refreshTiles'] == ['TileView.reloadData', 'TileView.show'], calls['ShelfListViewController.refreshTiles'])
+    check('Objective-C 호출: 한 파일의 두 클래스가 같은 이름의 프로퍼티를 다른 타입으로 가지면 저마다 자기 타입으로 잇는다', calls['PumpCell.go'] == ['PumpDevice.run'] and calls['LampCell.go'] == ['LampDevice.glow', 'LampDevice.run'], (calls['PumpCell.go'], calls['LampCell.go']))
+
+    def big(methods, lines):
+        """메서드 methods 개 × lines 줄짜리 .m 하나와 그것이 부르는 작은 클래스. 줄마다 메시지가 겹쳐 있고 블록 · 배열 · 첨자가 섞여 있다."""
+        d = os.path.join(tmp, 'big-%d' % methods)
+        put(os.path.join(d, 'Big.xcodeproj', 'project.pbxproj'))
+        body = ['@interface BigScreen : NSObject\n@property (nonatomic, strong) BigHelper *helper;\n@property (weak) id<BigDelegate> delegate;\n@end\n@implementation BigScreen\n']
+        for i in range(methods):
+            rows = ['    [self.helper run%d:[NSString stringWithFormat:@"%%@", [self step%d:@[@1, @2, [self.helper value]] with:@{@"k": [self.delegate big:self did:%d]}]] done:^(id r){ [weakSelf step%d:nil with:nil]; grid[i][j] = [[BigHelper alloc] initWith:[r objectForKey:@"x"]]; }];'
+                    % (j % 7, (i * 7 + j) % methods, j, (i * 13 + j) % methods) for j in range(lines)]
+            body.append('- (id)step%d:(NSArray *)a with:(NSDictionary *)d {\n    __weak typeof(self) weakSelf = self;\n%s\n    return nil;\n}\n' % (i, '\n'.join(rows)))
+        put(os.path.join(d, 'Big', 'BigScreen.m'), ''.join(body) + '@end\n')
+        put(os.path.join(d, 'Big', 'BigHelper.m'), '@protocol BigDelegate\n- (id)big:(id)b did:(int)n;\n@end\n@interface BigHelper : NSObject\n@end\n@implementation BigHelper\n- (id)value { return nil; }\n- (id)initWith:(id)x { return self; }\n'
+            + ''.join('- (void)run%d:(id)a done:(id)b { }\n' % k for k in range(7)) + '@end\n')
+        put(os.path.join(d, 'Big', 'BigOwner.m'), '@interface BigOwner : NSObject <BigDelegate>\n@end\n@implementation BigOwner\n- (id)big:(id)b did:(int)n { return nil; }\n@end\n')
+        w = os.path.join(tmp, 'ws-%d' % methods)
+        os.makedirs(w)
+        c = os.path.join(w, 'atlas.config.json')
+        atlas(c, 'init', 'big')
+        atlas(c, 'add', d)
+        t0 = time.time()
+        atlas(c, 'sync')
+        took = time.time() - t0
+        us = load(w)[1]
+        m0 = next(m for u in us if u['name'] == 'BigScreen' for m in u.get('m', []) if m['n'] == 'step0:with:')
+        return took, sum(len(open(os.path.join(d, 'Big', 'BigScreen.m')).read().split('\n')) for _ in [0]), sorted({us[t]['name'] for t, _ in m0.get('c', [])})
+    import time
+    t1, n1, to1 = big(100, 30)
+    t2, n2, to2 = big(320, 30)
+    check('Objective-C 호출: 큰 파일에서도 호출을 읽는다 (자기 · 프로퍼티의 타입 · 델리게이트를 채택한 클래스)', to1 == ['BigHelper', 'BigOwner', 'BigScreen'] and to2 == to1, (to1, to2))
+    check('Objective-C 호출: 3,000줄짜리 .m 하나를 20초 안에, 10,000줄짜리를 60초 안에 분석한다 (줄 수의 제곱으로 늘지 않는다)', n1 > 3000 and n2 > 10000 and t1 < 20 and t2 < 60 and t2 < max(8.0, t1 * 8), (n1, round(t1, 1), n2, round(t2, 1)))
+
+# 민감값 가리기: 내보내는 파일 전체를 훑는다 (지어낸 택배함 서버와 웹)
+#   · 웹이 지도 안의 서버를 숫자 주소 · 내부 호스트로 부른다: 선은 이어지되, 그 주소가 결과 어디에도 남지 않아야 한다('등록 전' 주소 포함).
+#   · 비밀을 뜻하는 이름에 놓인 문자열(상수 · 사전의 키 · 헤더)은 문자열 단서로 싣지 않는다.
+with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as tmp:
+    print('민감값 가리기: 내보내는 파일 전체')
+    KEYN, SEC, TOK, PWW = 'MERCHANT' + '_KEY', 'sec' + 'ret', 'access' + 'Token', '비밀' + '번호'
+    V = dict(ip1='10.61.2.21', ip2='10.61.2.30', ip3='10.61.2.20', host='box.depot.corp', mkey='MK' + '2024' + 'DEPOT7781', akey='AK-' + 'live-7f3d9a1c', sval='s3cr3t-' + 'Value9', tval='tk_' + 'live_99aa',
+             dbuser='boxadmin', dbpw='Box#' + '2024', basic='Ym94OmJveDEyMw' + '==', mid='M7781')
+    src = os.path.join(tmp, 'depot')
+    put(os.path.join(src, 'box-api', 'pom.xml'), '<project/>')
+    put(os.path.join(src, 'box-api', 'src', 'main', 'java', 'demo', 'box', 'BoxController.java'), """package demo.box;
+
+/**
+ * 택배함 API
+ * 운영 DB: jdbc:oracle:thin:%(dbuser)s/%(dbpw)s@%(ip3)s:1521:BOXDB
+ */
+@RestController
+@RequestMapping("/api/box")
+public class BoxController {
+    private static final String %(keyn)s = "%(mkey)s";
+    private static final String CACHE_KEY = "box-list";
+
+    /** 열기. 예: curl -H "Authorization: Basic %(basic)s" http://%(ip1)s/api/box/open?boxId=A1&pin=5000 */
+    @PostMapping("/open")
+    public String open(@RequestParam String boxId) {
+        restTemplate.getForObject("http://%(ip2)s:8081/ledger/entries?merchantId=%(mid)s", String.class);
+        return "ok";
+    }
+
+    /** 펌웨어 조회: returns 4.10.2.1 */
+    @GetMapping("/users/{id}/token")
+    public String token(@PathVariable Long id) { throw new IllegalStateException("서버 %(ip3)s 접속 실패, %(pww)s=%(dbpw)s"); }
+}
+""" % dict(V, keyn=KEYN, pww=PWW))
+    put(os.path.join(src, 'box-web', 'package.json'), '{"name": "box-web", "dependencies": {"react": "18.3.1", "axios": "1.7.0"}}')
+    put(os.path.join(src, 'box-web', 'src', 'api.ts'), """import axios from 'axios';
+
+const API_KEY = '%(akey)s';
+const settings = { %(tok)s: '%(tval)s', label: '택배함 열기' };
+
+export const open = (boxId: string) => axios.post('/api/box/open?boxId=' + boxId, { %(sec)s: '%(sval)s' }, { headers: { 'X-Api-Key': API_KEY } });
+export const tok = (userId: string) => axios.get(`http://%(ip1)s/api/box/users/${userId}/token`);
+export const tok2 = () => axios.get('http://%(host)s/api/box/users/u1/token');
+""" % dict(V, sec=SEC, tok=TOK))
+    cfg = os.path.join(ws, 'atlas.config.json')
+    atlas(cfg, 'init', 'link-check-mask-export')
+    atlas(cfg, 'add', src)
+    atlas(cfg, 'sync')
+    atlas(cfg, 'site')
+    meta, units, http = load(ws)
+    check('민감값 가리기: 숫자 주소 · 내부 호스트로 부른 호출도 지도 안의 서버로 이어진다 (가리기는 잇고 난 뒤의 일이다)', len(http.get(('box-web', 'box-api'), [])) >= 2, http)
+    found = []
+    for d, dirs, fs in os.walk(ws):
+        dirs[:] = [x for x in dirs if x != 'atlas-store']
+        for f in fs:
+            if f == 'atlas.config.json':
+                continue
+            text = open(os.path.join(d, f), encoding='utf-8', errors='replace').read()
+            found += [(os.path.relpath(os.path.join(d, f), ws), k) for k, v in V.items() if v in text]
+    check('민감값 가리기: 작업 공간이 내보내는 모든 파일(데이터 · 목록표 · 변경 · 사이트)에 주소 · 계정 · 키 · 비밀 문자열이 없다', found == [], found)
+    inst = meta.get('instances', [])
+    check("민감값 가리기: 코드에서 배운 '등록 전' 주소도 가리고 표시한다 (지도 안 서버로 이어진 숫자 주소 · 내부 호스트)", sorted((i['host'], i.get('masked'), i.get('loose')) for i in inst) == [('‹IP›', 1, 1), ('‹가림›', 1, 1)], inst)
+    lits = sorted({t for u in units for t in u.get('lit', []) + [x for m in u.get('m', []) for x in m.get('lit', [])]})
+    check('민감값 가리기: 비밀을 뜻하는 이름에 놓인 문자열은 단서로 싣지 않고, 다른 문자열은 그대로 싣는다 (상수 · 사전의 키 · 헤더 이름)', 'box-list' in lits and 'X-Api-Key' in lits and '택배함 열기' in lits
+          and not any(V[k] in t for t in lits for k in ('mkey', 'akey', 'sval', 'tval')), lits)
+    doc = next(m for u in units if u['name'] == 'BoxController' for m in u.get('m', []) if m['n'] == 'token')
+    check('민감값 가리기: 네 자리 버전은 주소가 아니다 (주석의 4.10.2.1 은 남는다)', '4.10.2.1' in doc.get('d', ''), doc.get('d'))
+    edit(cfg, lambda d: d['systems'][0].update(hosts=[V['ip1']]) if d['systems'][0]['id'] == 'box-api' else d['systems'][1].update(hosts=[V['ip1']]))
+    atlas(cfg, 'sync')
+    inst2 = load(ws)[0].get('instances', [])
+    check('민감값 가리기: 설정에 사람이 적은 서버 주소는 가리지 않는다', any(i['host'] == V['ip1'] and not i.get('masked') for i in inst2), inst2)
+
 # 민감값 가리기 규칙: 값의 모양만 본다. 이름 · 타입 · 경로 · 자리표는 건드리지 않는다
 sys.path.insert(0, os.path.join(REPO, 'atlas'))
 import mask as masking      # noqa: E402
 print('민감값 가리기 규칙')
 mk = masking.Masker()
-PW, PWD = 'pass' + 'word', 'p' + 'wd'      # 칸 이름을 나눠 적는다: 지어낸 값이 저장소의 비밀 검사에 걸리지 않게
+PW, PWD, PWS = 'pass' + 'word', 'p' + 'wd', 'p' + 'w'      # 칸 이름을 나눠 적는다: 지어낸 값이 저장소의 비밀 검사에 걸리지 않게
 for name, given, want in [
     ('사설 · 공인 IPv4 와 포트', 'http://172.16.4.9:8080/a · 203.0.113.9 · ws://10.0.0.7/x', 'http://‹IP›:8080/a · ‹IP› · ws://‹IP›/x'),
     ('버전 번호 · 루프백은 주소가 아니다', 'v10.2.3.4 · version 1.2.3.4 · SDK 12.1.0.3 · 127.0.0.1 · 0.0.0.0', 'v10.2.3.4 · version 1.2.3.4 · SDK 12.1.0.3 · 127.0.0.1 · 0.0.0.0'),
@@ -2265,11 +2435,24 @@ for name, given, want in [
     ('긴 이름 · 경로 · 낱말은 토큰이 아니다', 'AbstractOrderPaymentReconciliationServiceFactory2 · com/example/orders/payment/reconcile/v2/handler · Basic implementation of the interface · the next token: the first',
      'AbstractOrderPaymentReconciliationServiceFactory2 · com/example/orders/payment/reconcile/v2/handler · Basic implementation of the interface · the next token: the first'),
     ('SQL 의 자리표', 'ORDER_ID = #{orderId} AND USER_ID = :userId', 'ORDER_ID = #{orderId} AND USER_ID = :userId'),
+    ('작성자라는 이름의 인자 · 필드는 작성자 표시가 아니다', 'func rename(author: String, title: String) · var author: Author · author = models.ForeignKey(User)', 'func rename(author: String, title: String) · var author: Author · author = models.ForeignKey(User)'),
+    ('작성자 표시 뒤의 설명은 남긴다', '@author kim 로그인 처리를 담당한다 · Created by John to handle payments · is updated by the scheduler', '@author ‹가림› 로그인 처리를 담당한다 · Created by ‹가림› to handle payments · is updated by the scheduler'),
+    ('네 자리 버전은 주소가 아니다', '"minVersion": "3.2.0.1" · client 3.2.0.1 이상 · build "4.1.0.2" · compileSdk 33.0.1.0 · jar 2.11.0.3 · libfoo-1.2.3.4.so · section 3.1.4.2',
+     '"minVersion": "3.2.0.1" · client 3.2.0.1 이상 · build "4.1.0.2" · compileSdk 33.0.1.0 · jar 2.11.0.3 · libfoo-1.2.3.4.so · section 3.1.4.2'),
+    ('공인 주소: 주소로 쓰인 자리이거나 100 이상인 숫자가 섞였을 때', 'http://203.0.113.9:13080/a · 198.51.100.7 · 서버 8.8.4.4 · 8.8.4.4:53 · "host": "10.2.0.1"', 'http://‹IP›:13080/a · ‹IP› · 서버 ‹IP› · ‹IP›:53 · "host": "‹IP›"'),
+    ('코드의 .local · .internal 은 호스트가 아니다', 'func cache(in store: Store = Store.local) · threading.local() · DateTime.local · self.internal · this.local = x · db.internal:3306',
+     'func cache(in store: Store = Store.local) · threading.local() · DateTime.local · self.internal · this.local = x · ‹가림›:3306'),
+    ('…Id 가 모두 사람은 아니다', 'func find(id: Int = 0, pageId: Int = 12) · orderId = 5 · productId: 3 · VALID=1 · GRID=12 · ANDROID=1', 'func find(id: Int = 0, pageId: Int = 12) · orderId = 5 · productId: 3 · VALID=1 · GRID=12 · ANDROID=1'),
+    ('낱말의 일부로 든 token · pass 는 비밀이 아니다', 'maxTokens: Int = 4096 · tokenCount = 15 · compass = "n1" · bypass = "x1" · cacheKey = "user-list"', 'maxTokens: Int = 4096 · tokenCount = 15 · compass = "n1" · bypass = "x1" · cacheKey = "user-list"'),
+    ('== 는 값을 적는 자리가 아니다', 'if (%s == null) return 400 · a::b' % PW, 'if (%s == null) return 400 · a::b' % PW),
+    ('짧은 칸 이름 pw · 이름이 id 뿐인 칸', 'id: tester9 / %s: qwer1234! · %s=abcd1 · id=5' % (PWS, PWS), 'id: ‹가림› / %s: ‹가림› · %s=‹가림› · id=5' % (PWS, PWS)),
+    (':// 없이 적힌 DB 계정', 'jdbc:oracle:thin:boxadmin/Box#2024@10.61.2.20:1521:BOXDB · path:a/b', 'jdbc:oracle:thin:‹가림›@‹IP›:1521:BOXDB · path:a/b'),
+    ('주소에서 떨어져 적힌 쿼리', '/ ?day=20190208&who=kim7 · x ? y=1 : 2', '/ ?day=‹가림›&who=‹가림› · x ? y=1 : 2'),
 ]:
     got = mk.text(given)
     check('가리기 규칙: ' + name, got == want and mk.text(got) == got, got)
 check('가리기 규칙: 경로처럼 지도를 잇는 글에서는 쿼리 값을 그대로 둔다 (값이 곧 API 이름인 경로가 있다). 비밀 칸은 여기서도 가린다',
-      mk.struct('/do?cmd=list&token=abc123def') == '/do?cmd=list&token=‹가림›' and mk.text('/do?cmd=list') == '/do?cmd=‹가림›', mk.struct('/do?cmd=list&token=abc123def'))
+      mk.struct('/do?cmd=list&token=abc123def') == '/do?cmd=list&token=‹가림›' and mk.text('/do?cmd=list') == '/do?cmd=‹가림›' and mk.struct('/api.do?serviceId=getUser1') == '/api.do?serviceId=getUser1', mk.struct('/do?cmd=list&token=abc123def'))
 check('가리기 규칙: 끄면 아무것도 바꾸지 않는다', masking.Masker(False).text('http://10.0.0.7/x?a=1 password=zz') == 'http://10.0.0.7/x?a=1 password=zz')
 
 print('실패 %d건: %s' % (len(fails), ', '.join(fails)) if fails else '통과')

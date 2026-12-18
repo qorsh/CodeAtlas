@@ -244,10 +244,11 @@ for i, u in enumerate(units):
                         target = having[0]
                     else:
                         r = norm(recv)
-                        aff = [h for h in having if len(r) > 3 and (r in norm(units[h[0]]['name']) or norm(units[h[0]]['name'].split('+')[0]) in r)]
+                        weak = bool(hint and hint.get('weak'))      # 어댑터가 '타입을 모른다'고 한 받는 쪽: 받는 쪽 이름이 유닛 이름을 담고 있을 때만 잇는다 (gridView → GridView. view → GridView 는 아니다)
+                        aff = [h for h in having if len(r) > 3 and ((not weak and r in norm(units[h[0]]['name'])) or norm(units[h[0]]['name'].split('+')[0]) in r)]
                         if aff:
                             target = aff[0]
-                        elif len(having) == 1 and callee not in STOP and len(callee) > 3:
+                        elif len(having) == 1 and callee not in STOP and len(callee) > 3 and not weak:
                             target = having[0]
             if target and target not in seen:
                 seen.add(target)

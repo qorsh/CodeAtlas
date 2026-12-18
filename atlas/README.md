@@ -86,17 +86,19 @@ python3 atlas/atlas.py -w <이름> report [--last N]         # 알릴 때 붙여
 
 | 규칙 | 가리는 것 | 예 |
 |---|---|---|
-| `ip` | IPv4 주소(사설 · 공인 모두). `127.0.0.1` · 버전 번호(`v1.2.3.4`)는 둔다 | `http://‹IP›:8080/a` |
+| `ip` | IPv4 주소. 사설 대역은 모두, 공인 대역은 주소로 쓰인 자리(`scheme://` · 포트 · 경로 · host/서버 같은 낱말 뒤)이거나 100 이상인 숫자가 섞였을 때. `127.0.0.1` 과 네 자리 버전(`"minVersion": "3.2.0.1"` · `v1.2.3.4` · `jar 2.11.0.3`)은 둔다 | `http://‹IP›:8080/a` |
 | `query` | 주소의 쿼리 값. 이름과 `{id}` · `%@` 같은 자리표는 둔다 | `/open?member=‹가림›&door=‹가림›` |
-| `credential` | 칸 이름이 비밀(password · token · secret · key …)이나 사람(…Id · account · 사번 …)을 뜻하고 뒤에 값이 적힌 꼴 | `password=‹가림›` · `"loginId":"‹가림›"` |
+| `credential` | 칸 이름의 마지막 낱말이 비밀(password · pw · token · secret · apiKey …)이나 사람(userId · loginId · account · 사번 …)을 뜻하고 뒤에 값이 적힌 꼴. `tokenCount` · `pageId` · `cacheKey = "list"` 는 두고, 타입(`password: String`)과 `==` 도 둔다 | `password=‹가림›` · `"loginId":"‹가림›"` |
 | `token` | `Bearer` · `Basic` 뒤의 값, JWT, 잘 알려진 키 머리글, 숫자와 글자가 섞인 32자 이상의 덩어리 | `Bearer ‹가림›` |
-| `userinfo` | `scheme://아이디:비밀번호@호스트` 의 계정 | `jdbc:mysql://‹가림›@db…` |
-| `host` | 밖에서 풀리지 않는 내부 이름(`*.local` · `*.internal` · `*.corp` · `*.lan` …) | `https://‹가림›/x` |
-| `email` · `author` | 메일 주소의 계정, 주석의 작성자 표시(`@author …` · `Created by …` · `작성자: …`) | `@author ‹가림›` |
+| `userinfo` | `scheme://아이디:비밀번호@호스트` 와 `jdbc:oracle:thin:아이디/비밀번호@호스트` 의 계정 | `jdbc:mysql://‹가림›@db…` |
+| `host` | 밖에서 풀리지 않는 내부 이름(`*.local` · `*.internal` · `*.corp` · `*.lan` …). 주소로 쓰인 자리이거나 소문자 낱말 셋 이상일 때만(`Store.local` · `threading.local()` 은 코드다) | `https://‹가림›/x` |
+| `email` · `author` | 메일 주소의 계정, 주석의 작성자 표시(`@author …` · `Created by …` · `작성자: …`) 뒤의 이름. `author` 라는 인자 · 필드는 건드리지 않는다 | `@author ‹가림›` |
 | `pem` | `-----BEGIN … PRIVATE KEY-----` 덩어리 | |
 
 - 기본으로 켜져 있다. 설정 파일에 `"mask": false` 를 적으면 전부 끄고, `"mask": {"off": ["email", "author"]}` 처럼 규칙을 골라 끈다. `"extra": ["정규식"]` 은 맞는 자리를 더 가리고, `"keys": ["칸 이름"]` 은 `credential` 이 그 이름도 보게 한다. 설정을 바꾸면 다음 `sync` 가 다시 분석한다.
-- 설명 글은 엔진이 결과를 묶을 때 가리므로 캐시(`atlas-store/`)에도 가린 글만 남는다. 경로와 호스트는 연결 단계가 원래 글로 맞춘 뒤, 결과 파일(`atlas-data.json` · `atlas-manifest.json` · `atlas-changes.json`)을 쓸 때 가린다. 이때는 `query` 를 쓰지 않는다(`?cmd=list` 처럼 값이 곧 API 이름인 경로가 있다).
+- 설명 글은 엔진이 결과를 묶을 때 가리므로 캐시(`atlas-store/`)에도 설명 글은 가린 채로 남는다. 다만 캐시의 접점(호출 경로 · 호스트 · 쿼리 값)은 연결에 써야 해서 원문 그대로다: 캐시 폴더는 밖에 내보내지 않는다. 경로와 호스트는 연결 단계가 원래 글로 맞춘 뒤, 결과 파일(`atlas-data.json` · `atlas-manifest.json` · `atlas-changes.json`)을 쓸 때 가린다. 이때는 `query` 를 쓰지 않는다(`?cmd=list` 처럼 값이 곧 API 이름인 경로가 있다).
+- 문자열 단서(화면 문구로 고른 문자열)는 값만 떼어 낸 글이라 모양으로는 비밀인지 알 수 없다. 그 문자열이 놓인 자리의 이름(대입의 왼쪽 `API_KEY = "…"`, 사전의 키 `secret: '…'`, 인자 이름, 부른 함수 `setApiKey("…")`)이 비밀을 뜻하면 단서로 싣지 않는다(`engine/extras.py` 의 `secret_slot`).
+- 코드에서 모은 호스트(지도에 없는 주소, 코드에 적힌 주소, 지도 안 서버의 '등록 전' 주소)는 글 전체가 주소이므로 숫자 주소와 내부 이름을 자리와 상관없이 가린다.
 - 코드에 숫자로 적힌 서버 주소는 "지도에 없는 주소" 목록에 `‹IP›:포트` 로 나오고 `masked` 표시가 붙는다. 가린 주소는 화면에서 레거시로 등록할 수 없다. 설정 파일의 `external` 에 주소를 직접 적거나 `ip` 규칙을 끄고 다시 분석한다.
 - 설정 파일에 사람이 적은 것(시스템 이름, 서버 주소, 서버 구성)과 접속 로그에서 온 실측은 이 규칙의 대상이 아니다(실측의 값은 `ingest --values` 가 따로 가린다).
 - 모양으로 찾는 것이라 놓치는 값이 있을 수 있다. 밖으로 내보내기 전에 `site/` 의 파일을 한 번 훑어보고, 제품에만 있는 꼴은 `extra` 에 적는다.

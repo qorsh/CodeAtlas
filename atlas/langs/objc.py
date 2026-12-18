@@ -140,9 +140,10 @@ def parse_objc(sys_id, rel, module):
 #   @selector(tapped:)  (addTarget:action: · 타이머 · 알림)   나중에 불릴 자기 메서드
 OC_STMT_WORDS = {'return', 'in', 'else', 'case', 'do', 'throw', 'await', 'co_return', 'co_await', 'default'}
 OC_QUAL = r'(?:(?:const|__\w+|_Nullable|_Nonnull|_Null_unspecified|nullable|nonnull)\s+)*'
-OC_PTR_DECL = re.compile(r'\b([A-Z]\w*)\s*(?:<([^<>;(){}]*)>)?\s*\*+\s*' + OC_QUAL + r'([A-Za-z_]\w*)\s*(?=[;=,)]|\s+in\b)')
-OC_ID_DECL = re.compile(r'\b(?:id|Class)\s*(?:<([^<>;(){}]*)>)?\s*' + OC_QUAL + r'([A-Za-z_]\w*)\s*(?=[;=,)]|\s+in\b)')
-OC_PARAM = re.compile(r'\(\s*' + OC_QUAL + r'([A-Za-z_]\w*)\s*(?:<([^<>;(){}]*)>)?[\s*]*' + OC_QUAL.replace(r'\s+', r'\s*') + r'\)\s*([A-Za-z_]\w*)')
+# 공백을 받는 묶음이 둘 이어지지 않게 적는다: 이어져 있으면 긴 공백에서 그 길이의 제곱만큼 되짚는다
+OC_PTR_DECL = re.compile(r'\b([A-Z]\w*)(?:\s*<([^<>;(){}]*)>)?\s*\*[\s*]*' + OC_QUAL + r'([A-Za-z_]\w*)\b(?=\s*[;=,)]|\s+in\b)')
+OC_ID_DECL = re.compile(r'\b(?:id|Class)(?:\s*<([^<>;(){}]*)>)?\s+' + OC_QUAL + r'([A-Za-z_]\w*)\b(?=\s*[;=,)]|\s+in\b)')
+OC_PARAM = re.compile(r'\(\s*' + OC_QUAL + r'([A-Za-z_]\w*)(?:\s*<([^<>;(){}]*)>)?[\s*]*(?:(?:const|__\w+|_Nullable|_Nonnull|_Null_unspecified)[\s*]*)*\)\s*([A-Za-z_]\w*)')
 OC_SELF_ALIAS = re.compile(r'\b([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*;')
 OC_SELECTOR = re.compile(r'@selector\s*\(\s*([A-Za-z_][\w:\s]*?)\s*\)')
 OC_SEL_CHECK = re.compile(r'(?:respondsToSelector|instancesRespondToSelector|conformsToProtocol|methodSignatureForSelector|instanceMethodSignatureForSelector)\s*:\s*$')
@@ -268,26 +269,54 @@ def objc_decl_types(text):
 
 
 oc_unit_types = {}      # 유닛 → {이름: 타입}. 메서드 밖에 적힌 선언(@property · ivar · 파일의 변수)과 헤더에서 모은다
+oc_file_decls = {}      # 파일 → ({클래스 이름: 그 클래스의 @interface · @implementation 에 적힌 글}, 클래스 밖의 글)
+OC_CLASS_BLOCK = re.compile(r'@(?:interface|implementation)\s+([A-Za-z_]\w*)')
+
+
+def objc_file_decls(rel, code=None, spans=()):
+    """파일의 선언 글을 클래스별로 나눈다. 메서드 본문(spans)은 뺀다: 지역 변수는 그 메서드에서만 보고, 남기면 글만 길어진다.
+    한 파일에 클래스가 여럿이면 같은 이름의 프로퍼티가 서로 다른 타입일 수 있으므로 클래스마다 따로 모은다."""
+    if rel not in oc_file_decls:
+        if code is None:
+            code = file_info[rel]['code'] if rel in file_info else strip_code(read(rel), 'c')[0]
+            spans = sorted((m['a'], m['b'] + 1) for ui in file_info[rel]['units'] for m in units[ui]['members'] if m.get('k', 'func') == 'func') if rel in file_info else ()
+        by_class, outside, pos = {}, [], 0
+        marks = [(m.start(), m.group(1)) for m in OC_CLASS_BLOCK.finditer(code)]
+        ends = [m.end() for m in OC_END.finditer(code)]
+        blocks = []
+        for start, name in marks:
+            end = next((e for e in ends if e > start), len(code))
+            blocks.append((start, end, name))
+        for start, end, name in blocks:
+            if start < pos:
+                continue
+            outside.append(code[pos:start])
+            parts, q = [], start
+            for a, b in spans:
+                if a >= q and b <= end:
+                    parts.append(code[q:a])
+                    q = b
+            parts.append(code[q:end])
+            by_class.setdefault(name, []).append(';'.join(parts))
+            pos = end
+        outside.append(code[pos:])
+        oc_file_decls[rel] = ({k: '\n'.join(v) for k, v in by_class.items()}, '\n'.join(outside))
+    return oc_file_decls[rel]
 
 
 def objc_unit_types(i, u):
     if i not in oc_unit_types:
-        fi = file_info[u['file']]
-        code = list(fi['code'])
-        for ui in fi['units']:                         # 메서드 안의 지역 변수는 그 메서드에서만 본다
-            for m in units[ui]['members']:
-                if m.get('k', 'func') == 'func':
-                    code[m['a']:m['b'] + 1] = [c if c == '\n' else ' ' for c in code[m['a']:m['b'] + 1]]
-        texts = [''.join(code)]
+        cls = u.get('base') or u['name']
         stem, ext = os.path.splitext(u['file'])
-        heads = ([stem + '.h'] if ext != '.h' else []) + ([os.path.join(os.path.dirname(u['file']), u['base'] + '.h')] if u.get('base') else [])
-        for h in dict.fromkeys(heads):
-            if h in file_info:
-                texts.append(file_info[h]['code'])
-            elif os.path.exists(os.path.join(ROOT, h)):
-                texts.append(strip_code(read(h), 'c')[0])
+        files = [u['file']] + ([stem + '.h'] if ext != '.h' else []) + ([os.path.join(os.path.dirname(u['file']), u['base'] + '.h')] if u.get('base') else [])
+        own, shared = [], []
+        for f in dict.fromkeys(files):
+            if f in file_info or os.path.exists(os.path.join(ROOT, f)):
+                by_class, outside = objc_file_decls(f)
+                own.append(by_class.get(cls, ''))
+                shared.append(outside)
         types = {}
-        for t in texts:
+        for t in own + shared:                         # 자기 클래스에 적힌 것이 먼저, 그다음 클래스 밖(파일의 변수)
             for k, v in objc_decl_types(t).items():
                 types.setdefault(k, v)
         oc_unit_types[i] = types
@@ -359,7 +388,7 @@ def objc_recv(recv, types, selfs, i):
     if t is None and len(names) == 1 and re.match(r'[A-Z]', name):
         return dict(type=name, recv=name, cls=True)    # 클래스 메서드: [Foo make]
     if t is None:
-        return dict(recv=name)
+        return dict(recv=name, weak=True)           # 선언을 못 찾았다(물려받은 프레임워크 프로퍼티 등): 이름이 닮은 유닛에만 잇는다
     if t[0] == 'class':
         return dict(type=t[1], recv=name)
     return dict(protos=t[1], recv=name) if t[1] else dict(any=True, recv=name)

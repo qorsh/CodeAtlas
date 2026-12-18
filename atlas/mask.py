@@ -29,7 +29,7 @@ RULES = ('pem', 'userinfo', 'token', 'credential', 'query', 'ip', 'host', 'email
 STRUCT_RULES = ('pem', 'userinfo', 'token', 'credential', 'ip', 'host', 'email')
 
 PEM = re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)', re.S)
-USERINFO = re.compile(r'(?<=://)[^\s/@:"\'<>]+(?::[^\s/@"\'<>]*)?(?=@[\w\[])')
+USERINFO = re.compile(r'(?<=://)[^\s/@:"\'<>]+(?::[^\s/@"\'<>]*)?(?=@[\w\[])|(?<=thin:)[\w.$#\-]+/[^\s@/:"\'<>]+(?=@[\w\[‹/])')      # scheme://계정:비밀번호@ · jdbc:oracle:thin:계정/비밀번호@
 TOKEN = re.compile(r'''(?x)
     (?P<scheme>\b(?:Bearer|Basic)\s+)(?P<cred>(?=[A-Za-z0-9._~+/\-]*(?:[\d=]|[a-z][A-Z][A-Za-z]*[a-z][A-Z]))[A-Za-z0-9._~+/=\-]{8,})
   | \beyJ[\w\-]{8,}\.[\w\-]{4,}\.[\w\-]*
@@ -37,18 +37,48 @@ TOKEN = re.compile(r'''(?x)
   | \b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[A-Za-z0-9_\-]{20,}|xox[abposr]-[A-Za-z0-9\-]{10,}|AIza[\w\-]{30,}|glpat-[\w\-]{16,})
   | (?P<blob>(?<![A-Za-z0-9+/=_\-])[A-Za-z0-9+/=_\-]{32,}(?![A-Za-z0-9+/=_\-]))
 ''')
-SECRET_KEY = re.compile(r'(?i)pass(?:word|wd|phrase|code)?$|pwd$|passwd|password|secret|token|api[-_ ]?key|access[-_ ]?key|private[-_ ]?key|auth(?:orization)?(?:[-_ ]?(?:key|code))?$|credential|signature$|비밀번호|암호|인증키|인증코드|인증번호')
-PERSON_KEY = re.compile(r'(?:(?:^|[a-z0-9_.\-])I[dD]|(?:^|[_.\-])id|ID)$|(?i:account|acct|login(?:[-_ ]?(?:id|name))?|user[-_ ]?(?:name|no)|emp(?:loyee)?[-_ ]?(?:no|num|number)|ssn|phone|mobile|msisdn|e?mail)$|사번|아이디|계정|주민(?:등록)?번호|전화번호|휴대폰')
-PAIR_KEY = re.compile(r'''(?P<q>["']?)(?P<key>[A-Za-z_가-힣][\w가-힣.\-]{0,48})(?P=q)(?:\s*:\s*[A-Z]\w*[?!]?(?=\s*=[^=]))?\s*(?P<sep>:=|=>|=|:)\s*''')
+# 칸 이름은 낱말로 나눠 본다(accessToken → access · token). 뜻을 정하는 것은 마지막 낱말이다: tokenCount · maxTokens · compass 는 비밀이 아니다.
+KEY_WORDS = re.compile(r'[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+')
+SECRET_LAST = {'password', 'passwd', 'pwd', 'pw', 'pass', 'passphrase', 'passcode', 'secret', 'token', 'credential', 'credentials', 'signature', 'authorization', 'auth', 'apikey'}
+KEY_OWNERS = {'api', 'access', 'private', 'secret', 'client', 'auth', 'app', 'merchant', 'license', 'encryption', 'signing', 'master', 'service', 'consumer', 'shared'}      # …Key 앞에 오면 열쇠가 곧 비밀이다
+SECRET_HANGUL = ('비밀번호', '암호', '인증키', '인증코드', '인증번호')
+PERSON_LAST = {'account', 'acct', 'login', 'ssn', 'phone', 'mobile', 'msisdn', 'email', 'tel', 'userid', 'loginid', 'memberid', 'username', 'empno'}
+PERSON_OWNERS = {'user', 'login', 'member', 'emp', 'employee', 'account', 'customer', 'staff', 'admin', 'owner', 'person'}        # …Id · …No · …Name 앞에 오면 사람을 가리킨다
+PERSON_HANGUL = ('사번', '아이디', '계정', '주민번호', '주민등록번호', '전화번호', '휴대폰')
+MIXED = re.compile(r'(?=.*[A-Za-z])(?=.*\d)')
+
+
+def key_kind(key, extra=()):
+    """칸 이름의 뜻: 'secret'(비밀) · 'key'(…Key: 값이 값처럼 생겼을 때만 비밀) · 'person'(사람) · 'id'(이름이 id 뿐: 글자와 숫자가 섞인 값일 때만) · ''."""
+    if key.lower() in extra or any(h in key for h in SECRET_HANGUL):
+        return 'secret'
+    if any(h in key for h in PERSON_HANGUL):
+        return 'person'
+    words = [w.lower() for w in KEY_WORDS.findall(key) if not w.isdigit()]
+    if not words:
+        return ''
+    last, prev = words[-1], words[-2] if len(words) > 1 else ''
+    if last in SECRET_LAST:
+        return 'secret'
+    if last == 'key':
+        return 'secret' if prev in KEY_OWNERS else 'key'
+    if last in PERSON_LAST or (last in ('id', 'no', 'num', 'number', 'name') and prev in PERSON_OWNERS):
+        return 'person'
+    return 'id' if words == ['id'] else ''
+
+
+PAIR_KEY = re.compile(r'''(?P<q>["']?)(?P<key>[A-Za-z_가-힣][\w가-힣.\-]{0,48})(?P=q)(?:\s*:\s*[A-Z]\w*[?!]?(?=\s*=[^=]))?\s*(?P<sep>:=|=>|=(?!=)|:(?!:))\s*''')      # == 와 :: 는 값을 적는 자리가 아니다
 PAIR_VAL = re.compile(r'''@?"(?P<dq>[^"\n]{1,200})"|'(?P<sq>[^'\n]{1,200})'|(?P<bare>[^\s"'&,;()\[\]{}<>‹›|]{1,200})''')
 NOT_VALUE = re.compile(r'^(?i:null|nil|none|undefined|true|false|yes|no|void|string|nsstring|int|integer|long|bool|boolean|any|object|str|char|\*+|x+|\.+|…+|-+|\?+)$|^[%$:@#\\]|^[A-Z][A-Za-z]*$')      # 없음 · 참거짓 · 타입 이름 · 자리표 · 대문자로 시작하는 이름(상수 · 타입)
-QUERY = re.compile(r'''(?<=[\w/}%@.\])])\?(?=[\w.\-\[\]%]+=)[^\s"'<>\\)]*''')
+QUERY = re.compile(r'''(?:(?<=[\w/}%@.\])])|(?<![^\s"'(]))\?(?=[\w.\-\[\]%]+=)[^\s"'<>\\)]*''')
 QUERY_PAIR = re.compile(r'''([\w.\-\[\]%]+)=([^&#]*)''')
 PLACEHOLDER = re.compile(r'^(?:|\{\{?[^{}]*\}?\}|\$\{?[\w.]*\}?|%(?:\d+\$)?[@sdifuxXcld]+|:[A-Za-z_]\w*|<[^<>]*>|\[[^\[\]]*\]|…|\*+|‹[^‹›]*›)$')
 IPV4 = re.compile(r'(?<![\w.])(?<![vV])(25[0-5]|2[0-4]\d|1?\d?\d)\.(25[0-5]|2[0-4]\d|1?\d?\d)\.(25[0-5]|2[0-4]\d|1?\d?\d)\.(25[0-5]|2[0-4]\d|1?\d?\d)(?![\w]|\.\d)')
-VERSION_BEFORE = re.compile(r'(?i)(?:\bv|\bver(?:sion)?\.?|버전|\bsdk|\bios|\bandroid|\bbuild|\brelease)\s*[:=]?\s*$')
-INNER_HOST = re.compile(r'(?i)(?<![\w.\-])(?:[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?\.)+(?:local|internal|corp|lan|intranet|home\.arpa)(?![\w\-]|\.[a-z])')
-AUTHOR = re.compile(r'(?i)(?P<tag>@author\b[ \t]*:?[ \t]*|\b(?:created|modified|updated|written|edited)[ \t]+by[ \t]*:?[ \t]*|\bauthors?[ \t]*[:=][ \t]*|(?:작성자|수정자|담당자)[ \t]*[:=][ \t]*)(?P<who>[^\s@<>*/,;()‹›]+(?:[ \t]+(?!on\b|at\b|in\b)[A-Z가-힣][^\s@<>*/,;()‹›]*){0,2})')
+VERSION_BEFORE = re.compile(r'''(?i)(?:\bv|ver(?:sion)?\.?|버전|sdk|\bios|android|build|release|\bjar|\blib\w*|section|level|gradle|xcode|swift|kotlin|\bjava|node|python|firmware|revision|\brev)[\w ]{0,8}["']?\s*[:=]?\s*["']?[-_]?$''')
+ADDR_BEFORE = re.compile(r'(?i)(?:://|@|(?:host|\bip|addr(?:ess)?|server|서버|주소|아이피)\W{0,4})$')
+ADDR_AFTER = re.compile(r':\d{2,5}\b|/[\w?]')
+INNER_HOST = re.compile(r'(?<![\w.\-])(?:[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?\.)+(?:local|internal|corp|lan|intranet|home\.arpa)(?![\w\-]|\.[A-Za-z])')
+AUTHOR = re.compile(r'(?P<tag>@author\b[ \t]*:?[ \t]*|\b(?i:created|written|authored)[ \t]+(?i:by)[ \t]*:?[ \t]*(?=[A-Z가-힣]|[^\s,;()]*\d)|(?:작성자|수정자|담당자)[ \t]*[:=][ \t]*)(?P<who>[^\s@<>*/,;()‹›]+(?:[ \t]+[A-Z][a-z]+){0,2})')
 EMAIL = re.compile(r'(?<![\w.+\-])[A-Za-z0-9][\w.+\-]*(?=@[A-Za-z0-9][A-Za-z0-9\-]*(?:\.[A-Za-z0-9\-]+)+)')
 
 
@@ -66,10 +96,24 @@ def _token(m):
 
 
 def _ip(m, s):
-    a, b = int(m.group(1)), int(m.group(2))
-    if a in (0, 127, 255) or (a, b) == (255, 255) or VERSION_BEFORE.search(s[max(0, m.start() - 16):m.start()]):
+    """숫자 넷이 주소인가. 사설 대역은 가린다. 공인 대역은 주소로 쓰인 자리(scheme:// · 포트 · 경로 · host/서버 같은 낱말 뒤)이거나
+    100 이상인 숫자가 섞였을 때 가린다: "3.2.0.1" 같은 네 자리 버전과 구별할 길이 그것뿐이다. 버전을 뜻하는 낱말 뒤는 어느 쪽이든 둔다."""
+    a, b, c, d = (int(m.group(k)) for k in (1, 2, 3, 4))
+    before, after = s[max(0, m.start() - 30):m.start()], s[m.end():m.end() + 8]
+    if a in (0, 127, 255) or VERSION_BEFORE.search(before):
         return m.group(0)
-    return MASK_IP
+    private = a == 10 or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168) or (a == 169 and b == 254) or (a == 100 and 64 <= b <= 127)
+    if private or max(a, b, c, d) >= 100 or ADDR_BEFORE.search(before) or ADDR_AFTER.match(after):
+        return MASK_IP
+    return m.group(0)
+
+
+def _inner(m, s):
+    """*.local · *.internal … 이 호스트인가. Store.local · threading.local() 같은 코드와 가리기 위해, 주소로 쓰인 자리이거나 소문자 낱말 셋 이상일 때만."""
+    name, before, after = m.group(0), s[max(0, m.start() - 3):m.start()], s[m.end():m.end() + 2]
+    if before.endswith(('://', '@')) or re.match(r':\d|/', after):
+        return MASK
+    return MASK if name == name.lower() and name.count('.') >= 2 and not after.startswith('(') else name
 
 
 def _pairs(s, keys):
@@ -79,10 +123,8 @@ def _pairs(s, keys):
         m = PAIR_KEY.search(s, pos)
         if not m:
             break
-        key = m.group('key')
-        secret = bool(SECRET_KEY.search(key)) or key.lower() in keys
-        person = bool(PERSON_KEY.search(key))
-        v = PAIR_VAL.match(s, m.end()) if (secret or person) else None
+        kind = key_kind(m.group('key'), keys)
+        v = PAIR_VAL.match(s, m.end()) if kind else None
         if not v:
             out.append(s[pos:m.end()])
             pos = m.end()
@@ -90,9 +132,13 @@ def _pairs(s, keys):
         bare = v.group('bare')
         val = bare if bare is not None else v.group('dq') if v.group('dq') is not None else v.group('sq')
         after = s[v.end():v.end() + 1]
-        keep = (PLACEHOLDER.match(val) or NOT_VALUE.match(val) or (bare is not None and after in ('(', '.', '['))      # 타입 · 호출 · 자리표는 값이 아니다
-                or (bare is not None and (m.group('sep') == ':' or not secret) and not re.search(r'\d', val))         # 따옴표 없는 낱말: 비밀 칸의 = 뒤가 아니면 숫자가 섞였을 때만
-                or (bare is None and not secret and not re.search(r'[\d@]', val) and len(val) < 4))
+        if kind == 'secret':
+            keep = bare is not None and m.group('sep') == ':' and not re.search(r'\d', val)            # 따옴표 없는 낱말은 = 뒤이거나 숫자가 섞였을 때만 (password: String 은 타입이다)
+        elif kind == 'person':
+            keep = not re.search(r'\d', val) if bare is not None else (not re.search(r'[\d@]', val) and len(val) < 4)
+        else:                                                                                           # …Key · id: 글자와 숫자가 섞인 값일 때만 (cacheKey = "list" · id = 5 는 둔다)
+            keep = not MIXED.match(val) or len(val) < (6 if kind == 'key' else 4)
+        keep = keep or PLACEHOLDER.match(val) or NOT_VALUE.match(val) or (bare is not None and after in ('(', '.', '['))      # 타입 · 호출 · 자리표는 값이 아니다
         if keep:
             out.append(s[pos:m.end()])
             pos = m.end()
@@ -130,7 +176,7 @@ class Masker:
             return s
         if 'pem' in rules and '-----BEGIN' in s:
             s = PEM.sub(MASK, s)
-        if 'userinfo' in rules and '://' in s:
+        if 'userinfo' in rules and '@' in s:
             s = USERINFO.sub(MASK, s)
         if 'token' in rules:
             s = TOKEN.sub(_token, s)
@@ -141,7 +187,7 @@ class Masker:
         if 'ip' in rules and '.' in s:
             s = IPV4.sub(lambda m: _ip(m, s), s)
         if 'host' in rules and '.' in s:
-            s = INNER_HOST.sub(MASK, s)
+            s = INNER_HOST.sub(lambda m: _inner(m, s), s)
         if 'email' in rules and '@' in s:
             s = EMAIL.sub(MASK, s)
         if 'author' in rules:
@@ -170,6 +216,21 @@ class Masker:
             return {k: x if k in keep else self.deep(x, how, keep) for k, x in v.items()}
         return v
 
-    def hidden(self, before, after):
-        """가리면서 주소가 바뀌었는가(가린 주소는 설정에 그대로 옮겨 적을 수 없다)."""
-        return before != after
+    def host(self, s):
+        """글 전체가 주소인 칸(코드에서 모은 호스트)을 가린다. 주소인지 따질 것이 없으므로 숫자 주소와 내부 이름을 자리와 상관없이 가린다."""
+        if not s or not isinstance(s, str):
+            return s
+        if 'ip' in self.rules:
+            s = IPV4.sub(lambda m: m.group(0) if int(m.group(1)) in (0, 127) else MASK_IP, s)
+        if 'host' in self.rules:
+            s = INNER_HOST.sub(MASK, s)
+        for rx in self.extra:
+            s = rx.sub(MASK, s)
+        return s
+
+    def secret_name(self, name, value=''):
+        """이 이름(대입의 왼쪽 · 사전의 키 · 인자 이름 · 호출한 함수)에 놓인 문자열이 비밀인가. 값만 떼어 낸 글은 모양으로 알 수 없어 놓인 자리로 본다."""
+        if not self.on or 'credential' not in self.rules:
+            return False
+        kind = key_kind(name, self.keys)
+        return kind == 'secret' or (kind == 'key' and bool(MIXED.match(value)) and len(value) >= 6)

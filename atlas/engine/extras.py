@@ -82,7 +82,8 @@ for s in SYSTEMS:
                         continue
                     for x in family_of(t):
                         # Objective-C 는 셀렉터가 곧 메서드 이름이고, Swift 는 첫 낱말이 함수 이름이다 (confirm: ↔ func confirm(_ sender:))
-                        for mi in member_names[x].get(sel, []) or (member_names[x].get(sel.split(':')[0], []) if s['lang'] == 'swift' else []):
+                        first = sel.split(':')[0]       # Swift: didTapWithSender: ↔ func didTap(sender:) · confirm: ↔ func confirm(_:)
+                        for mi in member_names[x].get(sel, []) or ((member_names[x].get(first, []) or member_names[x].get(re.sub(r'With[A-Z]\w*$', '', first), [])) if s['lang'] == 'swift' else []):
                             ui = units[x]['members'][mi].setdefault('ui', [])
                             row = [tag, label, event, os.path.basename(rel)]
                             if row not in ui and len(ui) < 6:
@@ -101,6 +102,16 @@ IDENT_LIT = re.compile(r'^[A-Za-z][A-Za-z0-9]*(?:[_.\-:/][A-Za-z0-9]+)+$')
 CONST_LIT = re.compile(r'^[A-Z][A-Z0-9_]{5,}$')
 NOISE_LIT = re.compile(r'^(application|text|image|multipart|audio|video)/|^(Content|Accept|Cache|User|X-Forwarded|If)-|^(utf-8|UTF-8|en_US_POSIX|no-store|no-cache|no-referrer|keep-alive)$|yyyy|^[a-z]+\.[a-z]{2,4}$')
 SECRETISH = re.compile(r'[A-Za-z0-9+/=_\-]{28,}|@[\w-]+\.|://[^/]*:[^/]*@')
+
+
+# 문자열이 놓인 자리의 이름: 대입의 왼쪽(API_KEY = "…") · 사전의 키("secret": "…" · secret: '…') · 인자 이름(token: "…") · 부른 함수(setApiKey("…")).
+# 값만 떼어 낸 글은 모양으로는 비밀인지 알 수 없으므로, 이름이 비밀을 뜻하면 단서로 싣지 않는다.
+LIT_SLOT = re.compile(r'''(?:["'`]?([A-Za-z_가-힣][\w가-힣.\-]*)["'`]?(?:\s*\))?(?:\s*:\s*[A-Za-z_][\w<>\[\]?.]*)?\s*(?::=|=>|(?<![=!<>])=|:)|\b([A-Za-z_]\w*)\s*\()\s*@?$''')
+
+
+def secret_slot(src, a, text):
+    m = LIT_SLOT.search(src, max(0, a - 120), a)
+    return bool(m) and MASKER.secret_name((m.group(1) or m.group(2)).split('.')[-1], text)
 
 
 def clean_literal(raw):
@@ -146,7 +157,7 @@ for i, u in enumerate(units):
             if a < ra:
                 continue
             t = clean_literal(src[a:b])
-            if not t or t in seen or budget <= 0:
+            if not t or t in seen or budget <= 0 or secret_slot(src, a, t):
                 continue
             seen.add(t)
             budget -= 1
