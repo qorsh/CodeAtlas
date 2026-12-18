@@ -6,7 +6,7 @@ const fs = require('fs'), path = require('path');
 const [htmlPath, dataDir] = process.argv.slice(2);
 if (!htmlPath || !dataDir){ console.error('사용법: node tests/viewer-smoke.js code-atlas.html <데이터 폴더>'); process.exit(2); }
 let js = fs.readFileSync(htmlPath, 'utf8').match(/<script>\n([\s\S]*)<\/script>/)[1];
-js = js.replace(/\n\}\)\(\);\s*$/, `\nglobalThis.__T = {cam, state, load, runScenario, runFreeSearch, selectUnit, runImpact, fitAll, search, draw, clearAll, showAbnormal, showTrend, trendPick, trendGrid, responseExits, show, checkChanges, get RT(){return RT}, get TREND(){return TREND}, get CHG(){return CHG},
+js = js.replace(/\n\}\)\(\);\s*$/, `\nglobalThis.__T = {cam, state, load, runScenario, runFreeSearch, selectUnit, runImpact, fitAll, search, draw, clearAll, showAbnormal, showTrend, trendPick, trendGrid, responseExits, mergeExits, brk, titleBox, show, checkChanges, get RT(){return RT}, get TREND(){return TREND}, get CHG(){return CHG},
   get SCENARIOS(){return SCENARIOS}, get NOTES(){return NOTES}, get UNITS(){return UNITS}, get EDGES(){return EDGES}, get SYSL(){return SYSL}, get MODS(){return MODS},
   get WORLD(){return WORLD}, get fitZ(){return fitZ}, get vis(){return vis}, get SYSE(){return SYSE}, trunkLabel, bez};\n})();`);
 const ctxStub = () => new Proxy({}, { get(t, k){ if (k in t) return t[k]; if (k === 'measureText') return s => ({width: String(s).length*6});
@@ -58,6 +58,15 @@ eval(js);
   // 응답 코드: 코드에서 찾은 자리(정적)와 접속 로그에서 온 실측
   const sites = T.UNITS.reduce((a,u) => a + u.m.reduce((b,m) => b + (m.st ? m.st.length : 0), 0), 0);
   const routes = []; for (const u of T.UNITS) u.m.forEach((m,mi) => { if (m.route) routes.push([u, mi]); });
+  // 화면 글 다듬기: 같은 응답 코드 줄 묶기 · 줄 바꿀 자리 · 시스템 제목이 모듈 이름표 위에 들어가는가 (어느 데이터로 돌려도 같은 답이 나와야 하는 순수 함수들)
+  { const mg = T.mergeExits([{u:0, mi:0, code:400, line:31, guess:1, msg:'', via:''}, {u:0, mi:0, code:400, line:36, guess:1, msg:'', via:''}, {u:0, mi:0, code:400, line:36, guess:1, msg:'', via:''},
+      {u:0, mi:0, code:400, line:40, guess:1, msg:'다른 문구', via:''}, {u:0, mi:1, code:400, line:9, guess:1, msg:'', via:''}, {u:0, mi:0, code:404, line:50, guess:0, msg:'', via:''}]);
+    if (mg.length !== 4 || mg[0].lines.join() !== '31,36') throw new Error('응답 코드 묶기가 틀렸다: ' + JSON.stringify(mg.map(x => [x.mi, x.code, x.lines])));
+    const b = T.brk('TB_PARCEL_PICKUP.LOCKER_CODE'), c = T.brk('pickupDate <b>&amp;'), sel = T.brk('load:done:');
+    if (b !== 'TB_<wbr>PARCEL_<wbr>PICKUP.<wbr>LOCKER_<wbr>CODE' || c !== 'pickup<wbr>Date &lt;b&gt;&amp;amp;' || sel !== 'load:<wbr>done:') throw new Error('줄 바꿀 자리가 틀렸다: ' + [b, c, sel].join(' | '));
+    const over = []; for (let z = 0.02; z < 1.2; z *= 1.07) for (const s of T.SYSL){ const r = T.titleBox(s, z); if (r && r.bottom > r.limit + 0.5) over.push(s.id + '@' + z.toFixed(3)); }
+    if (over.length) throw new Error('시스템 제목이 모듈 이름표의 줄을 넘는다: ' + over.slice(0, 5).join(', '));
+    console.log('글 다듬기: 응답 코드 묶기 · 줄 바꿀 자리 · 제목 자리 확인'); }
   const withExit = routes.filter(([u,mi]) => T.responseExits(u.i, mi).some(x => x.code >= 400));
   console.log(`응답 코드 자리 ${sites}곳 · API ${routes.length}개 중 오류 응답 경로가 잡힌 것 ${withExit.length}개`);
   for (const [u,mi] of withExit.slice(0, 40)){ T.selectUnit(u.i, mi, false); for (const z of [0.1, 0.5, 1.2]){ T.cam.z = z; T.cam.x = u.x; T.cam.y = u.y; T.draw(clock += 16); } }
