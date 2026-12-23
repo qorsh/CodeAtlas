@@ -175,8 +175,8 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--holo);outline-o
 .minimap{grid-area:3/1;align-self:end;width:216px;padding:6px}
 .minimap canvas{display:block;width:204px;height:128px;cursor:crosshair}
 .legend{grid-area:3/2;align-self:end;justify-self:center;display:flex;gap:4px;padding:5px;max-width:100%;overflow-x:auto}
-.lg{display:flex;align-items:center;gap:7px;padding:5px 9px;font:500 11px var(--font-body);color:var(--ink-dim);white-space:nowrap;border:1px solid transparent}
-.lg i{width:16px;height:2px;background:var(--c);flex:none}
+.lg{display:flex;align-items:center;gap:6px;padding:5px 6px;font:500 11px var(--font-body);color:var(--ink-dim);white-space:nowrap;border:1px solid transparent}
+.lg i{width:14px;height:2px;background:var(--c);flex:none}
 .lg[aria-pressed="false"]{opacity:.38}
 .lg:hover{border-color:var(--line)}
 .status{grid-area:3/3;align-self:end;justify-self:end;padding:7px 11px;font:400 10.5px/1.5 var(--font-mono);color:var(--ink-dim);text-align:right;font-variant-numeric:tabular-nums;max-width:100%}
@@ -386,7 +386,7 @@ const KIND = {view:['VIEW','화면',0,'#8BEBFF'],page:['PAGE','웹 화면',0,'#8
   model:['MODEL','데이터 모델',4,'#5E9FB8'],config:['CONFIG','설정·규칙',4,'#5E9FB8'],util:['UTIL','유틸',4,'#5E9FB8'],module:['MODULE','모듈 조립',5,'#5E9FB8'],
   table:['TABLE','DB 테이블',0,'#D7A6FF'],enum:['ENUM','DB 열거형',1,'#9E86C9'],external:['SVC','외부·기기 서비스',0,'#5EEAD4'],infra:['INFRA','웹서버·WAS',0,'#C8D98A']};
 const INFRA = {web:'웹서버', was:'WAS', gw:'게이트웨이·L4'}, INFRAC = '#C8D98A', ENVS = ['', '운영', '검증', '개발', 'DR'];
-const EK = {use:{c:'#5AD7FF',ko:'코드 참조'},http:{c:'#FFD166',ko:'API 호출'},db:{c:'#D7A6FF',ko:'DB'},svc:{c:'#5EEAD4',ko:'외부·기기 서비스'},mirror:{c:'#E8F4FF',ko:'플랫폼 간 대응 구현'},msg:{c:'#FF9EC4',ko:'메시지·이벤트'}};
+const EK = {use:{c:'#5AD7FF',ko:'코드 참조'},http:{c:'#FFD166',ko:'API 호출'},db:{c:'#D7A6FF',ko:'DB'},svc:{c:'#5EEAD4',ko:'외부·기기 서비스'},mirror:{c:'#E8F4FF',ko:'플랫폼 간 대응 구현'},msg:{c:'#FF9EC4',ko:'메시지·이벤트'}, nav:{c:'#9BE564',ko:'화면 전환'}};
 const egroup = k => k==='ext' ? 'use' : k==='rel' ? 'db' : k;
 const FD = '"Chakra Petch","IBM Plex Sans KR",sans-serif', FM = '"JetBrains Mono",ui-monospace,Menlo,monospace', FB = '"IBM Plex Sans KR",system-ui,sans-serif';
 const TRACE = '#FF8A3D', HOLO = '#5AD7FF', RED = '#FF3B4E', OKC = '#6CF0C6', CUTC = '#FFB454';
@@ -409,7 +409,7 @@ let zMin = 0.01, zMax = 3.2, fitZ = 0.05, Z_SYS = 0.08;
 let META, UNITS = [], EDGES = [], SYS = {}, SYSL = [], MODS = [], MODE = [], SYSE = [], ADJ = [];
 let WORLD = {x0:0,y0:0,x1:1,y1:1};
 const byId = new Map();
-const show = {use:true, http:true, db:true, svc:true, mirror:true, msg:true, rt:true};
+const show = {use:true, http:true, db:true, svc:true, mirror:true, msg:true, nav:true, rt:true};
 const state = {sel:null, trace:null, hits:null, impact:null, cap:null, inst:null, trend:null, hover:null, edge:null, hoverEdge:null, walk:null, min:false, nav:false, arrange:false, resetArm:false};
 let focus = null, dirty = true, anim = null, inertia = null, zoomTarget = null, drawMs = 0, vis = [];
 const AI = {fn:null, state:'wait', ctl:null, timer:null, notes:{}, hist:[], noteBusy:null, noteErr:null, index:null, local:false, max:Infinity};
@@ -453,7 +453,9 @@ function prepare(recs){
   for (const u of UNITS) u.m.forEach((m,mi) => {
     (m.c||[]).forEach(([t,tm]) => UNITS[t].m[tm] && UNITS[t].m[tm].callers.push([u.i,mi]));
     (m.h||[]).forEach(([t,tm]) => UNITS[t].m[tm] && UNITS[t].m[tm].callers.push([u.i,mi,1]));
+    for (const x of m.nav || []) if (UNITS[x[0]]) (UNITS[x[0]].navIn = UNITS[x[0]].navIn || []).push([u.i, mi, ...x.slice(1)]);      // 이 화면을 여는 메서드
   });
+  for (const u of UNITS) for (const x of u.nav || []) if (UNITS[x[0]]) (UNITS[x[0]].navIn = UNITS[x[0]].navIn || []).push([u.i, null, ...x.slice(1)]);
   for (const u of UNITS){
     for (const m of u.m){ m.open = !!m.route && !m.callers.some(c => c[2]); if (m.lit) m.xl = m.lit.join('\n').toLowerCase(); }
     let sl = u.id.replace(/[^A-Za-z0-9]+/g,'-').replace(/^-+|-+$/g,''); if (!/-[A-Za-z0-9]/.test(sl) || bySlug.has(sl)) sl = 'u-' + u.i;
@@ -512,7 +514,41 @@ function packColumns(items, aspect, gx, gy){
   best.arr.forEach((c,ci) => { let y = 0; for (const it of c){ it.x = x; it.y = y; y += it.h+gy; } x += best.widths[ci]+gx; });
   return best;
 }
-function cardH(u){ const n = u.m.length; return n ? CH + Math.min(n,MAXM)*MR + (n>MAXM?MR:0) + 10 : 34; }
+function cardH(u){ const n = u.m.length, k = u.rows ? u.rows.length : Math.min(n, MAXM); return n ? CH + k*MR + (n>k?MR:0) + 10 : 34; }
+/* 카드에 적을 메서드. 평소에는 앞에서 MAXM 개지만, 흐름에 걸리거나 고른 메서드가 그 뒤에 있으면 가려지지 않게 한다:
+     strong  고른 메서드와 그 호출 상대, 추적의 단계, 검색 · 선택한 선에 걸린 메서드 → 상한과 상관없이 모두 적는다(넘치면 그동안만 카드가 길어진다)
+     soft    400 가능 · 비정상 응답 · 로그의 오류로 붉게 칠한 메서드 → 앞자리를 먼저 차지한다. 카드의 길이는 그대로다
+   u.rows 는 적을 메서드의 번호(코드 순서), 상한 안에 다 들어가는 카드는 null 이다. */
+let tallUnits = [];
+function computeRows(){
+  const want = new Map(), add = (ui, mi) => { if (ui == null || mi == null || !UNITS[ui] || UNITS[ui].m.length <= MAXM || !UNITS[ui].m[mi]) return; let s = want.get(ui); if (!s) want.set(ui, s = new Set()); s.add(mi); };
+  const between = (a, b) => a.m.forEach((m, mi) => { for (const [t, tm] of m.c || []) if (t === b.i){ add(a.i, mi); add(t, tm); } for (const [t, tm] of m.h || []) if (t === b.i){ add(a.i, mi); add(t, tm); } if ((m.db || []).some(([t]) => t === b.i) || (m.nav || []).some(([t]) => t === b.i)) add(a.i, mi); });
+  const S = state.sel;
+  if (state.trace) for (const st of state.trace.steps) add(st.ui, st.mi);
+  if (state.hits) for (const h of state.hits.list) add(h.u, h.m);
+  if (state.cap && RT && RT.steps) for (const s of RT.steps) add(s.u, s.mi);
+  if (state.edge != null && !S && EDGES[state.edge]) between(UNITS[EDGES[state.edge].s], UNITS[EDGES[state.edge].t]);
+  if (S && S.m != null && UNITS[S.u].m[S.m]){
+    const m = UNITS[S.u].m[S.m]; add(S.u, S.m);
+    for (const [t, tm] of [...(m.c || []), ...(m.h || []), ...m.callers]) add(t, tm);
+    for (const w of m.warn || []) add(w.to[0], w.to[1]);
+    for (const r of m.risk || []) add(r[0], r[1]);
+    for (const x of selExits()) add(x.u, x.mi);
+  }
+  // 유닛만 골랐을 때: 그 유닛과 이웃에서 서로 부르는 메서드를 앞자리에 둔다(이웃이 많을 수 있어 카드를 늘리지는 않는다)
+  const near = new Map(), tie = (ui, mi) => { let s = near.get(ui); if (!s) near.set(ui, s = new Set()); s.add(mi); };
+  if (S && S.m == null && !state.trace && !state.hits) UNITS[S.u].m.forEach((m, mi) => { for (const [t, tm] of [...(m.c || []), ...(m.h || []), ...m.callers]) if (t !== S.u){ tie(S.u, mi); tie(t, tm); } });
+  const old = tallUnits; tallUnits = [];
+  for (const u of UNITS){
+    if (u.m.length <= MAXM) continue;
+    const keep = new Set(want.get(u.i) || []), hard = keep.size, soft = near.get(u.i), fill = f => { for (let i = 0; i < u.m.length && keep.size < MAXM; i++) if (f(u.m[i], i)) keep.add(i); };
+    fill(m => m.warn || (show.rt && ((m.rt && m.rt.bad) || (m.lg && m.lg.err)))); if (soft) fill((m, i) => soft.has(i)); fill(() => true);
+    u.rows = [...keep].sort((a, b) => a - b); u.tall = hard > MAXM;
+    if (u.tall) tallUnits.push(u);
+  }
+  for (const u of new Set([...old, ...tallUnits])){ const h = cardH(u); if (u.h !== h){ u.h = h; for (const e of u.out) e.geo = null; for (const e of u.in) e.geo = null; } }
+}
+const rowsOf = u => u.rows || u.m.map((_, i) => i);
 
 function layout(){
   for (const m of MODS){
@@ -789,7 +825,7 @@ function draw(now){
     }
   }
   if (aModEdge > 0.02){
-    for (const g of ['use','mirror','svc','db','msg','http']){
+    for (const g of ['use','mirror','svc','nav','db','msg','http']){
       if (!show[g]) continue;
       ctx.beginPath(); let n = 0;
       for (const e of MODE){ if (e.g !== g || !(inView(e.a) || inView(e.b))) continue; pathCurve(e.geo); n++; }
@@ -842,6 +878,7 @@ function draw(now){
     for (const e of bright){ const p = bez(e.geo, (now*0.00045 + (e.i%17)/17) % 1); ctx.beginPath(); ctx.arc(p[0], p[1], 2.1*px1, 0, TAU); ctx.fill(); }
   }
 
+  if (tallUnits.length) vis.sort((a, b) => (a.tall ? 1 : 0) - (b.tall ? 1 : 0));      // 길어진 카드는 아래 카드를 덮는다: 나중에 그린다
   // 카드
   if (aCard < 0.98 && z*CW < 1.5){
     // 유닛이 1~2픽셀보다 작아지면 모듈 덩어리로
@@ -859,11 +896,12 @@ function draw(now){
   if (aCard > 0.02){
     const sel = state.sel ? state.sel.u : -1;
     const nameWorld = z*17 >= 9.5 ? 17 : 0, showSub = z >= 0.72;   // 읽을 수 없는 크기의 글자는 그리지 않는다
+    const drawCards = vis => {
     for (const u of vis){
       const hot = !focus || focus.units.has(u.i), col = KIND[u.kind][3];
       ctx.globalAlpha = aCard*(hot ? 1 : dimAll);
       ctx.beginPath(); chamfer(u.x, u.y, u.w, u.h, 10);
-      ctx.fillStyle = u.i === sel ? 'rgba(20,66,94,.96)' : 'rgba(6,24,37,.9)'; ctx.fill();
+      ctx.fillStyle = u.tall ? (u.i === sel ? '#14425E' : '#061825') : u.i === sel ? 'rgba(20,66,94,.96)' : 'rgba(6,24,37,.9)'; ctx.fill();
       ctx.strokeStyle = rgba(col, u.i === sel ? 1 : 0.5 + Math.min(0.4, u.deg*0.012)); ctx.lineWidth = (u.i === sel ? 2 : 1)*px1; ctx.stroke();
     }
     // 부르는 곳 없는 API: 카드 왼쪽에 끊긴 선(주황 점선 + 빈 동그라미)과 개수. 요청을 처리하는 곳은 있는데 들어오는 연결을 찾지 못했다는 뜻이다
@@ -906,7 +944,7 @@ function draw(now){
     if (aMem < 0.98 && z >= 0.2){
       for (const pass of [true, false]){
         ctx.beginPath();
-        for (const u of vis){ if ((!focus || focus.units.has(u.i)) !== pass) continue; const n = Math.min(u.m.length, MAXM); for (let i = 0; i < n; i++){ const y = u.y + CH + i*MR + 6; ctx.rect(u.x+12, y, Math.min(u.w-60, 34 + u.m[i].n.length*6.2), 3.2); } }
+        for (const u of vis){ if ((!focus || focus.units.has(u.i)) !== pass) continue; const R = rowsOf(u); for (let k = 0; k < R.length; k++){ const y = u.y + CH + k*MR + 6; ctx.rect(u.x+12, y, Math.min(u.w-60, 34 + u.m[R[k]].n.length*6.2), 3.2); } }
         ctx.fillStyle = rgba('#5AD7FF', 0.22*(1-aMem)*aCard*(pass ? 1 : dimAll)); ctx.fill();
       }
     }
@@ -918,9 +956,9 @@ function draw(now){
         const hot = !focus || focus.units.has(u.i);
         ctx.globalAlpha = aMem*(hot ? 1 : dimAll);
         ctx.beginPath(); ctx.moveTo(u.x+8, u.y+CH); ctx.lineTo(u.x+u.w-8, u.y+CH); ctx.strokeStyle = rgba('#5AD7FF',0.22); ctx.lineWidth = px1; ctx.stroke();
-        const n = Math.min(u.m.length, MAXM);
-        for (let i = 0; i < n; i++){
-          const m = u.m[i], y = u.y + CH + i*MR;
+        const R = rowsOf(u), n = R.length;
+        for (let k = 0; k < n; k++){
+          const i = R[k], m = u.m[i], y = u.y + CH + k*MR;
           const on = sm && sm.u === u.i && sm.m === i, tr = u.tstep && u.tstep.has(i);
           if (on || tr){ ctx.fillStyle = rgba(TRACE, on ? 0.32 : 0.2); ctx.fillRect(u.x+3, y+2, u.w-6, MR-1); }
           const hotLg = show.rt && LG && m.lg ? m.lg : null, hotRt = (rtOn && m.rt && m.rt.bad) || (hotLg && hotLg.err);
@@ -934,9 +972,11 @@ function draw(now){
           ctx.fillText(right, u.x+u.w-10, y+12.5); ctx.textAlign = 'left';
           if (m.route){ ctx.beginPath(); ctx.moveTo(u.x-9, y+4); ctx.lineTo(u.x-1, y+8.5); ctx.lineTo(u.x-9, y+13); ctx.closePath(); if (m.open){ ctx.strokeStyle = CUTC; ctx.lineWidth = 1.2*px1; ctx.stroke(); ctx.beginPath(); ctx.setLineDash([3, 3]); ctx.moveTo(u.x-36, y+8.5); ctx.lineTo(u.x-11, y+8.5); ctx.stroke(); ctx.setLineDash([]); ctx.beginPath(); ctx.arc(u.x-40, y+8.5, 3, 0, TAU); ctx.stroke(); } else { ctx.fillStyle = '#FFD166'; ctx.fill(); } }
         }
-        if (u.m.length > MAXM){ ctx.fillStyle = '#4F7F95'; ctx.fillText(`+ ${u.m.length-MAXM}개 더 · 클릭하면 전체`, u.x+12, u.y+CH+n*MR+12.5); }
+        if (u.m.length > n){ ctx.fillStyle = '#4F7F95'; ctx.fillText(`+ ${u.m.length-n}개 더 · 클릭하면 전체`, u.x+12, u.y+CH+n*MR+12.5); }
       }
     }
+    };
+    if (tallUnits.length){ drawCards(vis.filter(u => !u.tall)); drawCards(vis.filter(u => u.tall)); } else drawCards(vis);
     ctx.globalAlpha = 1;
     // 선택한 메서드의 호출선
     if (state.sel && state.sel.m != null) drawMemberWires(px1, now);
@@ -1046,7 +1086,7 @@ function drawAlarms(now, pulse){
   }
   if (LG && show.rt) for (const u of LG.units) if (!(RT && u.rt && u.rt.bad)) neon(SX(u.x), SY(u.y), u.w*z, u.h*z, `${u.name} · ${lgTag(u)}`, u.lg.err ? RED : AMBER);      // 앱 로그에 오류가 남은 유닛(실측으로 이미 표시한 것은 그 이름표에 붙였다)
   if (state.sel && state.sel.m != null) for (const x of selExits()){
-    const u = UNITS[x.u], rows = z >= 0.74 && x.mi < MAXM; if (!rows && x.u === state.sel.u) continue;
+    const u = UNITS[x.u], rows = z >= 0.74 && rowsOf(u).includes(x.mi); if (!rows && x.u === state.sel.u) continue;
     const r = rows ? memberRect(u, x.mi) : u; neon(SX(r.x), SY(r.y), r.w*z, r.h*z, rows || x.u === state.sel.u ? '' : `${x.code} ${u.name}`);
   }
   if (!labels.length) return;
@@ -1060,13 +1100,14 @@ function drawAlarms(now, pulse){
   }
   ctx.textBaseline = 'alphabetic';
 }
-function memberRect(u, mi){ return mi != null && mi < Math.min(u.m.length, MAXM) ? {x:u.x, y:u.y+CH+mi*MR+1, w:u.w, h:MR-1} : u; }
+function memberRect(u, mi){ const k = mi == null ? -1 : rowsOf(u).indexOf(mi); return k >= 0 ? {x:u.x, y:u.y+CH+k*MR+1, w:u.w, h:MR-1} : u; }
 function drawMemberWires(px1, now){
   const u = UNITS[state.sel.u], m = u.m[state.sel.m]; if (!m) return;
   const src = memberRect(u, state.sel.m), wires = [];
   for (const [t,tm] of m.c||[]) if (t !== u.i) wires.push([src, memberRect(UNITS[t],tm), HOLO]);   // 같은 카드 안의 호출은 선으로 그리지 않는다
   for (const [t,tm] of m.h||[]) wires.push([src, memberRect(UNITS[t],tm), EK.http.c]);
   for (const [t] of m.db||[]) wires.push([src, UNITS[t], EK.db.c]);
+  for (const [t] of m.nav||[]) if (t !== u.i) wires.push([src, UNITS[t], EK.nav.c]);
   for (const [c,cm,h] of m.callers) if (c !== u.i) wires.push([memberRect(UNITS[c],cm), src, h ? EK.http.c : '#9FE6FF']);
   for (const [a,b,col] of wires){
     const g = geom(a,b);
@@ -1169,6 +1210,7 @@ function computeFocus(){
   else if (state.trend && state.trend.focus) focus = state.trend.focus;          // 추이: 달라진 곳, 또는 고른 시각에 오류가 난 곳
   else focus = null;
   if (focus) for (const i of focus.units) UNITS[i].module.hot = true;
+  computeRows();
   renderWalk(); invalidate();
 }
 
@@ -1794,6 +1836,7 @@ function renderInspector(){
       <p class="note" style="margin-top:6px">같은 경로가 여러 서버에 있습니다. ${API.ok ? '설정에서 이 시스템이 부르는 서버를 정하면 다음 분석부터 이어집니다.' : '작업 공간 설정의 link.calls 에 이 시스템이 부르는 서버를 적으면 이어집니다.'}</p>${API.ok ? `<div class="acts" style="margin-top:8px"><button class="act" data-act="cfg">설정 열기</button></div>` : ''}</section>` : ''}
     ${inUse.length ? `<section><h3>여기로 들어오는 곳 <em>${inUse.length}</em></h3>${chipList(inUse, e => e.s, u)}</section>` : ''}
     ${outUse.length ? `<section><h3>여기서 나가는 곳 <em>${outUse.length}</em></h3>${chipList(outUse, e => e.t, u)}</section>` : ''}
+    ${u.nav || u.navIn ? `<section><h3>화면 전환 <em>스토리보드</em></h3><div class="xlink">${(u.nav || []).map(([t, id, k, f]) => navRow(t, null, '단추에서', id, k, f)).join('')}${u.m.flatMap((m, mi) => (m.nav || []).map(([t, id, k, f]) => `<button class="xrow" data-u="${t}" style="--c:${EK.nav.c}"><span class="k">여는 화면</span><span class="n">${esc(UNITS[t].name)}<span class="r">${esc([m.n, id, NAVK[k] || k].join(' · '))}</span></span></button>`)).join('')}${(u.navIn || []).slice(0, 20).map(([a, mi, id, k, f]) => navRow(a, mi, '여는 곳', id, k, f)).join('')}</div></section>` : ''}
     ${u.m.length ? `<section><h3>${u.kind === 'table' || u.kind === 'enum' ? '필드' : u.kind === 'infra' ? '주소(인스턴스)' + (u.m.some(m => m.route) ? ' · 받는 요청' : '') : '메서드'} <em>${u.m.length}</em></h3><div class="mlist">${u.m.map((m,i) => `<button class="mrow${sm === i ? ' on' : ''}" data-m="${i}"><span class="dot" style="background:${m.rt && m.rt.bad || m.warn || (m.st && m.st.some(c => c[0] >= 400)) ? RED : m.route || m.h ? EK.http.c : m.db ? EK.db.c : 'transparent'}"></span><span class="n">${esc(m.k === 'field' || m.k === 'inst' ? m.s : m.n)}</span><span class="l">${m.rt && m.rt.bad && RT ? `<b>${esc(badText(m.rt, RT.from))}</b> ` : ''}${m.route ? esc(m.route) : m.k === 'field' || m.k === 'inst' ? '' : 'L' + m.l + (m.e > m.l ? '–' + m.e : '')}</span></button>${sm === i ? memberDetail(u, m) : ''}`).join('')}</div></section>` : ''}
     ${u.nested ? `<section><h3>안에 든 타입</h3><p class="path">${u.nested.map(esc).join(' · ')}</p></section>` : ''}
     ${u.tests ? `<section><h3>관련 테스트</h3><p class="path">${u.tests.map(esc).join('<br>')}</p></section>` : ''}
@@ -1852,13 +1895,15 @@ function copyText(text){
 }
 /* 데이터 흐름: 매퍼 SQL · 보내는 값 → 받는 필드 → 컬럼 · 400 가능 (분석이 이름으로 맞춘 것. 실제 값은 없다) */
 const FOP = {w:'쓰기', r:'읽기', k:'조건'};
-const UI_KIND = {button:'단추', barButtonItem:'막대 단추', switch:'스위치', segmentedControl:'구간 선택', slider:'슬라이더', textField:'입력 칸', stepper:'스테퍼', datePicker:'날짜 선택', tapGestureRecognizer:'탭', longPressGestureRecognizer:'길게 누르기', swipeGestureRecognizer:'쓸기', panGestureRecognizer:'끌기', pageControl:'쪽 표시', refreshControl:'당겨서 새로 고침'};
+const UI_KIND = {button:'단추', barButtonItem:'막대 단추', switch:'스위치', segmentedControl:'구간 선택', slider:'슬라이더', textField:'입력 칸', stepper:'스테퍼', datePicker:'날짜 선택', tapGestureRecognizer:'탭', longPressGestureRecognizer:'길게 누르기', swipeGestureRecognizer:'쓸기', panGestureRecognizer:'끌기', pageControl:'쪽 표시', refreshControl:'당겨서 새로 고침',
+  Button:'단추', MaterialButton:'단추', AppCompatButton:'단추', ImageButton:'그림 단추', FloatingActionButton:'떠 있는 단추', TextView:'글', ImageView:'그림', CheckBox:'체크 상자', RadioButton:'라디오 단추', Switch:'스위치', SwitchCompat:'스위치', ToggleButton:'토글',
+  LinearLayout:'묶음', RelativeLayout:'묶음', FrameLayout:'묶음', ConstraintLayout:'묶음', CardView:'카드', ListView:'목록', item:'메뉴', view:'뷰'};
 const colsText = cs => cs.map(([t, c, op, g]) => `${t}.${c}${op === 'w' ? '' : ' (' + FOP[op] + ')'}${g ? ' (이름만 같음)' : ''}`).join(', ');
 function dataBlocks(u, m){
   const out = [];
   for (const w of m.warn || []){ const t = UNITS[w.to[0]], tm = t.m[w.to[1]];
     out.push(`<div><h3 style="color:${RED}">400 가능 <em>서버가 필수로 보는 값을 채우지 않고 보냅니다</em></h3><div class="xlink"><button class="xrow" data-u="${w.to[0]}" data-um="${w.to[1]}" style="--c:${RED}"><span class="k">400 가능</span><span class="n">${esc(w.route)} · 빠진 값 ${w.miss.map(esc).join(', ')}<span class="r">${esc(SYS[t.sys].name)} · ${esc(t.name)}.${esc(tm.n)} · 검사 ${w.by.map(esc).join(', ')}</span></span></button></div></div>`); }
-  for (const x of m.send || []) out.push(`<div><h3>보내는 값 → 받는 필드 → 컬럼 <em>${esc(x.route)}${x.t ? ' · ' + esc(x.t) : ''}</em></h3><table class="ftab"><tr><th>보내는 값</th><th>받는 필드</th><th>컬럼</th></tr>${x.rows.map(([f, sent, got, req, cols]) => `<tr${req && !sent ? ' class="bad"' : ''}><td>${sent ? brk(f) : '—'}</td><td>${got ? brk(f) : '—'}${req ? ` <b title="${esc(req)} 에서 검사">필수</b>` : ''}</td><td>${cols.length ? brk(colsText(cols)) : '—'}</td></tr>`).join('')}</table>${x.srv && x.srv.length ? `<p class="note">서버가 채우는 필드: ${x.srv.map(esc).join(', ')}</p>` : ''}</div>`);
+  for (const x of m.send || []) out.push(`<div><h3>보내는 값 → 받는 필드 → 컬럼 <em>${esc(x.route)}${x.t ? ' · ' + esc(x.t) : ''}</em></h3><table class="ftab"><tr><th>보내는 값</th><th>받는 필드</th><th>컬럼</th></tr>${x.rows.map(([f, sent, got, req, cols]) => `<tr${req && !sent ? ' class="bad"' : ''}><td>${sent ? brk(f) : '—'}</td><td>${got ? brk(f) : '—'}${req ? ` <b title="${esc(req)} 에서 검사">필수</b>` : ''}</td><td>${cols.length ? brk(colsText(cols)) : '—'}</td></tr>`).join('')}</table>${x.srv && x.srv.length ? `<p class="note">서버가 채우는 필드: ${x.srv.map(esc).join(', ')}</p>` : ''}${x.unset && x.unset.length ? `<p class="note">선언만 있고 채우는 곳이 없는 필드: ${x.unset.map(esc).join(', ')}</p>` : ''}</div>`);
   if (m.flow){ const f = m.flow, req = new Map(f.req.map(r => [r[0], r])), cols = {};
     for (const [fd, tab, col, op, via, sid, guess] of f.cols) (cols[fd] = cols[fd] || []).push([tab, col + (via ? ` ← ${via}` : '') + (guess ? ' (이름만 같음)' : ''), op]);
     out.push(`<div><h3>받는 값 → 컬럼 <em>${f.how === 'body' ? '본문' : f.how === 'model' ? '쿼리 · 폼' : '요청 인자'}${f.t ? ' · ' + esc(f.t) : ''}</em></h3><table class="ftab"><tr><th>필드</th><th>필수 검사</th><th>컬럼</th></tr>${f.f.filter(x => req.has(x) || cols[x]).map(x => `<tr><td>${brk(x)}</td><td>${req.has(x) ? `<b>${brk(req.get(x)[1])}</b>${req.get(x)[2] ? ' L' + req.get(x)[2] : ''}` : ''}</td><td>${cols[x] ? brk(colsText(cols[x])) : '—'}</td></tr>`).join('')}</table>${f.f.some(x => !req.has(x) && !cols[x]) ? `<p class="note">컬럼에 닿지 않는 필드 ${f.f.filter(x => !req.has(x) && !cols[x]).length}개: ${f.f.filter(x => !req.has(x) && !cols[x]).slice(0, 12).map(esc).join(', ')}</p>` : ''}${f.srv.length ? `<p class="note">서버가 채우는 필드: ${f.srv.map(esc).join(', ')}</p>` : ''}</div>`); }
@@ -1866,6 +1911,8 @@ function dataBlocks(u, m){
   if (m.sql) out.push(`<div><h3>SQL 문장 <em>매퍼 · 컬럼 ↔ 필드</em></h3>${m.sql.map(([id, file, line, tag, tabs, cols]) => `<p class="path">${esc(id.split('.').slice(-2).join('.'))} · ${esc(tag)} · ${tabs.map(([t, op]) => esc(t) + ' ' + FOP[op]).join(', ')}${API.ok && u.file ? `<button class="mini-act open-src" data-act="open-src" data-ou="${u.i}" data-line="${line}" data-file="${esc(file)}" title="${OPEN_TIP}">L${line} 열기</button>` : ''}</p>${cols.length ? `<table class="ftab sqlt"><tr><th>컬럼</th><th>필드</th><th></th></tr>${cols.map(([c, f, op, t]) => `<tr><td>${brk(c ? (t ? t + '.' : '') + c : '(식)')}</td><td>${brk(f || '(식)')}</td><td>${FOP[op] || ''}</td></tr>`).join('')}</table>` : ''}`).join('')}</div>`);
   return out.join('');
 }
+const NAVK = {show:'show', push:'push', modal:'modal', presentation:'present', presentModally:'present', showDetail:'show detail', popoverPresentation:'popover', embed:'안에 넣기', open:'화면 만들어 열기'};
+const navRow = (t, tm, lab, id, k, f) => `<button class="xrow" data-u="${t}"${tm != null ? ` data-um="${tm}"` : ''} style="--c:${EK.nav.c}"><span class="k">${lab}</span><span class="n">${esc(UNITS[t].name)}${tm != null ? '.' + esc(UNITS[t].m[tm].n) : ''}<span class="r">${[id, NAVK[k] || k, f].filter(Boolean).map(esc).join(' · ')}</span></span></button>`;
 function memberDetail(u, m){
   const ref = ([t,tm]) => `<button class="chip" data-u="${t}" data-um="${tm}"><i style="--c:${KIND[UNITS[t].kind][3]}"></i><span>${esc(UNITS[t].name)}.${esc(UNITS[t].m[tm].n)}</span>${UNITS[t].sys !== u.sys ? `<small>${esc(SYS[UNITS[t].sys].name)}</small>` : ''}</button>`;
   const calls = (m.c||[]).map(ref).join(''), http = (m.h||[]).map(([t,tm,lab]) => `<button class="xrow" data-u="${t}" data-um="${tm}" style="--c:${EK.http.c}"><span class="k">API</span><span class="n">→ ${esc(lab)}<span class="r">${esc(SYS[UNITS[t].sys].name)} · ${esc(UNITS[t].name)}.${esc(UNITS[t].m[tm].n)}</span></span></button>`).join('');
@@ -1878,7 +1925,8 @@ function memberDetail(u, m){
       return `<${s ? `button data-sys="${esc(s.id)}"` : 'div'} class="xrow srow" style="--c:${s ? s.color : '#A9B7C6'}"><span class="k">부른 쪽</span><span class="n">${s ? esc(s.name) : '가리지 못한 요청'}${inCode ? '' : `<span class="r">코드에서는 이 호출을 찾지 못했습니다</span>`}<span class="r codes">${codeChips(b.codes, RT.from)}</span></span></${s ? 'button' : 'div'}>`; }).join('')}</div>` : ''}${m.rt.at ? `<div class="xlink" style="margin-top:6px">${m.rt.at.map(a => `<div class="xrow" style="--c:${a.bad ? RED : OKC}"><span class="k">받은 주소</span><span class="n">${esc(instLabel(a))}<span class="r codes">${codeChips(a.codes, RT.from)}${a.p95 ? `<span class="code">p95 ${a.p95}ms</span>` : ''}</span></span></div>`).join('')}</div>` : ''}</div>` : '';
   return `<div class="mdetail"><code>${brk(m.s)}${openBtn(u, m.l || u.line, `L${m.l || u.line} 열기`)}</code>${m.d ? `<p class="src">${esc(m.d)}</p>` : ''}
     ${m.lit ? `<div class="lits">${m.lit.map(t => `<span class="lit">${esc(t)}</span>`).join('')}</div>` : ''}
-    ${m.ui ? `<div><h3>화면에서 부르는 곳 <em>화면 파일의 동작 연결</em></h3><div class="xlink">${m.ui.map(([k, t, e, f]) => `<div class="xrow" style="--c:${EK.svc.c}"><span class="k">${esc(UI_KIND[k] || k)}</span><span class="n">${t ? esc(t) : '(글 없음)'}<span class="r">${[e, f].filter(Boolean).map(esc).join(' · ')}</span></span></div>`).join('')}</div></div>` : ''}
+    ${m.ui ? `<div><h3>화면에서 부르는 곳 <em>화면 파일 · 코드의 리스너</em></h3><div class="xlink">${m.ui.map(([k, t, e, f]) => `<div class="xrow" style="--c:${EK.svc.c}"><span class="k">${esc(UI_KIND[k] || k)}</span><span class="n">${t ? esc(t) : '(글 없음)'}<span class="r">${[e, f].filter(Boolean).map(esc).join(' · ')}</span></span></div>`).join('')}</div></div>` : ''}
+    ${m.nav ? `<div><h3>여는 화면 <em>화면 전환</em></h3><div class="xlink">${m.nav.map(([t, id, k, f]) => navRow(t, null, '여는 화면', id, k, f)).join('')}</div></div>` : ''}
     ${m.open ? `<p class="note">분석 범위 안에는 이 API를 부르는 곳이 없습니다(열린 접점). 브라우저나 아직 분석하지 않은 다른 시스템이 호출자일 수 있고, 그 저장소를 분석하면 여기에 이어집니다.</p>` : ''}
     ${http ? `<div class="xlink">${http}</div>` : ''}
     ${dataBlocks(u, m)}
@@ -1887,7 +1935,7 @@ function memberDetail(u, m){
     ${db ? `<div><h3>건드리는 테이블</h3><div class="chips">${db}</div></div>` : ''}
     ${rtm}${lgMethodBlock(m, u)}${valsBlock(u.i, u.m.indexOf(m))}${trendBlock(u.i, u.m.indexOf(m))}${chgBlock(u.i, u.m.indexOf(m))}${exits}
     ${m.route || m.rt || m.lg ? `<div><div class="acts"><button class="mini-act" style="margin-left:0" data-act="handoff">${state.sel && state.sel.handoff ? '전달용 글 닫기' : '전달용 글'}</button>${state.sel && state.sel.handoff ? `<button class="mini-act" style="margin-left:6px" data-act="copy-pre">복사</button>` : ''}</div>${state.sel && state.sel.handoff ? `<pre class="copyable">${esc(handoffText(u, u.m.indexOf(m)))}</pre>` : ''}</div>` : ''}
-    ${m.k === 'inst' ? `<p class="note">이 주소로 가는 호출은 뒤에 있는 서버로 이어집니다.</p>` : m.k === 'field' && u.kind === 'table' ? '' : !http && !callers && !calls && !db && !m.open && !exits && !m.sql && !m.send && !m.flow && !m.warn && !m.ui ? `<p class="note">정적 분석으로 잡힌 호출 관계가 없습니다.</p>` : ''}</div>`;
+    ${m.k === 'inst' ? `<p class="note">이 주소로 가는 호출은 뒤에 있는 서버로 이어집니다.</p>` : m.k === 'field' && u.kind === 'table' ? '' : !http && !callers && !calls && !db && !m.open && !exits && !m.sql && !m.send && !m.flow && !m.warn && !m.ui && !m.nav ? `<p class="note">정적 분석으로 잡힌 호출 관계가 없습니다.</p>` : ''}</div>`;
 }
 function selectUnit(ui, mi=null, fly=false){
   if (state.sel && state.sel.u !== ui && !NAV.back){ NAV.hist.push([state.sel.u, state.sel.m]); if (NAV.hist.length > 60) NAV.hist.shift(); }
@@ -1902,7 +1950,7 @@ function selectUnit(ui, mi=null, fly=false){
     const cur = document.querySelector('#trace .step.on'); if (cur && cur.scrollIntoView) cur.scrollIntoView({block:'nearest'});
   }
   const u = UNITS[ui];
-  if (fly){ const z = mi != null ? 1.25 : clamp(cam.z, 0.62, 1.1), ins = insets(); flyTo(u.x + u.w/2 - ((ins.l-ins.r)/2)/z, u.y + Math.min(u.h,300)/2 - ((ins.t-ins.b)/2)/z, z); }
+  if (fly){ const z = mi != null ? 1.25 : clamp(cam.z, 0.62, 1.1), ins = insets(); const r = mi != null ? memberRect(u, mi) : u, cy = Math.max(u.y + Math.min(u.h,300)/2, r === u ? 0 : r.y); flyTo(u.x + u.w/2 - ((ins.l-ins.r)/2)/z, cy - ((ins.t-ins.b)/2)/z, z); }
   if (mi != null){ const row = $('#insp .mrow.on'); if (row) row.scrollIntoView({block:'nearest'}); }
 }
 
@@ -1919,7 +1967,7 @@ function gotoHit(i){
 }
 function walkActive(){ return !!state.sel && !state.trace && !state.hits && !state.impact; }
 function walkCands(u){
-  const pri = {http:0, db:1, msg:1.5, svc:2, use:3, mirror:4}, seen = new Set(), out = [];
+  const pri = {http:0, db:1, msg:1.5, svc:2, nav:2.5, use:3, mirror:4}, seen = new Set(), out = [];
   for (const e of u.out.slice().sort((a,b) => pri[a.g]-pri[b.g] || b.w-a.w)){ if (!show[e.g] || seen.has(e.t) || e.t === u.i) continue; seen.add(e.t); out.push(e); }
   return out;
 }
@@ -1964,10 +2012,11 @@ function edgePanel(e){
     (m.c||[]).forEach(([t,tm]) => { if (t === b.i) rows.push([mi, tm, '호출']); });
     (m.h||[]).forEach(([t,tm,lab]) => { if (t === b.i) rows.push([mi, tm, lab]); });
     (m.db||[]).forEach(([t,op]) => { if (t === b.i) rows.push([mi, null, op === 'w' ? '쓰기' : '읽기']); });
+    if (e.g === 'nav') (m.nav||[]).forEach(([t,id]) => { if (t === b.i) rows.push([mi, null, id]); });
   });
   const kind = e.k === 'ext' ? '확장 파일 (같은 타입의 일부)' : e.k === 'rel' ? '테이블 관계' : EK[e.g].ko;
   const end = (u, lab) => `<button class="xrow" data-u="${u.i}" style="--c:${SYS[u.sys].color}"><span class="k">${lab}</span><span class="n">${esc(u.name)}<span class="r">${esc(SYS[u.sys].name)} · ${esc(u.mod)}</span></span></button>`;
-  const none = e.g === 'mirror' && e.how === 'table' ? `두 시스템의 SQL 에 같은 이름으로 나오는 테이블입니다. 같은 DB 에 붙어 있다면 한 테이블이므로, 한쪽이 쓴 값을 다른 쪽이 읽고 컬럼을 바꾸면 양쪽이 함께 영향을 받습니다. 코드만으로는 같은 DB 인지 알 수 없어 합치지 않고 이어 두었습니다(컬럼 목록은 시스템마다 그 SQL 에 나온 것입니다).` : e.g === 'mirror' ? `코드에서 서로 부르는 관계가 아니라, 같은 규칙을 두 플랫폼에 각각 구현한 대응 관계입니다(${e.how === 'doc' ? '코드 주석에 명시됨' : '이름이 같음'}). 한쪽을 고치면 다른 쪽도 확인해야 합니다.` : e.g === 'svc' ? '이 유닛이 해당 외부·기기 서비스의 API를 사용합니다.' : '타입이나 프로퍼티로 참조하고 있고, 메서드 호출로는 잡히지 않았습니다.';
+  const none = e.g === 'mirror' && e.how === 'table' ? `두 시스템의 SQL 에 같은 이름으로 나오는 테이블입니다. 같은 DB 에 붙어 있다면 한 테이블이므로, 한쪽이 쓴 값을 다른 쪽이 읽고 컬럼을 바꾸면 양쪽이 함께 영향을 받습니다. 코드만으로는 같은 DB 인지 알 수 없어 합치지 않고 이어 두었습니다(컬럼 목록은 시스템마다 그 SQL 에 나온 것입니다).` : e.g === 'mirror' ? `코드에서 서로 부르는 관계가 아니라, 같은 규칙을 두 플랫폼에 각각 구현한 대응 관계입니다(${e.how === 'doc' ? '코드 주석에 명시됨' : '이름이 같음'}). 한쪽을 고치면 다른 쪽도 확인해야 합니다.` : e.g === 'nav' ? '코드를 거치지 않고 스토리보드에서 단추나 셀에 바로 이은 화면 전환입니다.' : e.g === 'svc' ? '이 유닛이 해당 외부·기기 서비스의 API를 사용합니다.' : '타입이나 프로퍼티로 참조하고 있고, 메서드 호출로는 잡히지 않았습니다.';
   return `<div class="side-head"${state.min ? ' data-act="min-insp"' : ''}><div><span class="crumb" style="color:${EK[e.g].c}">연결 · ${esc(kind)}</span><h2>${esc(a.name)} → ${esc(b.name)}</h2></div>${minBtn()}<button class="x" data-act="close-insp" aria-label="연결 정보 닫기">닫기</button></div>
   <div class="side-body">
     <section><h3>양쪽 끝 <em>누르면 그쪽으로 이동</em></h3><div class="xlink">${end(a, '출발')}${end(b, '도착')}</div></section>
@@ -2362,7 +2411,7 @@ function applyAppLog(d){
     LG = {list:list.sort((a,b) => b.err-a.err || b.n-a.n), units:units.sort((a,b) => b.lg.err-a.lg.err || b.lg.n-a.lg.n), err:+(d.levels || {}).ERROR || 0, warn:+(d.levels || {}).WARN || 0, matched:+d.matched || 0,
           unmatched:pairs(d.unmatched), source:String(d.source || ''), window:String(d.window || ''), at:String(d.generated || ''), live:L};
   }
-  renderRuntime(); if (state.sel) renderInspector(); invalidate();
+  computeRows(); renderRuntime(); if (state.sel) renderInspector(); invalidate();
 }
 const lgText = x => [x.err ? `오류 ${x.err.toLocaleString()}` : '', x.warn ? `경고 ${x.warn.toLocaleString()}` : ''].filter(Boolean).join(' · ');
 const lgEx = (ex, k=2) => [...ex].slice(0, k).map(([e,n]) => `${e}×${n}`).join(' ');
@@ -2438,7 +2487,7 @@ function applyRuntime(d){
           live:d.live && typeof d.live === 'object' && Array.isArray(d.live.sources) ? {on:!!d.live.on, sources:d.live.sources.filter(x => x && typeof x === 'object').slice(0, 12).map(x => ({name:String(x.name||''), state:String(x.state||''), lines:+x.lines||0}))} : null};
   }
   if (state.cap){ capStop(); if (RT && RT.steps) state.cap.cur = null; else state.cap = null; computeFocus(); renderTrace(); }   // 기록이 바뀌면 따라가던 자리는 처음으로
-  renderRuntime(); if (state.sel) renderInspector(); invalidate();
+  computeRows(); renderRuntime(); if (state.sel) renderInspector(); invalidate();
 }
 /* 실시간(ingest --live): 설정에 적은 명령을 돌려 읽는 중인지, 명령마다 받고 있는지. 적힌 지 오래됐으면 멈춘 것으로 본다(끄지 않고 죽은 경우) */
 const LIVE_TXT = {wait:'기다리는 중', up:'받는 중', retry:'다시 잇는 중', off:'꺼짐'}, LIVE_STALE = 30000;
@@ -2937,6 +2986,7 @@ async function checkRuntime(){
 
 /* ───────────── 입력 ───────────── */
 function pick(sx, sy){
+  for (const u of tallUnits) if (u.vis){ const x = cam.x + (sx-W/2)/cam.z, y = cam.y + (sy-H/2)/cam.z; if (x >= u.x && x <= u.x+u.w && y >= u.y && y <= u.y+u.h){ const k = Math.floor((y - u.y - CH)/MR); return {s:SYS[u.sys], m:u.module, u, mi:cam.z >= 0.78 && k >= 0 && k < u.rows.length ? u.rows[k] : null}; } }      // 길어져 아래 카드를 덮은 카드가 먼저다
   const wx = cam.x + (sx-W/2)/cam.z, wy = cam.y + (sy-H/2)/cam.z, inside = r => wx >= r.x && wx <= r.x+r.w && wy >= r.y && wy <= r.y+r.h;
   for (const s of SYSL){
     if (!inside(s)) continue;
@@ -2945,7 +2995,7 @@ function pick(sx, sy){
       for (const u of m.units){
         if (!inside(u)) continue;
         let mi = null;
-        if (cam.z >= 0.78 && u.m.length){ const i = Math.floor((wy - u.y - CH)/MR); if (i >= 0 && i < Math.min(u.m.length, MAXM)) mi = i; }
+        if (cam.z >= 0.78 && u.m.length){ const i = Math.floor((wy - u.y - CH)/MR); const R = rowsOf(u); if (i >= 0 && i < R.length) mi = R[i]; }
         return {s, m, u, mi};
       }
       return {s, m};
@@ -3116,7 +3166,7 @@ function bindInput(){
     else if (t.dataset.act === 'impact'){ if (state.impact && state.impact.root === state.sel.u){ state.impact = null; computeFocus(); renderTrace(); renderInspector(); } else runImpact(state.sel.u); }
     else if (t.dataset.act === 'goto') selectUnit(state.sel.u, state.sel.m, true);
     else if (t.dataset.step != null) gotoStep(+t.dataset.step);
-    else if (t.dataset.m != null){ const i = +t.dataset.m; selectUnit(state.sel.u, state.sel.m === i ? null : i, state.sel.m !== i && i < MAXM); }
+    else if (t.dataset.m != null){ const i = +t.dataset.m; selectUnit(state.sel.u, state.sel.m === i ? null : i, state.sel.m !== i); }
     else if (t.dataset.u != null) selectUnit(+t.dataset.u, t.dataset.um != null ? +t.dataset.um : null, true);
   });
 
@@ -3208,7 +3258,8 @@ function buildRecords(K){
     for (const s of sysBase) meta.systems.push({id:s.id + tag, name:s.name, sub:`가상 복제 ${k+1}`, base:s.id});
     for (const u of units){
       const cu = {...u, i:u.i + off, id:u.id + tag, sys:u.sys + tag};
-      if (u.m) cu.m = u.m.map(m => { const x = {...m}; if (m.c) x.c = m.c.map(([t,tm]) => [t+off, tm]); if (m.h) x.h = m.h.map(([t,tm,lab]) => [t+off, tm, lab]); if (m.db) x.db = m.db.map(([t,op]) => [t+off, op]); delete x.send; delete x.warn; delete x.risk; return x; });
+      if (u.m) cu.m = u.m.map(m => { const x = {...m}; if (m.c) x.c = m.c.map(([t,tm]) => [t+off, tm]); if (m.h) x.h = m.h.map(([t,tm,lab]) => [t+off, tm, lab]); if (m.db) x.db = m.db.map(([t,op]) => [t+off, op]); if (m.nav) x.nav = m.nav.map(n => [n[0]+off, ...n.slice(1)]); delete x.send; delete x.warn; delete x.risk; return x; });
+      if (u.nav) cu.nav = u.nav.map(n => [n[0]+off, ...n.slice(1)]);
       out.push(cu);
     }
     for (const e of edges) out.push({...e, s:e.s + off, t:e.t + off});
@@ -3221,7 +3272,7 @@ function load(K){
   const t0 = performance.now();
   SCALE = K; cancelAI(); NAV.hist = []; state.edge = null; state.hoverEdge = null; state.walk = null; lastEdges = []; lastBright = [];
   UNITS = []; EDGES = []; SYS = {}; SYSL = []; MODS = []; MODE = []; SYSE = []; ADJ = []; byId.clear(); bySlug.clear(); AI.index = null;
-  state.sel = state.trace = state.hits = state.impact = null; focus = null; vis = []; anim = null; inertia = null; zoomTarget = null;
+  state.sel = state.trace = state.hits = state.impact = null; focus = null; vis = []; tallUnits = []; anim = null; inertia = null; zoomTarget = null;
   prepare(buildRecords(K)); layout();
   { const bn = $('#brand-name'); if (bn) bn.textContent = String(META.repo || 'ATLAS').toUpperCase(); try { document.title = (META.repo ? META.repo + ' · ' : '') + '코드 아틀라스'; } catch (e){} }
   for (const u of UNITS) u.openN = u.m.reduce((a,m) => a + (m.open ? 1 : 0), 0);

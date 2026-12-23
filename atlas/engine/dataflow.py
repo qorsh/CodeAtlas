@@ -333,7 +333,7 @@ for s in SYSTEMS:
         rmaps = {}
         for m in re.finditer(r'<resultMap\b([^>]*)>(.*?)</resultMap\s*>', clean, re.S):
             rmaps[df_attr(m.group(1), 'id')] = {df_attr(x.group(1), 'column').upper(): df_attr(x.group(1), 'property') for x in re.finditer(r'<(?:id|result)\b([^>]*)/?>', m.group(2)) if df_attr(x.group(1), 'column')}
-        file_info[rel] = dict(src=src, code=src, comments=[], strings=[], lines=Lines(src), units=[], blocks=[], lang='mybatis')
+        file_info[rel] = dict(src=src, code=src, live=src, comments=[], strings=[], lines=Lines(src), units=[], blocks=[], lang='mybatis')
         lines = file_info[rel]['lines']
         for m in DF_STMT.finditer(clean):
             tag, attrs, body = m.group(1).lower(), m.group(2), m.group(3)
@@ -441,7 +441,7 @@ for i, u in enumerate(units):
     fi = file_info[u['file']]
     if u['file'] not in df_consts:
         df_consts[u['file']] = {}
-        for cm in re.finditer(r'\b([A-Za-z_]\w*)\s*(?::\s*String\s*)?=\s*"([\w.$\-]*)"', fi['src']):
+        for cm in re.finditer(r'\b([A-Za-z_]\w*)\s*(?::\s*String\s*)?=\s*"([\w.$\-]*)"', fi['live']):
             df_consts[u['file']].setdefault(cm.group(1), set()).add(cm.group(2))
     for sc in u.get('scalls', []):
         if not sc['chain'] or (sc['argi'] or 0) != 0 or sc['mi'] is None:
@@ -483,6 +483,7 @@ for (sid, key), tu in df_table_units.items():
 DF_FIELD = re.compile(r'^[ \t]*((?:@[\w.]+(?:\([^()]*\))?\s*)*)(?:(?:private|protected|public)\s+)(?!static\b)(?:final\s+|transient\s+|volatile\s+)*([\w.<>\[\], ?]+?)\s+([A-Za-z_]\w*)\s*(=[^;]*)?;', re.M)
 DF_KT_FIELD = re.compile(r'((?:@[\w.:]+(?:\([^()]*\))?\s*)*)\b(?:val|var)\s+([A-Za-z_]\w*)\s*:[^=,)\n]*(=\s*[^,)\n]+)?')
 df_fields_cache = {}
+DF_PRIMITIVE = {'int', 'long', 'short', 'byte', 'float', 'double', 'boolean', 'char'}      # 채우지 않아도 0 · false 로 나간다
 
 
 def df_type_unit(sys_id, name):
@@ -519,7 +520,7 @@ def df_fields(t, depth=0):
                         body[x] = ' '
             depth_ -= 1
     text = ''.join(body)
-    src_text = fi['src'][a:b + 1]
+    src_text = fi['live'][a:b + 1]
     out = []
     if fi['lang'] == 'kotlin':
         for m in DF_KT_FIELD.finditer(text):
@@ -532,7 +533,8 @@ def df_fields(t, depth=0):
             if 'static' in m.group(0).split('=')[0].split():
                 continue
             key = re.search(r'(?:SerializedName|JsonProperty|JsonAlias)\(\s*(?:value\s*=\s*)?"([^"]+)"', anns)
-            out.append([m.group(3), key.group(1) if key else m.group(3), 1 if re.search(r'@(NotNull|NotBlank|NotEmpty)\b', anns) else 0, df_has_value(m.group(4))])
+            out.append([m.group(3), key.group(1) if key else m.group(3), 1 if re.search(r'@(NotNull|NotBlank|NotEmpty)\b', anns) else 0,
+                        int(df_has_value(m.group(4)) or m.group(2).strip() in DF_PRIMITIVE)])
         names = {f[0] for f in out}
         for mm in u['members']:           # 인자 없는 생성자가 채우는 필드
             if mm['n'] != u['name'] or df_param_text(u, mm)[0].strip():
@@ -552,7 +554,7 @@ def df_fields(t, depth=0):
 
 
 def df_param_text(u, m):
-    """메서드 선언의 매개변수 부분(원문)."""
+    """메서드 선언의 매개변수 부분(문자열은 살아 있고 주석은 지운 글)."""
     fi = file_info[u['file']]
     code = fi['code']
     k = code.find('(', m['a'], m['b'] + 1)
@@ -560,7 +562,7 @@ def df_param_text(u, m):
         q = close_paren(code, k)
         head = code[m['a']:k]
         if re.search(r'\b' + re.escape(m['n'].split('.')[-1]) + r'\s*$', head):
-            return fi['src'][k + 1:q], k + 1
+            return fi['live'][k + 1:q], k + 1
         k = code.find('(', q + 1, m['b'] + 1)
     return '', 0
 
@@ -672,8 +674,8 @@ for i, u in enumerate(units):
 
 # 서버 쪽: 요청을 받은 메서드에서 부르는 메서드들을 따라가며 필수 검사, 옮겨 담기, SQL 을 모은다
 def fi_src(fi, mm):
-    """메서드 본문의 원문(문자열 리터럴이 살아 있다)."""
-    return fi['src'][mm['a']:mm['b'] + 1]
+    """메서드 본문(문자열 리터럴이 살아 있고 주석은 지운 글)."""
+    return fi['live'][mm['a']:mm['b'] + 1]
 
 
 def df_getter_calls(text):

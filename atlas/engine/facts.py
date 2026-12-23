@@ -44,6 +44,28 @@ def in_comment(fi, pos):
     k = bisect_right([c[0] for c in cs], pos) - 1
     return k >= 0 and cs[k][0] <= pos < cs[k][1]
 
+
+def group_header_names():
+    """인증 헤더에 넣는 문자열의 자리(fi['hdr'])를 파일마다 찾아 두고, 리터럴 대신 놓인 이름을 돌려준다.
+    상수처럼 적은 이름(API_TOKEN · kAuthKey)은 다른 파일에 적혀 있을 수 있어 묶음 전체에서, 나머지는 그 파일 안에서만 본다."""
+    shared = set()
+    for f in file_info.values():
+        if f['lang'] == 'mybatis' or 'live' not in f:
+            continue
+        spans, names = MASKER.headers(f['live'])
+        f['hdr'], f['hdr_names'] = spans, names
+        shared |= {n for n in names if re.fullmatch(r'[A-Z][A-Z0-9_]+|k[A-Z]\w*', n)}
+    return shared
+
+
+HDR_NAMES = group_header_names()
+
+
+def in_header_value(fi, q):
+    """q 에서 시작하는 문자열 리터럴이 인증 헤더에 넣는 값인가. 경로나 화면 문구로 읽지 않는다."""
+    return any(a <= q + 1 <= b for a, b in fi.get('hdr', ()))
+
+
 ANN_AT = re.compile(r'@([A-Za-z_][\w.]*)')
 _KW = re.compile(r'([A-Za-z_]\w*)\s*(=(?!=)|:(?!:))')
 _WORD = re.compile(r'[\w.$]+')
@@ -266,7 +288,7 @@ for i, u in enumerate(units):
         while k < len(fi['strings']) and fi['strings'][k][0] <= rb:
             q, end = fi['strings'][k]
             k += 1
-            if q < ra or end - q > 400 or fi['src'][q] not in '\'"`':
+            if q < ra or end - q > 400 or fi['src'][q] not in '\'"`' or in_header_value(fi, q):
                 continue
             mi = member_at(u, q)
             lo = max(u['members'][mi]['a'] if mi is not None else ra, q - 600)

@@ -42,6 +42,7 @@ python3 atlas/atlas.py -w <이름> report [--last N]         # 알릴 때 붙여
 - 규칙: NestJS, Express, Spring(MVC·Data·RestTemplate·Kafka), JPA, Retrofit, FastAPI·Flask, SQLAlchemy, axios·fetch, requests·httpx, AFNetworking·NSURLSession(Objective-C), Go(net/http·gin·echo·chi 라우터, http 클라이언트), Prisma, 코드 속 SQL, 어느 제품에나 있을 만한 외부·기기 서비스
 - 데이터 흐름(`engine/dataflow.py`): MyBatis · iBatis 매퍼 XML 의 문장을 매퍼 인터페이스 메서드(namespace + id)나 문자열 id 로 부르는 자리(`dao.insertBySqlId(NAMESPACE + "id", vo)`, `sqlSession.selectList("ns.id")`)에 붙이고, SQL 의 테이블(읽기 · 쓰기)과 컬럼 ↔ 필드 표(`mapUnderscoreToCamelCase` 반영)를 만든다. 서버가 받는 VO 의 필드 · 필수 검사 · 닿는 컬럼과 앱이 보내는 VO 의 필드(Objective-C 는 `parameters:` 사전의 키)를 연결 단계(`atlas.py` 의 `data_flow`)가 이름으로 맞춰 "보내는 값 → 받는 필드 → 컬럼"과 "400 가능"을 만든다. 매퍼가 다른 폴더에 있으면 시스템 설정에 `"mapper_roots": ["폴더"]`, 낙타 이름 설정을 직접 정하려면 `"mybatis_camel": true`
 - 메서드 간 호출: 공통 엔진은 `a.b(…)` 꼴을 읽는다. 호출을 그렇게 쓰지 않는 언어는 어댑터가 `register_language(…, calls=함수)` 로 "어디서 무엇을 부르고 받는 쪽이 누구인지"의 단서만 넘기고, 대상을 고르는 일은 엔진(`engine/scan.py` 의 `hinted_targets`)이 한다. Objective-C 가 이 길을 쓴다(`langs/objc.py`): `[self a:b:]` · `[super …]` · 블록 안의 `[weakSelf …]` · 프로퍼티 · ivar · 지역 변수의 타입 · 클래스 메서드와 `[[X alloc] init…]` 사슬 · `id<프로토콜>` 델리게이트(그 프로토콜을 채택한 클래스의 구현) · `@selector(…)`
+- 화면과 코드 잇기(`engine/screens.py`): Android 레이아웃(`res/layout`)의 단추를 리스너(`setOnClickListener` 의 `this` · 람다 · 메서드 참조 · 익명 클래스, `onClick` 안의 `switch` · `when` · `if` 갈래, `android:onClick`)를 거쳐 실제로 부르는 메서드에 붙인다. iOS 는 스토리보드의 segue 와 코드의 `performSegueWithIdentifier:` · `instantiateViewControllerWithIdentifier:` 를 여는 화면에 이어 화면 전환 선으로 만든다
 - 화면 파일의 동작 연결(`engine/extras.py`): Swift · Objective-C 시스템의 `.storyboard` · `.xib` 에서 `<action selector destination>` 을 읽어, 그 메서드에 어느 단추(글 · 이벤트 · 파일)가 이어져 있는지 붙인다
 - 민감값 가리기(`mask.py`): 설명으로 싣는 글(문서 주석 · 시그니처 · 문자열 단서 · 예외 문구 · 커밋 제목)과 코드에 적힌 주소 · 경로에서 값만 모양으로 찾아 `‹가림›` · `‹IP›` 로 바꾼다. 아래 "민감값 가리기" 참고
 - 프레임워크 없이 경로 문자열을 직접 쓰는 클라이언트용 휴리스틱 3종(`client-*`). 넓게 잡으므로 시스템 설정의 `rules` 에 적었을 때만 켜진다
@@ -86,16 +87,16 @@ python3 atlas/atlas.py -w <이름> report [--last N]         # 알릴 때 붙여
 
 | 규칙 | 가리는 것 | 예 |
 |---|---|---|
-| `ip` | IPv4 주소. 유효한 점 넷 숫자는 주소로 본다. 사설 · 루프백 · 링크 로컬 대역은 언제나 가리고, 공인 대역은 바로 앞에 버전을 뜻하는 낱말이 있을 때만 버전으로 보고 둔다(`"minVersion": "3.2.0.1"` · `v1.2.3.4` · `jar 2.11.0.3` · `libfoo-1.2.3.4.so`). 낱말 안의 `ver`(`server 3.4.5.6`)는 단서가 아니다. `0.0.0.0` 과 넷마스크는 둔다 | `http://‹IP›:8080/a` |
+| `ip` | IPv4 주소. 유효한 점 넷 숫자는 주소로 본다. 사설 · 루프백 · 링크 로컬 대역은 언제나 가리고, 공인 대역은 바로 앞에 버전을 뜻하는 낱말이 있을 때만 버전으로 보고 둔다(`"minVersion": "3.2.0.1"` · `v1.2.3.4` · `jar 2.11.0.3` · `libfoo-1.2.3.4.so`). 낱말 안의 `ver`(`server 3.4.5.6`)는 단서가 아니다. `0.0.0.0` 과 넷마스크는 둔다. 경로의 한 칸(`/api/1.2.3.4/items`)은 주소가 아니라 경로라서 두고, `//` 뒤나 포트가 붙은 것은 가린다 | `http://‹IP›:8080/a` |
 | `query` | 주소의 쿼리 값. 이름과 `{id}` · `%@` 같은 자리표는 둔다 | `/open?member=‹가림›&door=‹가림›` |
 | `credential` | 칸 이름의 마지막 낱말이 비밀(password · pw · token · secret · apiKey …)이나 사람(userId · loginId · account · 사번 …)을 뜻하고 뒤에 값이 적힌 꼴. `tokenCount` · `pageId` · `cacheKey = "list"` 는 두고, 타입(`password: String`)과 `==` 도 둔다 | `password=‹가림›` · `"loginId":"‹가림›"` |
-| `token` | `Bearer` · `Basic` 뒤의 값, JWT, 잘 알려진 키 머리글, 숫자와 글자가 섞인 32자 이상의 덩어리 | `Bearer ‹가림›` |
+| `token` | `Bearer` · `Basic` 뒤의 값, JWT, 잘 알려진 키 머리글, 숫자와 글자가 섞인 32자 이상의 덩어리. 인증 헤더(`Authorization` · `Cookie` · `X-Api-Key` · `X-Auth-Token` …)에 넣는 값은 모양이 평범해도 가린다: `setValue:forHTTPHeaderField:` · `addHeader` · `headers.put` · `@Header` 의 기본값 · `@Headers("…")` · 사전 | `addHeader("Authorization", "‹가림›")` |
 | `userinfo` | `scheme://아이디:비밀번호@호스트` 와 `jdbc:oracle:thin:아이디/비밀번호@호스트` 의 계정 | `jdbc:mysql://‹가림›@db…` |
-| `host` | 밖에서 풀리지 않는 내부 이름(`*.local` · `*.internal` · `*.corp` · `*.lan` …). 주소로 쓰인 자리(`://` · `@` · host/server/서버 같은 낱말 뒤 · 포트나 경로가 붙은 것)이거나 소문자 낱말 셋 이상일 때만(`Store.local` · `threading.local()` 은 코드다. 홀로 적힌 `build.corp` 는 남는다) | `https://‹가림›/x` |
-| `email` · `author` | 메일 주소의 계정, 주석의 작성자 표시(`@author …` · `Created by …` · `작성자: …`) 뒤의 이름. `author` 라는 인자 · 필드는 건드리지 않는다 | `@author ‹가림›` |
+| `host` | 밖에서 풀리지 않는 내부 이름(`*.local` · `*.internal` · `*.corp` · `*.intra` · `*.lan` …)과 공개 도메인 아래의 내부 구역(`x.corp.example.com`), 설정의 `mask.hosts` 에 적은 도메인. 주소로 쓰인 자리(`://` · `@` · host/server/서버 같은 낱말 뒤 · 포트나 경로가 붙은 것)이거나 소문자 낱말 셋 이상일 때만(`Store.local` · `threading.local()` 은 코드다. 홀로 적힌 `build.corp` 는 남는다). `mask.hosts` 에 적은 것은 자리와 상관없이 가린다 | `https://‹가림›/x` |
+| `email` · `author` | 메일 주소의 계정, 주석의 작성자 표시(`@author …` · `Created by …` · `작성자: …`) 뒤의 이름. `@author` 는 줄 끝까지(이름이 여러 낱말이거나 괄호 · 메일이 붙어도) 가린다. `author` 라는 인자 · 필드는 건드리지 않는다 | `@author ‹가림›` |
 | `pem` | `-----BEGIN … PRIVATE KEY-----` 덩어리 | |
 
-- 기본으로 켜져 있다. 설정 파일에 `"mask": false` 를 적으면 전부 끄고, `"mask": {"off": ["email", "author"]}` 처럼 규칙을 골라 끈다. `"extra": ["정규식"]` 은 맞는 자리를 더 가리고, `"keys": ["칸 이름"]` 은 `credential` 이 그 이름도 보게 한다. 설정을 바꾸면 다음 `sync` 가 다시 분석한다.
+- 기본으로 켜져 있다. 설정 파일에 `"mask": false` 를 적으면 전부 끄고, `"mask": {"off": ["email", "author"]}` 처럼 규칙을 골라 끈다. `"extra": ["정규식"]` 은 맞는 자리를 더 가리고, `"keys": ["칸 이름"]` 은 `credential` 이 그 이름도 보게 한다. `"hosts": ["lunch-corp.example"]` 은 그 도메인과 그 아래의 모든 이름을 사내 주소로 보고 가린다(회사가 공개 도메인을 사내 주소로 쓰는 경우). 설정을 바꾸면 다음 `sync` 가 다시 분석한다.
 - 설명 글은 엔진이 결과를 묶을 때 가리므로 캐시(`atlas-store/`)에도 설명 글은 가린 채로 남는다. 다만 캐시의 접점(호출 경로 · 호스트 · 쿼리 값)은 연결에 써야 해서 원문 그대로다: 캐시 폴더는 밖에 내보내지 않는다. 경로와 호스트는 연결 단계가 원래 글로 맞춘 뒤, 결과 파일(`atlas-data.json` · `atlas-manifest.json` · `atlas-changes.json`)을 쓸 때 가린다. 이때는 `query` 를 쓰지 않는다(`?cmd=list` 처럼 값이 곧 API 이름인 경로가 있다).
 - 문자열 단서(화면 문구로 고른 문자열)는 값만 떼어 낸 글이라 모양으로는 비밀인지 알 수 없다. 그 문자열이 놓인 자리의 이름(대입의 왼쪽 `API_KEY = "…"`, 사전의 키 `secret: '…'`, 인자 이름, 부른 함수 `setApiKey("…")`)이 비밀을 뜻하면 단서로 싣지 않는다(`engine/extras.py` 의 `secret_slot`).
 - 코드에서 모은 호스트(지도에 없는 주소, 코드에 적힌 주소, 지도 안 서버의 '등록 전' 주소)는 글 전체가 주소이므로 숫자 주소와 내부 이름을 자리와 상관없이 가린다.
@@ -329,6 +330,7 @@ node tests/viewer-smoke.js code-atlas.html workspaces/shop                  # �
 .venv/bin/python tests/parser_parity.py java fixtures/shop/order-service    # 내장 파서와 tree-sitter 의 결과가 같은지 (차이 0건)
 .venv/bin/python tests/parser_parity.py python fixtures/shop/payment-service
 python3 tests/link_check.py                                                 # 여러 제품을 한 지도에: 호출 대상 가리기, 확인 필요, 함께 쓰는 서버, 레거시
+python3 tests/screens_check.py                                              # Android 단추 · iOS 화면 전환 · 주석 처리한 코드 · 가리기 · 상자의 상한
 python3 tests/server_check.py                                               # 설정 패널이 쓰는 로컬 서버 주소 (토큰·Host 확인 포함)
 node tests/ui-check.js /tmp/atlas-ui                                        # 실제 Chrome 으로 시스템 목록·배치 편집·설정 패널을 눌러 본다
 python3 tests/leak_check.py                                                 # 분석 대상의 내용이 저장소에 섞이지 않았는지

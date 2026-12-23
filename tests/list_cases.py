@@ -18,6 +18,7 @@ OUT = os.path.join(ROOT, 'tests', 'TESTCASES.md')
 # 시험 파일: 열쇠 → (경로, 무엇을 보는가, 묶음 제목을 찾는 꼴, 확인 항목을 찾는 꼴)
 FILES = {
     'link': ('tests/link_check.py', '분석 · 실측 (명령줄)', re.compile(r"\s*print\('([^'%]+)'\)\s*$"), re.compile(r"\bcheck\(\s*f?(['\"])((?:\\.|(?!\1).)*)\1")),
+    'screens': ('tests/screens_check.py', '화면과 코드 잇기 · 가리기 (지어낸 앱)', re.compile(r"\s*print\('([^'%]+)'\)\s*$"), re.compile(r"\bcheck\(\s*f?(['\"])((?:\\.|(?!\1).)*)\1")),
     'server': ('tests/server_check.py', '로컬 서버 (설정용 주소)', re.compile(r"\s*print\('([^'%]+)'\)\s*$"), re.compile(r"\bcheck\(\s*f?(['\"])((?:\\.|(?!\1).)*)\1")),
     'leak': ('tests/leak_check_test.py', '반출 검사 (임시 git 저장소)', re.compile(r"\s*print\('([^'%]+)'\)\s*$"), re.compile(r"\bcheck\(\s*f?(['\"])((?:\\.|(?!\1).)*)\1")),
     'ui': ('tests/ui-check.js', '화면 (실제 Chrome 에 마우스 입력)', re.compile(r"\s*// (\d+[a-z]?\)\s*.+)$"), re.compile(r"\bok\(\s*(['\"`])((?:\\.|(?!\1).)*)\1")),
@@ -28,6 +29,7 @@ FEATURES = [
     ('호출과 API 잇기: 여러 제품을 한 지도에', [('link', '1) '), ('link', '3) '), ('link', '5) '), ('link', '7) '), ('link', '9) '), ('link', '더해 이은 경로'), ('link', 'Objective-C:'), ('link', '접두어 동점:'), ('ui', '5) ')]),
     ('데이터 흐름: 서버 코드에서 DB 테이블 · 컬럼까지, 보내는 값과 400 가능', [('link', '데이터 흐름:'), ('link', '데이터 흐름 · ')]),
     ('메서드 간 호출 · 화면 파일의 동작 연결 · 민감값 가리기', [('link', 'Objective-C 메서드 간 호출'), ('link', 'Objective-C 호출: 잘못 잇지'), ('link', '민감값 가리기: 내보내는'), ('link', '민감값 가리기 규칙'), ('ui', '7o) ')]),
+    ('화면과 코드: Android 단추 · iOS 화면 전환 · 주석 처리한 코드 · 상자의 상한', [('screens', 'Android 단추:'), ('screens', 'iOS 화면 전환:'), ('screens', '주석 처리한 코드:'), ('screens', '빈 주석 틀:'), ('screens', '가리기: 인증 헤더'), ('screens', '가리기 규칙:'), ('screens', '상자의 상한:')]),
     ('레거시: 소스 없는 시스템', [('link', '2) '), ('ui', '6) ')]),
     ('서버 주소와 서버 구성: 웹서버 · WAS · 주소 묶기', [('link', '4) '), ('link', '11) '), ('server', '서버 구성'), ('ui', '7c) ')]),
     ('연결 진단 · 읽지 못한 꼴 · 자가 수리', [('link', '6) '), ('link', '8) '), ('link', '10) '), ('ui', '7b) ')]),

@@ -118,6 +118,16 @@ python3 tests/leak_check.py
 
 화면 캡처에는 분석 대상의 클래스 이름이 그대로 찍힌다. 문서에 넣을 그림은 `fixtures/shop` 으로 만든 것만 쓴다.
 
+### 사내 주소와 이름 가리기
+
+설명 글에 섞인 IP · 토큰 · 인증 헤더 값 · 작성자 · `*.internal` 같은 내부 이름은 처음부터 가려진다. 회사가 평범해 보이는 도메인을 사내 주소로 쓰면 도구가 알 수 없으니 그 도메인을 작업 공간의 `atlas.config.json` 에 적는다.
+
+```json
+"mask": { "hosts": ["lunch-corp.example", "build01"] }
+```
+
+적은 이름과 그 아래의 모든 이름(`api.lunch-corp.example`)이 `‹가림›` 으로 바뀐다. 다음 `sync` 부터 듣는다. 다른 규칙과 끄는 법은 [atlas/README.md](../atlas/README.md) 의 "민감값 가리기"에 있다.
+
 ## AI 기능
 
 검색창(TRACE)에서 Enter 를 누르면 AI 가 문의의 경로를 추적하고, 유닛 설명도 AI 로 생성할 수 있다. AI 가 꺼져 있으면 키워드·문구 검색으로 동작한다.

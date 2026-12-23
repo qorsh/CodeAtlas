@@ -8,7 +8,7 @@ if (!htmlPath || !dataDir){ console.error('사용법: node tests/viewer-smoke.js
 let js = fs.readFileSync(htmlPath, 'utf8').match(/<script>\n([\s\S]*)<\/script>/)[1];
 js = js.replace(/\n\}\)\(\);\s*$/, `\nglobalThis.__T = {cam, state, load, runScenario, runFreeSearch, selectUnit, runImpact, fitAll, search, draw, clearAll, showAbnormal, showTrend, trendPick, trendGrid, responseExits, mergeExits, brk, titleBox, show, checkChanges, get RT(){return RT}, get TREND(){return TREND}, get CHG(){return CHG},
   get SCENARIOS(){return SCENARIOS}, get NOTES(){return NOTES}, get UNITS(){return UNITS}, get EDGES(){return EDGES}, get SYSL(){return SYSL}, get MODS(){return MODS},
-  get WORLD(){return WORLD}, get fitZ(){return fitZ}, get vis(){return vis}, get SYSE(){return SYSE}, trunkLabel, bez};\n})();`);
+  get WORLD(){return WORLD}, get fitZ(){return fitZ}, get vis(){return vis}, get SYSE(){return SYSE}, trunkLabel, bez, rowsOf};\n})();`);
 const ctxStub = () => new Proxy({}, { get(t, k){ if (k in t) return t[k]; if (k === 'measureText') return s => ({width: String(s).length*6});
   if (k === 'createRadialGradient' || k === 'createLinearGradient') return () => ({addColorStop(){}}); return () => {}; }, set(t, k, v){ t[k] = v; return true; } });
 const els = {};
@@ -55,6 +55,18 @@ eval(js);
   T.selectUnit(top.i, null, true); T.runImpact(top.i); step(40); T.draw(clock += 16);
   console.log(`유닛 ${T.UNITS.length}개 선택·설명 패널 통과 (가장 긴 패널 ${maxHtml}자) · 영향 범위: ${top.name}`);
   T.clearAll();
+  // 상자의 상한: 뒤에 있는 메서드도 고르거나 흐름에 걸리면 상자에 적힌다. 놓으면 길어진 상자가 돌아온다
+  { const big = T.UNITS.filter(u => u.m.length > 12), h0 = big.map(u => u.h); let most = 0;
+    if (big.some(u => T.rowsOf(u).length !== 12)) throw new Error('평소의 상자가 열두 줄이 아니다');
+    for (const u of big.slice(0, 80)) for (const mi of [12, u.m.length - 1]){ T.selectUnit(u.i, mi, false); T.draw(clock += 16);
+      const m = u.m[mi], lost = [[u.i, mi], ...(m.c || []), ...(m.h || []), ...m.callers].filter(([t, tm]) => tm != null && T.UNITS[t].m[tm] && !T.rowsOf(T.UNITS[t]).includes(tm));
+      if (lost.length) throw new Error('고른 메서드나 그 상대가 상자에 없다: ' + u.name + '.' + m.n + ' → ' + lost.map(([t, tm]) => T.UNITS[t].name + '.' + T.UNITS[t].m[tm].n).slice(0, 3).join(', ')); }
+    for (const u of T.UNITS) u.m.forEach((m, mi) => { if ((m.c || []).length > 12){ T.selectUnit(u.i, mi, false); T.draw(clock += 16); most = Math.max(most, ...T.UNITS.map(x => x.rows ? x.rows.length : 0)); } });
+    T.clearAll(); if (big.some((u, i) => u.h !== h0[i])) throw new Error('선택을 놓았는데 상자의 길이가 돌아오지 않았다');
+    console.log(`상한 뒤의 메서드: 유닛 ${big.length}개에서 확인 · 한 번에 ${most}개까지 적음`); }
+  { const nav = []; for (const u of T.UNITS){ if (u.nav) nav.push([u, null]); u.m.forEach((m, mi) => { if (m.nav) nav.push([u, mi]); }); }
+    for (const [u, mi] of nav){ T.selectUnit(u.i, mi, false); if (!/화면 전환/.test(els['#insp'].innerHTML)) throw new Error('설명 패널에 화면 전환이 없다: ' + u.name); T.draw(clock += 16); }
+    if (nav.length) console.log(`화면 전환: ${nav.length}곳의 설명 확인`); T.clearAll(); }
   // 응답 코드: 코드에서 찾은 자리(정적)와 접속 로그에서 온 실측
   const sites = T.UNITS.reduce((a,u) => a + u.m.reduce((b,m) => b + (m.st ? m.st.length : 0), 0), 0);
   const routes = []; for (const u of T.UNITS) u.m.forEach((m,mi) => { if (m.route) routes.push([u, mi]); });
