@@ -380,7 +380,7 @@ def heur_slash_literal(R, rid, i, u, fi, items):
     spans = [an['span'] for m in u['members'] for an in m.get('anns', [])] + [an['span'] for an in u.get('anns', [])]      # 어노테이션 인자 안의 문자열은 어노테이션 규칙이 읽는다(@POST("/x") 를 GET 호출로 한 번 더 세지 않게)
     for a, b in u['ranges']:
         for q, end in fi['strings']:
-            if not (a <= q <= b) or src[q] not in '\'"`' or any(lo <= q < hi for lo, hi in spans) or in_header_value(fi, q):
+            if not (a <= q <= b) or src[q] not in '\'"`' or any(lo <= q < hi for lo, hi in spans):
                 continue
             raw = src[q + 1:end - 1]
             if '.html' in raw or ' ' in raw.split('${')[0]:

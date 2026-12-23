@@ -565,8 +565,47 @@ got = {k: sends('kt', vo, body) for k, vo, body in [
     ('copy', KDATA, 'val r = SoupReq()\nsoupApi.make(r.copy(name = "a"))'),
 ]}
 check('보내는 값: Kotlin 의 apply · also · with · copy 로 채운 필드를 빼지 않는다', all(v == ALL for v in got.values()), got)
-got = [sends('java', VO, NEW + 'r.setName("a");\nr.setSize("b");' + SEND)]
-check('보내는 값: 모든 쓰임을 읽었고 채우는 곳이 없을 때만 뺀다', got == [(['name', 'size'], ['memo'])], got)
+
+# 생성자 · setX · 게터가 다른 메서드를 거쳐 채우는 꼴. 두 화면 모두 memo 를 직접 채우지 않는다
+PLAIN = VO.replace('    public void fill(String a, String b) { this.name = a; this.size = b; }\n', '')
+CTOR, SETTER, TWO = 'public SoupReq() { }', '{ name = v; }', NEW + 'r.setName("a");\nr.setSize("b");' + SEND
+INIT = '\n    private void init() { memo = "z"; }'
+got = {k: sends('java', PLAIN.replace(a, b), TWO) for k, a, b in [
+    ('생성자가 init()', CTOR, 'public SoupReq() { init(); }' + INIT),
+    ('생성자가 this.init()', CTOR, 'public SoupReq() { this.init(); }' + INIT),
+    ('생성자가 남에게 this 를 넘김', CTOR, 'public SoupReq() { Filler.fill(this); }'),
+    ('setter 가 touch()', SETTER, '{ name = v; touch(); }\n    private void touch() { memo = "z"; }'),
+    ('setter 가 다른 필드도', SETTER, '{ name = v; memo = v; }'),
+    ('게터가 비었으면 채움', CTOR, CTOR + '\n    public String getMemo() { if (memo == null) memo = "z"; return memo; }'),
+    ('게터가 다른 값을 돌려줌', CTOR, CTOR + '\n    public String getMemo() { return memo == null ? "z" : memo; }'),
+    ('밖에서 부를 수 있는 메서드', CTOR, CTOR + '\n    void stamp() { memo += "z"; }'),
+]}
+check('보내는 값: 생성자 · setX · 게터가 다른 메서드를 거쳐 채울 수 있으면 빼지 않는다', all(v == ALL for v in got.values()), got)
+
+
+def base_sends(base, own=''):
+    vo = 'package p;\npublic class SoupReq extends Base {\n    private String name;\n    private String size;\n    public void setName(String v) { name = v; }\n    public void setSize(String v) { size = v; }\n' + own + '}\n'
+    SOUP_SRV['app/p/Base.java'] = 'package p;\npublic class Base {\n    protected String memo;\n' + base + '}\n'
+    out = sends('java', vo, TWO)
+    del SOUP_SRV['app/p/Base.java']
+    return out
+
+
+got = {'상위 생성자가 stamp()': base_sends('    public Base() { stamp(); }\n    void stamp() { memo = "z"; }\n'),
+       '하위가 고쳐 쓴 메서드': base_sends('    public Base() { hook(); }\n    void hook() { }\n', '    void hook() { memo = "z"; }\n'),
+       '상위 게터': base_sends('    public String getMemo() { if (memo == null) memo = "z"; return memo; }\n')}
+check('보내는 값: 상위 클래스가 메서드를 거쳐 채우는 필드를 빼지 않는다', all(v == ALL for v in got.values()), got)
+KTWO = 'val r = SoupReq()\nr.name = "a"\nr.size = "b"' + KSEND
+got = {k: sends('kt', KVO.replace(*x), KTWO) for k, x in [
+    ('init 이 부르는 함수', ('class SoupReq {\n', 'class SoupReq {\n    init { stamp() }\n    fun stamp() { memo = "z" }\n')),
+    ('식 하나로 적은 함수', ('class SoupReq {\n', 'class SoupReq {\n    fun stamp() = apply { memo = "z" }\n')),
+    ('get()', ('var memo: String? = null', 'var memo: String? = null\n        get() = field ?: "z"')),
+    ('set(v)', ('var name: String? = null', 'var name: String? = null\n        set(v) { field = v; memo = v }')),
+]}
+check('보내는 값: Kotlin 의 init · 함수 · get() · set(v) 가 채울 수 있으면 빼지 않는다', all(v == ALL for v in got.values()), got)
+got = [sends('java', PLAIN.replace(CTOR, CTOR + '\n    public String getMemo() { return this.memo; }'), TWO), sends('kt', KVO, KTWO), sends('kt', KDATA, KTWO),
+       base_sends('    public Base() { super(); }\n    public void setMemo(String v) { this.memo = v; }\n    public String getMemo() { return memo; }\n')]
+check('보내는 값: 보통의 setter · 게터 · data class 뿐이면 채우지 않은 필드를 뺀다', all(v == (['name', 'size'], ['memo']) for v in got), got)
 
 print('iOS 화면 전환: 여러 스토리보드')
 
@@ -708,6 +747,54 @@ with tempfile.TemporaryDirectory() as ws:
     atlas(cfg, 'ingest', log)
     rt = json.load(open(os.path.join(ws, 'atlas-runtime.json'), encoding='utf-8'))
     check('가리기와 연결: 그 라우트의 접속 기록이 맞는다', rt.get('matched') == 3, {k: rt.get(k) for k in ('total', 'matched')})
+
+ids = 'aa bb cc dd ee ff gg hh'.split()
+SIGNED = {      # 헤더를 넣는 호출 안에 적힌 경로: 서명하려고 넘긴 것, 감싼 통신 함수에 넘긴 것, 헤더에 넣을 값을 받아 오는 호출
+    'java': ('app/p/N.java', f"""package p;
+public class N {{
+    void a() {{ b.addHeader("{AUTH}", sign("GET", "/soup/aa")); }}
+    void b() {{ callWithHeader(ACCESS_TOKEN, "/soup/bb"); }}
+    void c() {{ postWithHeaders(API_KEY, "/soup/cc", body); }}
+    void d() {{ b.addHeader("Cookie", cookieFor("/soup/dd")); }}
+    void e() {{ callWithHeader(ACCESS_TOKEN, "soup/ee"); }}
+    void f() {{ b.addHeader("{AUTH}", tok()); }}
+    String tok() {{ return rest.getForObject("/soup/ff", String.class); }}
+    void g() {{ b.addHeader("{AUTH}", "Lunch " + sign("https://api.lunch.example/soup/gg")); }}
+    void h() {{ headers.put("X-Signature", hmac("/soup/hh", now)); }}
+}}
+"""),
+    'kotlin': ('app/p/N.kt', f"""package p
+class N {{
+    fun a() {{ b.addHeader("{AUTH}", sign("GET", "/soup/aa")) }}
+    fun b() {{ callWithHeader(ACCESS_TOKEN, "soup/bb") }}
+    fun c() {{ val h = mapOf("{AUTH}" to sign("/soup/cc")) }}
+}}
+"""),
+    'ts': ('app/a.ts', f"""export function a() {{ return requestWithHeader(ACCESS_TOKEN, '/soup/aa'); }}
+export function b() {{ headers['{AUTH}'] = sign(`/soup/bb`); }}
+export async function c() {{ headers.set('{AUTH}', await axios.get('/soup/cc')); }}
+export function d() {{ return {{ headers: {{ {AUTH}: sign('GET', '/soup/dd') }} }}; }}
+"""),
+    'swift': ('app/N.swift', f"""class N {{
+    func a() {{ r.setValue(sign("/soup/aa"), forHTTPHeaderField: "{AUTH}") }}
+    func b() {{ callWithHeader(kAccessToken, "/soup/bb") }}
+    func c() {{ let h: HTTPHeaders = [.{AUTH.lower()}(sign("/soup/cc"))] }}
+}}
+"""),
+    'objc': ('app/N.m', f"""@implementation N
+- (void)a {{ [r setValue:[self sign:@"/soup/aa"] forHTTPHeaderField:@"{AUTH}"]; }}
+- (void)b {{ [d setObject:[self sign:@"GET" path:@"soup/bb"] forKey:@"{AUTH}"]; }}
+@end
+"""),
+}
+got = {}
+for lang, (rel, text) in SIGNED.items():
+    with tempfile.TemporaryDirectory() as ws:
+        mem = build(ws, {'srv/s/C.java': srv(*['/soup/' + x for x in ids]), rel: text}, [dict(id='srv', lang='java', roots=['srv']), dict(id='c', lang=lang, roots=['app'], **slash)])[3]
+        got[lang] = ''.join(sorted({h[2][-1] for m in mem.values() for h in m.get('h', [])}))
+check('가리기와 연결: 헤더를 넣는 호출 안에 적힌 경로도 그 API 에 이어진다 (서명 · 감싼 통신 함수 · 토큰을 받아 오는 호출)', got == dict(java='abcdefgh', kotlin='abc', ts='abcd', swift='abc', objc='ab'), got)
+got = [mk.text(f'addHeader("{AUTH}", {x})') for x in ('sign("/soup/aa")', 'sign("tray-a")', '"/Lunch7Tray9Soup3Bowl"')]
+check('가리기와 연결: 헤더 안의 경로는 두고, 경로가 아닌 값은 그대로 가린다', got == [f'addHeader("{AUTH}", {x})' for x in ('sign("/soup/aa")', 'sign("‹가림›")', '"‹가림›"')], got)
 
 print('인증 헤더: 여러 작성법')
 val = lambda i: 'tray' + 'abcdefghijklmnopqrstuvwxyz'[i] + 'zq'      # 숫자 없는 평범한 낱말: 모양만으로는 비밀인지 알 수 없다

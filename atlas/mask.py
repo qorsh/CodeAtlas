@@ -169,8 +169,16 @@ def _header_value(v):
 
 
 def path_like(v):
-    """경로나 주소로 시작하는 글. 인증 값이 아니라 부르는 API 일 수 있다."""
-    return bool(re.match(r'/[A-Za-z{:]|https?://', v))
+    """경로나 주소로 시작하는 글. 인증 값이 아니라 부르는 API 일 수 있다(요청마다 경로를 서명해 헤더에 넣는 앱). 슬래시로 시작해도 한 덩어리로 긴 글(base64)은 경로가 아니다."""
+    if not re.match(r'(?:\$?\{[^{}/]*\})?/(?:[A-Za-z_{:$]|\d[\w.\-]*/)|https?://', v):
+        return False
+    return not re.fullmatch(r'/(?=[^/]*\d)(?=[^/]*[a-z])(?=[^/]*[A-Z])[A-Za-z0-9+]{16,}=*|[A-Za-z0-9+/]+={1,2}', v)
+
+
+def header_call(chain):
+    """이 호출(b.addHeader · headers.put)이 헤더나 사전에 값을 넣는 것인가. 그 안에서 부른 다른 호출(sign("…"))과 가르는 데 쓴다."""
+    fn = chain.split('.')[-1]
+    return bool(HEADER_CALL.fullmatch(fn) or PAIR_CALL.fullmatch(fn))
 
 
 def header_aliases(s):
@@ -231,7 +239,7 @@ def header_spans(s, alias=None):
             v = x.group(0)[1:-1]
             if not _header_value(v) or (kind == 'mixed' and not (MIXED.match(v) and len(v) >= 6)):
                 continue
-            if not strong and (path_like(v) or re.fullmatch(r'(?:[A-Z][a-z]*-)+[A-Z][A-Za-z]*', v)):      # 경로, 다른 헤더의 이름(Content-Type)
+            if path_like(v) or not strong and re.fullmatch(r'(?:[A-Z][a-z]*-)+[A-Z][A-Za-z]*', v):      # 경로는 어디에 있든 값이 아니다. 다른 헤더의 이름(Content-Type)
                 continue
             spans.add((x.start() + 1, x.end() - 1))
         code = _LIT_RX.sub(' ', s[a:b])
@@ -293,7 +301,7 @@ def header_spans(s, alias=None):
                 k += 1
             for r in re.finditer(r'\breturn\b([^;\n}]*)' if s[d.end() - 1] == '{' else r'=([^\n]*)', s[d.end() - 1:end if end > 0 else d.end() + 3000]):
                 for x in _LIT_RX.finditer(r.group(1)):
-                    if _header_value(x.group(0)[1:-1]):
+                    if _header_value(x.group(0)[1:-1]) and not path_like(x.group(0)[1:-1]):
                         a = d.end() - 1 + r.start(1) + x.start()
                         spans.add((a + 1, a + len(x.group(0)) - 1))
     for m in HEADER_LINE.finditer(s):
@@ -490,7 +498,7 @@ class Masker:
     def header_aliases(self, s):
         return header_aliases(s) if 'token' in self.rules else {}
 
-    path_like = staticmethod(path_like)
+    path_like, header_call = staticmethod(path_like), staticmethod(header_call)
 
     def deep(self, v, how='struct', keep=()):
         """dict · list 안의 모든 글을 가린다(사전의 열쇠는 두고 값만). keep 에 적은 칸은 이름이라 건드리지 않는다."""

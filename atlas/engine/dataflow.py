@@ -675,30 +675,59 @@ for i, u in enumerate(units):
 # "선언만 있고 채우는 곳이 없는 필드"는 VO 를 만들고 채우는 자리를 모두 읽었을 때만 말할 수 있다. 아래를 하나라도 벗어나면 판단하지 않고 선언대로 보인다:
 #   · 그 타입이 나오는 곳은 import, 자기 자신, 호출 선언의 @Body, 그리고 new VO() 로 만들어 곧바로 채우고 보내는 메서드뿐이다
 #   · 그 메서드 안에서 변수는 r.setX(…); · r.x = … · r.getX() · null 과 견주기 · 호출 선언에 넘기기로만 쓰인다 (사슬 · 블록 · 위임 · 다른 변수에 옮기기는 모른다)
-#   · VO 에 초기화 블록, 다른 생성자로 넘기는 생성자, 여러 필드를 채우는 setX 가 없다
+#   · VO 와 상위 클래스에서 필드에 값을 넣는 자리는 선언 · 생성자 · 제 필드만 채우는 setX 뿐이다 (df_plain_vo)
 def df_plain_vo(t):
-    """이 VO(와 상위 클래스)의 필드는 setX 와 기본값으로만 채워지는가."""
+    """이 VO(와 상위 클래스)의 필드는 setX 와 기본값으로만 채워지는가. 모르는 꼴이 하나라도 있으면 아니라고 본다:
+    필드에 값을 넣는 자리는 선언, 생성자, 자기 필드 하나만 넣는 setX 뿐이고, 클래스 안에서 setX 를 부르거나 자기 자신을 남에게 넘기지 않으며, 생성자와 setX 는 자기 메서드를 부르지 않고, 게터는 필드를 그대로 돌려준다."""
+    fields = {f[0] for x in [t] + ancestors_of(t) for f in df_fields(x)}
+    if not fields:
+        return False
+    one = '(?:' + '|'.join(map(re.escape, sorted(fields, key=len, reverse=True))) + r')\b'
+    put = re.compile(r'(?<!\w)(' + one + r')\s*(?:\[[^\]]*\]\s*)?(?:(?:[-+*/%&|^]|<<|>>>?|\?\?)?=(?!=)|\+\+|--)|(?:\+\+|--)\s*(?:this\s*\.\s*)?(' + one + ')')
     for x in [t] + ancestors_of(t):
-        u, code = units[x], file_info[units[x]['file']]['code']
+        u, fi = units[x], file_info[units[x]['file']]
+        code = fi['code']
+        room = []            # room: 필드에 값을 넣어도 되는 자리 (시작, 끝, 넣어도 되는 필드 | None = 아무거나)
+        for m in u['members']:
+            n, body = m['n'].split('.')[-1], code[m['a']:m['b'] + 1]
+            ctor = m['n'] == u['name'] or n in (u['name'].split('+')[0], 'constructor')
+            if m.get('k') == 'field' or '(' not in body:
+                continue
+            args = df_param_text(u, m)
+            k = close_paren(code, args[1] - 1) + 1 if args[1] else m['a']
+            inner = code[k:m['b'] + 1]
+            f = n[3:4].lower() + n[4:] if re.match(r'set[A-Z]', n) else ''
+            if ctor or f:
+                room.append((m['a'], m['b'], None if ctor else {f} if f in fields else fields))
+                # 생성자 · setter 가 부르는 자기 메서드는 무엇을 채우는지 모른다(물려받은 것까지). 인자 없는 super() 는 상위 클래스를 따로 본다
+                if any(c.group(1) not in ('if', 'for', 'while', 'switch', 'catch', 'synchronized', 'return', 'when') and not (c.group(1) == 'super' and re.match(r'\s*\)', inner[c.end():]))
+                       for c in re.finditer(r'(?<![\w.])(?<!\bnew )(?:(?:this|super)\s*\.\s*)?([A-Za-z_]\w*)\s*\(', inner)):
+                    return False
+            g = re.fullmatch(r'(?:get|is)([A-Z]\w*)', n)
+            if g and g.group(1)[:1].lower() + g.group(1)[1:] in fields and not args[0].strip() and not re.fullmatch(r'[^{=]*(?:\{\s*return\s+|=\s*)(?:this\s*\.\s*)?[a-z_]\w*\s*;?\s*\}?\s*', inner):
+                return False
         for a, b in u['ranges']:
-            depth, prev, k0 = 0, '', a
-            for k in range(a, min(b + 1, len(code))):
-                c = code[k]
+            text = code[a:b + 1]
+            if re.search(r'(?<![\w])(?<!void )set[A-Z]\w*\s*\((?![^()]*\)\s*(?:throws\s+[\w., ]+)?[{:])', text) or re.search(r'[(,]\s*this\s*[,)]', text) or re.search(r'\b(?:this|super)\s*\(\s*[^)\s]', text):
+                return False
+            if fi['lang'] == 'kotlin' and re.search(r'(?m)(?:^|;)\s*(?:(?:private|protected|internal)\s+)?[gs]et\s*\(|\bby\s+[a-z]\w*', text):
+                return False                            # 프로퍼티의 get() · set(v) · 위임
+            depth, prev, at = 0, '', []                 # at: 글자마다의 중괄호 깊이
+            for k, c in enumerate(text):
                 if c == '{':
-                    if depth == 1 and (prev in ';{}' or re.search(r'\b(?:static|init)\s*$', code[max(k0, k - 10):k])):
-                        return False
+                    if depth == 1 and (prev in ';{}' or re.search(r'\b(?:static|init)\s*$', text[max(0, k - 10):k])):
+                        return False                    # 초기화 블록
                     depth += 1
                 elif c == '}':
                     depth -= 1
                 if not c.isspace():
                     prev = c
-            if re.search(r'\b(?:this|super)\s*\(\s*[^)\s]', code[a:b + 1]):
-                return False
-        fields = {f[0] for f in df_fields(x)}
-        for m in u['members']:
-            if re.match(r'set[A-Z]', m['n'].split('.')[-1]):
-                body = code[m['a']:m['b'] + 1]
-                if len({v for v in re.findall(r'\b([A-Za-z_]\w*)\s*=(?!=)', body) if v in fields}) > 1 or re.search(r'\{.*\bset[A-Z]\w*\s*\(', body, re.S):
+                at.append(depth)
+            for p in put.finditer(text):
+                f, k = p.group(1) or p.group(2), a + p.start()
+                if at[p.start()] < 2 and not any(lo <= k <= hi for lo, hi, _ in room):
+                    continue                            # 선언의 기본값
+                if not any(lo <= k <= hi and (ok is None or f in ok) for lo, hi, ok in room):
                     return False
     return True
 

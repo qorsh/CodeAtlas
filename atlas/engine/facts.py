@@ -69,7 +69,7 @@ HDR_NAMES = group_header_names()
 
 
 def in_header_value(fi, q):
-    """q 에서 시작하는 문자열 리터럴이 인증 헤더에 넣는 값인가. 경로나 화면 문구로 읽지 않는다."""
+    """q 에서 시작하는 문자열 리터럴이 인증 헤더에 넣는 값인가. 글로 싣지 않는다."""
     return q + 1 in fi.get('hdr', ())
 
 
@@ -295,11 +295,14 @@ for i, u in enumerate(units):
         while k < len(fi['strings']) and fi['strings'][k][0] <= rb:
             q, end = fi['strings'][k]
             k += 1
-            if q < ra or end - q > 400 or fi['src'][q] not in '\'"`' or in_header_value(fi, q):
+            if q < ra or end - q > 400 or fi['src'][q] not in '\'"`':
                 continue
             mi = member_at(u, q)
             lo = max(u['members'][mi]['a'] if mi is not None else ra, q - 600)
             chain, argi, kw, wrap = call_ctx(fi, lo, q)
+            # headers.put("Authorization", "값") 의 값은 부르는 경로가 아니다. 헤더 안에서 부른 다른 호출의 인자와 경로 꼴의 글은 그대로 후보로 본다
+            if in_header_value(fi, q) and '/' not in fi['live'][q:end] and (chain is None or kw or MASKER.header_call(chain)):
+                continue
             sc.append(dict(q=q, end=end, lit=lit_text(fi, q, end), chain=chain, argi=argi, kw=kw, mi=mi, wrap=wrap))
     u['scalls'] = join_concat(fi, sc)
     n_scall += len(sc)
