@@ -10,11 +10,12 @@
   token       토큰처럼 생긴 글: Bearer · Basic 뒤의 값, JWT, 잘 알려진 키 머리글(AKIA… · ghp_… · sk-… · xox?-… · AIza…), 숫자와 글자가 섞인 32자 이상의 덩어리.
               인증을 나르는 HTTP 헤더(Authorization · Cookie · X-Api-Key · X-…-Token …)에 넣는 문자열은 모양과 상관없이 값으로 본다:
               setValue:"값" forHTTPHeaderField:"Authorization" · addHeader("Authorization", "값") · headers["Cookie"] = "값" · "Authorization: 값"
+              "이름, 값" 두 인자는 헤더나 사전에 넣는 호출일 때만 그렇게 본다: call(ACCESS_TOKEN, "/soup/list") 의 경로는 값이 아니다
   credential  칸 이름이 비밀(password · token · secret · key …)이나 사람(…Id · account · 사번 · 전화번호 …)을 뜻하고 뒤에 값이 적힌 꼴: 이름=값 · 이름: "값"
   query       주소의 쿼리 값: ?a=1&b=2 → ?a=‹가림›&b=‹가림› (이름은 남긴다. {id} · %@ · ${x} 같은 자리표는 값이 아니다)
   ip          IPv4 주소. 유효한 점 넷 숫자는 주소로 본다. 사설 · 루프백 · 링크 로컬 대역은 언제나 가리고, 공인 대역은 바로 앞에 버전을 뜻하는 낱말
               (version · ver · v · sdk · build …)이 있을 때만 버전으로 보고 둔다. 0.0.0.0 과 넷마스크(255.…)는 둔다.
-              /api/1.2.3.4/items 처럼 경로의 한 조각인 숫자는 주소가 아니라 경로의 이름이다(가리면 접속 기록과 맞지 않는다)
+              서버 라우트에 적힌 점 넷 숫자(/api/1.2.3.4/items)는 경로의 이름이라 그 라우트와 그 라우트에 맞은 경로에서만 둔다(가리면 접속 기록과 맞지 않는다)
   host        밖에서 풀리지 않는 내부 이름: *.local · *.internal · *.corp · *.lan · *.intra · *.intranet · *.home.arpa. 주소로 쓰인 자리이거나 소문자 낱말 셋 이상일 때만.
               공개 도메인 아래의 내부 구역(x.corp.example.com · x.internal.example.com)도 가린다. 회사 도메인은 모양으로 알 수 없으므로 "hosts" 에 적는다
   email       메일 주소의 계정 부분
@@ -89,7 +90,10 @@ HOST_BEFORE = re.compile(r'(?i)(?:://|@|(?:host|server|서버|주소)\w{0,8}\W{1
 # (?a): 뒤에 붙는 우리말 조사(gate.shop.internal에)는 이름의 일부가 아니다
 INNER_HOST = re.compile(r'(?a)(?<![\w.\-])(?:[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?\.)+(?:local|internal|corp|lan|intra|intranet|home\.arpa)(?![\w\-]|\.[A-Za-z])')
 # 공개 도메인 아래의 내부 구역. com.example.internal.Foo 같은 패키지 이름은 거꾸로 적혀 끝이 도메인 꼬리가 아니다
-INNER_ZONE = re.compile(r'(?a)(?<![\w.\-])(?!(?:com|org|net|io|kr|co|jp|dev|android|java|javax)\.)(?:[a-z0-9][a-z0-9\-]*\.)*(?:corp|internal|intra|intranet)\.(?:[a-z0-9][a-z0-9\-]*\.)+(?:com|net|org|io|kr|jp|cn|de|uk|eu|biz|dev|app|cloud)(?![\w\-(]|\.[A-Za-z])')
+INNER_ZONE = re.compile(r'(?a)(?<![\w.\-])(?!(?:com|org|net|io|kr|co|jp|dev|android|java|javax)\.)(?:[a-z0-9][a-z0-9\-]*\.){0,8}(?:corp|internal|intra|intranet)\.(?:[a-z0-9][a-z0-9\-]*\.){1,8}(?:com|net|org|io|kr|jp|cn|de|uk|eu|biz|dev|app|cloud)(?![\w\-(]|\.[A-Za-z])')
+# 주소로 쓰인 자리(:// 뒤)에서는 대문자도, 어느 나라 꼬리든 본다
+INNER_ZONE_URL = re.compile(r'(?ai)(?<=://)(?:[a-z0-9][a-z0-9\-]*\.){0,8}(?:corp|internal|intra|intranet)\.(?:[a-z0-9][a-z0-9\-]*\.){1,8}[a-z]{2,}(?![\w\-])')
+PACKAGE_BEFORE = re.compile(r'\b(?:import|package)\s+(?:static\s+)?$')
 AUTHOR_TAG = re.compile(r'(?P<tag>@[Aa]uthors?\b[ \t]*[:=]?[ \t]*)(?=[^\s‹])(?P<who>[^\n]*?)(?=\s+@[A-Za-z]|\s*\*/|[ \t]*(?:\n|$))')
 AUTHOR_DATED = re.compile(r'(?P<tag>\b(?i:created|written|authored|modified)[ \t]+(?i:by)[ \t]*:?[ \t]*)(?=[^\s‹])(?P<who>[^\n‹]{1,60}?)(?=[ \t]+(?:on|at)[ \t]+\d|[ \t]*[,(]?[ \t]*(?:19|20)\d\d[ \t]*[.\-/년])')      # Created by 이름 on 2019. 1. 1.
 AUTHOR = re.compile(r'(?P<tag>\b(?i:created|written|authored)[ \t]+(?i:by)[ \t]*:?[ \t]*(?=[A-Z가-힣]|[^\s,;()]*\d)|(?:작성자|수정자|담당자)[ \t]*[:=][ \t]*)(?P<who>[^\s@<>*/,;()‹›]+(?:[ \t]+[A-Z][a-z]+){0,2})')
@@ -104,17 +108,25 @@ EMAIL = re.compile(r'(?a)(?<![\w.+\-])[A-Za-z0-9][\w.+\-]*(?=@[A-Za-z0-9][A-Za-z
 #   한 문자열   "Authorization: v"
 HEADER_NAMES = {'authorization', 'proxyauthorization', 'cookie', 'cookie2', 'setcookie'}
 HEADER_LAST = {'cookie', 'session', 'sessionid', 'jwt', 'sid'}
-_LIT = r'''(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')'''
-_EXPR = r'''(?:[^;{}"'\n,()\[\]]|''' + _LIT + r'''|[(\[](?:[^;{}"'()\[\]]|''' + _LIT + r'''|[(\[](?:[^;{}"'()\[\]]|''' + _LIT + r''')*[)\]])*[)\]])'''      # 인자 하나: 쉼표나 줄 끝까지. 괄호는 두 겹까지
-_HNAME = r'''(?:@?["'](?P<name>[A-Za-z][\w\-]{1,60})["']|(?P<ident>(?:[A-Za-z_]\w*\s*\.\s*)*[A-Za-z_]\w*))'''
-HEADER_VALUE_FIRST = re.compile(r'''(?:set|add)Value\s*[:(](?P<expr>(?:[^;{}"']|''' + _LIT + r''')*?),?\s*forHTTPHeaderField\s*:\s*''' + _HNAME)
-HEADER_NAME_FIRST = re.compile(r'''(?<![@\w"'])["'](?P<name>[A-Za-z][\w\-]{1,60})["']\s*(?:\]\s*=(?!=)|,|=>|:|=(?!=)|\bto\b)\s*(?P<expr>''' + _EXPR + r'''*)''')
-HEADER_NAME_OC = re.compile(r'''@"(?P<name>[A-Za-z][\w\-]{1,60})"\s*(?:\]\s*=(?!=)|:)\s*(?P<expr>''' + _EXPR + r'''*)''')
-HEADER_IDENT_FIRST = re.compile(r'''(?<![\w.])(?P<ident>(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*)\s*(?:\]\s*=(?!=)|,)\s*(?P<expr>''' + _EXPR + r'''*)''')
-HEADER_PAIR_OC = re.compile(r'''(?P<expr>@"(?:[^"\\\n]|\\.)*")\s*,\s*@"(?P<name>[A-Za-z][\w\-]{1,60})"''')
-HEADER_DEFAULT = re.compile(r'''@Header\s*\(\s*(?:value\s*=\s*)?["'](?P<name>[A-Za-z][\w\-]{1,60})["']\s*\)\s*\w+\s*:\s*[\w.?]+\s*=\s*(?P<expr>''' + _LIT + ')')
-HEADER_LINE = re.compile(r'''(?:(?<=["'])|(?<![\w\-]))(?P<name>[A-Za-z][A-Za-z\-]{3,60})[ \t]*:[ \t]*(?P<val>(?:[A-Za-z]+[ \t]+)?[^\s"'<>‹›]+(?:(?<=;)[^"'\n‹›]*)?)''')
+_LIT = r"""(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\\n]|\\.)*`)"""
+_EXPR = r"""(?:[^;{}"'`\n,()\[\]]|""" + _LIT + r"""|[(\[](?:[^;{}"'`()\[\]]|""" + _LIT + r"""|[(\[](?:[^;{}"'`()\[\]]|""" + _LIT + r""")*[)\]])*[)\]])"""      # 인자 하나: 쉼표나 줄 끝까지. 괄호는 두 겹까지
+_HNAME = r"""(?:@?["'](?P<name>[A-Za-z][\w\-]{1,60})["']|(?P<ident>(?:[A-Za-z_]\w*\s*\.\s*)*[A-Za-z_]\w*))"""
+HEADER_FOR = re.compile(r"""\bfor(?P<what>HTTPHeaderField|Key)\s*:\s*""" + _HNAME)
+HEADER_PUT = re.compile(r'(?:set|add|update)(?:Value|Object)\s*[:(]')
+HEADER_NAME_FIRST = re.compile(r"""(?<![\w"'])@?["'](?P<name>[A-Za-z][\w\-]{1,60})["']\s*(?P<sep>\]\s*=(?!=)|,|=>|:|=(?!=)|\bto\b)\s*(?P<expr>""" + _EXPR + r"""*)""")
+HEADER_IDENT_FIRST = re.compile(r"""(?<![\w.])(?P<ident>(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*)\s*(?P<sep>\]\s*[:=](?!=)|,)\s*(?P<expr>""" + _EXPR + r"""*)""")
+HEADER_PAIR_OC = re.compile(r"""(?P<expr>@"(?:[^"\\\n]|\\.)*")\s*,\s*@"(?P<name>[A-Za-z][\w\-]{1,60})\"""")
+HEADER_DEFAULT = re.compile(r"""@Header\s*\(\s*(?:value\s*=\s*)?["'](?P<name>[A-Za-z][\w\-]{1,60})["']\s*\)\s*\w+\s*:\s*[\w.?]+\s*=\s*(?P<expr>""" + _LIT + ')')
+HEADER_AUTH = re.compile(r"""\b(?:setAuthorizationHeaderFieldWith\w+\s*:|(?:Credentials\s*\.\s*basic|setBasicAuth|setBearerAuth|basicAuth(?:entication)?|bearerAuth|(?<=\.)authorization)\s*\()(?P<expr>(?:[^;{}()\]\n"'`]|""" + _LIT + ')*)')      # 이름이 곧 인증인 호출: 문자열 인자는 모두 값이다
+HEADER_LINE = re.compile(r"""(?:(?<=["'])|(?<![\w\-]))(?P<name>[A-Za-z][A-Za-z\-]{3,60})[ \t]*:[ \t]*(?P<val>(?:[A-Za-z]+[ \t]+)?[^\s"'<>‹›]+(?:(?<=;)[^"'\n‹›]*)?)""")
+HEADER_JOIN = re.compile(r"""["'](?P<name>[A-Za-z][\w\-]{3,60})[ \t]*:[ \t]*(?:[A-Za-z]+[ \t]+)?["']\s*\+\s*(?P<expr>""" + _EXPR + '*)')      # "Authorization: " + "값"
 HEADER_SCHEME = re.compile(r'(?i)^(?:bearer|basic|digest|token|negotiate|apikey|oauth)?\s*$')
+# "이름, 값" 을 받는 호출. 이름에 header 가 든 것과 setRequestProperty 는 헤더를 넣는 것이 분명하다. 사전에 넣는 것(put · of …)은 값이 경로나 다른 헤더의 이름이면 값으로 보지 않는다
+HEADER_CALL = re.compile(r'(?i)(?!allow|expos|get|remov|has|contain|find|read|delet|is|requir|vary|list|cors|accept|check|equal)\w*header\w*|(?:add|set)RequestProperty')
+PAIR_CALL = re.compile(r'(?i)put|putIfAbsent|set|add|append|insert|of|pair|with|\w*NameValuePair|\w*MapOf|setValue|setdefault')
+NAME_LIST = re.compile(r'(?:List|Set|Stream|Arrays|EnumSet|Sequence)\s*\.\s*$')
+HEADER_ALIAS = re.compile(r"""(?:\b(?P<id>[A-Za-z_]\w*)\s*(?::\s*[\w.]+\??\s*)?=\s*|#[ \t]*define[ \t]+(?P<def>[A-Za-z_]\w*)[ \t(]+)@?["'](?P<name>[A-Za-z][\w\-]{1,60})["']""")
+PLAIN_KEY = {'idempotency', 'cache', 'sort', 'routing', 'partition', 'public', 'primary', 'foreign'}      # …-Key 여도 비밀이 아닌 것
 _LIT_RX = re.compile(_LIT)
 
 
@@ -124,6 +136,18 @@ def secret_header(name):
     if flat in HEADER_NAMES:
         return True
     return '-' in name and (key_kind(name) == 'secret' or name.lower().split('-')[-1] in HEADER_LAST)
+
+
+def header_kind(name, strong):
+    """이 이름의 칸에 넣는 문자열을 어떻게 볼 것인가: 'all'(모양과 상관없이 값) · 'mixed'(글자와 숫자가 섞였을 때만) · ''.
+    strong 은 헤더를 넣는 것이 분명한 자리다: 거기서는 token · apikey · X-Lunch-Key 처럼 흔한 칸 이름도 헤더의 이름이다."""
+    if secret_header(name):
+        return 'all'
+    kind = key_kind(name)
+    words = [w.lower() for w in KEY_WORDS.findall(name)]
+    if strong:
+        return 'all' if kind == 'secret' or words[-1:] and words[-1] in HEADER_LAST or (kind == 'key' and not PLAIN_KEY & set(words)) else ''
+    return 'mixed' if kind == 'key' and '-' in name and not PLAIN_KEY & set(words) else ''
 
 
 def secret_header_ident(ident):
@@ -144,42 +168,147 @@ def _header_value(v):
     return not (PLACEHOLDER.match(rest) or re.fullmatch(r'\\\(.*\)', rest))
 
 
-def header_spans(s):
-    """인증 헤더에 넣는 문자열 리터럴의 안쪽 구간들과, 리터럴 대신 놓인 이름들(그 이름에 담긴 문자열도 값이다): ([(a, b)], {이름})."""
-    spans, names = set(), set()
-    if not re.search(r'(?i)auth|cookie|key|token|secret|session|jwt|sid|sign|pass|credential', s):
-        return [], names
-    for rx in (HEADER_VALUE_FIRST, HEADER_NAME_FIRST, HEADER_NAME_OC, HEADER_IDENT_FIRST, HEADER_PAIR_OC, HEADER_DEFAULT):
+def path_like(v):
+    """경로나 주소로 시작하는 글. 인증 값이 아니라 부르는 API 일 수 있다."""
+    return bool(re.match(r'/[A-Za-z{:]|https?://', v))
+
+
+def header_aliases(s):
+    """헤더의 이름을 담은 상수 · 변수: {이름: 헤더 이름}. static final String H = "Authorization" · #define kAuth @"Authorization" """
+    out = {}
+    for m in HEADER_ALIAS.finditer(s):
+        if header_kind(m.group('name'), True) and not (m.group('id') or '').islower():
+            out[m.group('id') or m.group('def')] = m.group('name')
+        elif secret_header(m.group('name')):
+            out[m.group('id') or m.group('def')] = m.group('name')
+    return out
+
+
+class _Args:
+    """어느 호출의 몇째 인자인가. 문자열을 지운 글에서 거꾸로 훑는다(찾은 자리에서만, 600자까지)."""
+    def __init__(self, s):
+        self.s, self.blank = s, None
+
+    def owner(self, pos):
+        if self.blank is None:
+            self.blank = _LIT_RX.sub(lambda m: '"' + 'x' * (len(m.group(0)) - 2) + '"', self.s)
+        b, depth, idx = self.blank, 0, 0
+        for k in range(pos - 1, max(-1, pos - 600), -1):
+            c = b[k]
+            if c in ')]}':
+                depth += 1
+            elif c in '([{':
+                if depth:
+                    depth -= 1
+                    continue
+                m = re.search(r'([A-Za-z_]\w*)\s*(?:<[^<>()]*>)?\s*$', b[max(0, k - 80):k]) if c == '(' else None
+                return (m.group(1), idx, b[max(0, k - 80):k][:m.start()]) if m else ('', idx, '')
+            elif not depth and c == ',':
+                idx += 1
+            elif not depth and c == ';':
+                break
+        return '', idx, ''
+
+
+def header_spans(s, alias=None):
+    """인증 헤더에 넣는 문자열 리터럴의 안쪽 구간들과, 리터럴 대신 놓인 이름들(그 이름에 담긴 문자열도 값이다): ([(a, b)], {이름}, {(소유자, 이름)}).
+    alias 는 다른 파일에 적힌 '헤더 이름을 담은 상수'다."""
+    spans, names, quals, calls = set(), set(), set(), set()
+    if not re.search(r'(?i)auth|cookie|key|token|secret|session|jwt|sid|sign|pass|credential', s) and not (alias and 'eader' in s):
+        return [], names, quals
+    known, args = dict(alias or {}, **header_aliases(s)), _Args(s)
+
+    def kind_of(g, strong):
+        if g.get('name'):
+            return header_kind(g['name'], strong)
+        ident = re.sub(r'\s', '', g.get('ident') or '')
+        if ident.split('.')[-1] in known:
+            return header_kind(known[ident.split('.')[-1]], strong)
+        return 'all' if secret_header_ident(ident) else ''
+
+    def take(a, b, kind, strong):
+        for x in _LIT_RX.finditer(s, a, b):
+            v = x.group(0)[1:-1]
+            if not _header_value(v) or (kind == 'mixed' and not (MIXED.match(v) and len(v) >= 6)):
+                continue
+            if not strong and (path_like(v) or re.fullmatch(r'(?:[A-Z][a-z]*-)+[A-Z][A-Za-z]*', v)):      # 경로, 다른 헤더의 이름(Content-Type)
+                continue
+            spans.add((x.start() + 1, x.end() - 1))
+        code = _LIT_RX.sub(' ', s[a:b])
+        quals.update(re.findall(r'(?<![\w.])([A-Z]\w*)\s*\.\s*([A-Za-z_]\w*)(?!\s*[\w(.])', code))
+        calls.update(re.findall(r'(?<![\w.])(?:(?:this|self)\s*\.\s*)?([a-z_]\w*)\s*\(', code))
+        names.update(n for n in re.findall(r'(?<![\w])([A-Za-z_]\w*)(?!\s*[\w(:=\[])', code) if n not in ('nil', 'null', 'true', 'false', 'value', 'self', 'this'))
+    # 값이 먼저: 이름이 놓인 자리에서 앞으로 되짚는다
+    last = 0
+    for m in HEADER_FOR.finditer(s):
+        strong = m.group('what') != 'Key'
+        kind = kind_of(m.groupdict(), strong)
+        lo = max(last, m.start() - 800)
+        last = m.end()
+        if not kind:
+            continue
+        put = None
+        for put in HEADER_PUT.finditer(s, lo, m.start()):
+            pass
+        if put and ';' not in _LIT_RX.sub('', s[put.end():m.start()]):
+            take(put.end(), m.start(), kind, strong)
+    for rx in (HEADER_NAME_FIRST, HEADER_IDENT_FIRST, HEADER_PAIR_OC, HEADER_DEFAULT):
         pos = 0
         while True:
             m = rx.search(s, pos)
             if not m:
                 break
-            g = m.groupdict()
-            ok = secret_header(g['name']) if g.get('name') else secret_header_ident(g.get('ident') or '')
-            if not ok:
+            g, strong, ok = m.groupdict(), rx is HEADER_DEFAULT, True
+            if not kind_of(g, True):
                 # 맞지 않은 자리는 이름만 지나간다: 값 자리 안에 다음 쌍이 들어 있을 수 있다
                 pos = max(m.start() + 1, m.start('expr') if m.start('expr') > m.start() else 0)
                 continue
-            a, b = m.span('expr')
-            for x in _LIT_RX.finditer(s, a, b):
-                if _header_value(x.group(0)[1:-1]):
-                    spans.add((x.start() + 1, x.end() - 1))
-            code = _LIT_RX.sub(' ', s[a:b])
-            names |= {n for n in re.findall(r'(?<![\w])([A-Za-z_]\w*)(?!\s*[\w(:=\[])', code) if n not in ('nil', 'null', 'true', 'false', 'value', 'self', 'this')}
-            pos = max(b, m.start() + 1)
+            if rx is HEADER_PAIR_OC:
+                ok = 'ObjectsAndKeys' in s[max(s.rfind(';', 0, m.start()), m.start() - 2000, 0):m.start()]
+            elif g.get('sep') == ',':
+                fn, idx, before = args.owner(m.start())
+                strong = bool(HEADER_CALL.fullmatch(fn))
+                ok = strong and (idx % 2 == 0 or not re.search(r'(?i)headers', fn)) or bool(PAIR_CALL.fullmatch(fn)) and idx % 2 == 0 and not NAME_LIST.search(before)
+            kind = kind_of(g, strong) if ok else ''
+            if not kind:
+                pos = max(m.start() + 1, m.start('expr') if m.start('expr') > m.start() else 0)
+                continue
+            take(*m.span('expr'), kind, strong)
+            pos = max(m.end('expr'), m.start() + 1)
+    for m in HEADER_AUTH.finditer(s):
+        take(*m.span('expr'), 'all', True)
+    for m in HEADER_JOIN.finditer(s):
+        if secret_header(m.group('name')):
+            take(*m.span('expr'), 'all', True)
+    for fn in calls:                    # addHeader("Authorization", tok()) 의 tok(): 같은 글에 적힌 메서드가 돌려주는 문자열도 값이다
+        for d in re.finditer(r'(?:^|[\w>\]?])\s+' + re.escape(fn) + r'\s*\([^()]*\)[^;{}=()]{0,60}(\{|=)', s):
+            if re.search(r'\b(?:return|new|else|throw)\s+$', s[max(0, d.start() - 8):s.index(fn, d.start())]):
+                continue
+            depth, k = 0, d.end() - 1
+            end = s.find('\n', k) if s[k] == '=' else -1
+            while end < 0 and k < min(len(s), d.end() + 3000):
+                depth += (s[k] == '{') - (s[k] == '}')
+                if not depth:
+                    end = k
+                k += 1
+            for r in re.finditer(r'\breturn\b([^;\n}]*)' if s[d.end() - 1] == '{' else r'=([^\n]*)', s[d.end() - 1:end if end > 0 else d.end() + 3000]):
+                for x in _LIT_RX.finditer(r.group(1)):
+                    if _header_value(x.group(0)[1:-1]):
+                        a = d.end() - 1 + r.start(1) + x.start()
+                        spans.add((a + 1, a + len(x.group(0)) - 1))
     for m in HEADER_LINE.finditer(s):
-        if secret_header(m.group('name')) and _header_value(m.group('val')) and (s[m.start() - 1:m.start()] in ('"', "'") or re.search(r'\d', m.group('val')) or m.start() == 0 and ' ' not in s.strip()[m.end('name') + 1:].strip()):
+        curl = re.search(r'''-H\s*["']$''', s[max(0, m.start() - 6):m.start()])      # curl -H "token: …"
+        if header_kind(m.group('name'), bool(curl)) == 'all' and _header_value(m.group('val')) and (s[m.start() - 1:m.start()] in ('"', "'") or re.search(r'\d', m.group('val')) or m.start() == 0 and ' ' not in s.strip()[m.end('name') + 1:].strip()):
             a, b = m.span('val')
             if s[m.start() - 1:m.start()] in ('"', "'"):            # 따옴표 안에서 시작한 헤더는 따옴표가 닫힐 때까지가 값이다
-                e = re.compile(r'''[^"'\n]*''').match(s, a).end()
+                e = re.compile(r"""[^"'\n]*""").match(s, a).end()
                 b = max(b, e)
             spans.add((a, b))
     out = []
     for a, b in sorted(spans):
         if not out or a >= out[-1][1]:
             out.append((a, b))
-    return out, names
+    return out, names, quals
 
 
 def _headers(s):
@@ -203,28 +332,16 @@ def _token(m):
     return MASK
 
 
-def _in_path(m, s, private_too):
-    """점 넷 숫자가 주소가 아니라 경로의 한 조각인가: /api/1.2.3.4/items · https://host/v/1.2.3.4. 호스트 자리(://10.…)와 포트가 붙은 것은 주소다.
-    설명 글(private_too=False)에서는 사설 대역을 경로로 보지 않는다: 글에서는 / 가 '또는' 으로도 쓰인다."""
-    if s[m.start() - 1:m.start()] != '/' or s[max(0, m.start() - 2):m.start()] == '//' or re.match(r':\d', s[m.end():m.end() + 2]):
-        return False
-    head = re.search(r'''[^\s"'`(),]*$''', s[max(0, m.start() - 200):m.start()]).group(0)
-    if IPV4.search(head.split('://')[-1]) and not re.search(r'://[^/]+/', head):      # 10.0.0.1/10.0.0.2: 주소를 늘어놓은 것이다
-        return False
-    rooted = head.startswith('/') or '://' in head
-    return bool(re.search(r'[A-Za-z:{}‹]', head)) and (private_too or (rooted and not _private(m)))
-
-
 def _private(m):
     a, b = int(m.group(1)), int(m.group(2))
     return a in (10, 127) or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168) or (a == 169 and b == 254) or (a == 100 and 64 <= b <= 127)
 
 
-def _ip(m, s, struct=False):
+def _ip(m, s):
     """유효한 점 넷 숫자는 주소로 보고 가린다. 사설 · 루프백 · 링크 로컬 대역은 언제나, 그 밖(공인 대역)은 바로 앞에 버전을 뜻하는 낱말이 있거나
     바로 뒤가 파일 · 판 꼬리(.so · -SNAPSHOT)일 때만 버전으로 보고 둔다. 0.0.0.0 과 넷마스크(255.…)는 주소가 아니다."""
     a = int(m.group(1))
-    if a in (0, 255) or _in_path(m, s, struct):
+    if a in (0, 255):
         return m.group(0)
     if _private(m):
         return MASK_IP
@@ -292,7 +409,8 @@ class Masker:
         self.keys = {str(k).lower() for k in conf.get('keys', [])}
         # 설정의 hosts: 도메인을 적으면 그 도메인과 그 아래의 이름. 앞에 붙인 *. 이나 . 은 떼고 본다
         tails = sorted({re.sub(r'^(?:\*?\.)+', '', str(h).strip().lower()) for h in conf.get('hosts', [])} - {''}, key=len, reverse=True) if self.on else []
-        self.hosts = re.compile(r'(?ai)(?<![\w.\-])(?:[a-z0-9_][\w\-]*\.)*(?:' + '|'.join(map(re.escape, tails)) + r')(?![\w\-]|\.[a-z0-9])') if tails else None
+        self.hosts = re.compile(r'(?ai)(?:(?<![\w.\-])|(?<=%2f))(?:[a-z0-9_][\w\-]*\.)*(?:' + '|'.join(map(re.escape, tails)) + r')(?![\w\-]|\.[a-z0-9])') if tails else None
+        self.routes = None
         self.extra = []
         for pat in conf.get('extra', []) if self.on else []:
             try:
@@ -318,17 +436,29 @@ class Masker:
         if 'credential' in rules and ('=' in s or ':' in s):
             s = _pairs(s, self.keys)
         if 'ip' in rules and '.' in s:
-            s = IPV4.sub(lambda m: _ip(m, s, struct), s)
+            keep = self._kept(s) if struct else ()
+            s = IPV4.sub(lambda m: m.group(0) if any(a <= m.start() < b for a, b in keep) else _ip(m, s), s)
         if 'host' in rules and '.' in s:
-            s = INNER_ZONE.sub(MASK, s)
+            s = INNER_ZONE_URL.sub(MASK, s)
+            s = INNER_ZONE.sub(lambda m: m.group(0) if PACKAGE_BEFORE.search(s[max(0, m.start() - 20):m.start()]) else MASK, s)
             s = INNER_HOST.sub(lambda m: _inner(m, s), s)
         if self.hosts:
-            s = self.hosts.sub(MASK, s)
+            keep = self._kept(s) if struct else ()
+            s = self.hosts.sub(lambda m: m.group(0) if any(a <= m.start() < b for a, b in keep) else MASK, s)
         if 'email' in rules and '@' in s:
             s = EMAIL.sub(MASK, s)
         for rx in self.extra:
             s = rx.sub(MASK, s)
         return s
+
+    def keep_routes(self, paths):
+        """지도 안 서버의 라우트를 알려 준다. 라우트에 글자 그대로 적힌 점 넷 숫자나 hosts 의 이름은 주소가 아니라 경로의 이름이므로, struct 는 그 라우트에 맞은 자리에서만 둔다."""
+        odd = sorted({p for p in paths if IPV4.search(p) or (self.hosts and self.hosts.search(p))}, key=len, reverse=True)
+        one = lambda p: ''.join(r'[^/\s?#]+' if x.startswith('{') else re.escape(x) for x in re.split(r'(\{[^{}]*\})', p.rstrip('/')))
+        self.routes = re.compile(r'(?<![/:])(?:' + '|'.join(map(one, odd)) + r')(?![\w.\-:])') if odd else None
+
+    def _kept(self, s):
+        return [m.span() for m in self.routes.finditer(s)] if self.routes else ()
 
     def text(self, s):
         return self._apply(s, self.rules)
@@ -353,9 +483,14 @@ class Masker:
             out.append(ln)
         return out
 
-    def headers(self, s):
+    def headers(self, s, alias=None):
         """소스 원문에서 인증 헤더에 넣는 문자열의 구간들과 그 자리에 놓인 이름들. 값만 떼어 낸 글로는 알 수 없어 원문의 자리로 본다."""
-        return header_spans(s) if 'token' in self.rules else ([], set())
+        return header_spans(s, alias) if 'token' in self.rules else ([], set(), set())
+
+    def header_aliases(self, s):
+        return header_aliases(s) if 'token' in self.rules else {}
+
+    path_like = staticmethod(path_like)
 
     def deep(self, v, how='struct', keep=()):
         """dict · list 안의 모든 글을 가린다(사전의 열쇠는 두고 값만). keep 에 적은 칸은 이름이라 건드리지 않는다."""
@@ -378,7 +513,7 @@ class Masker:
         if 'ip' in self.rules:
             s = IPV4.sub(lambda m: m.group(0) if int(m.group(1)) in (0, 255) else MASK_IP, s)
         if 'host' in self.rules:
-            s = INNER_HOST.sub(MASK, INNER_ZONE.sub(MASK, s))
+            s = INNER_HOST.sub(MASK, INNER_ZONE.sub(MASK, INNER_ZONE_URL.sub(MASK, s if '://' in s else '://' + s)))[0 if '://' in s else 3:]
         if self.hosts:
             s = self.hosts.sub(MASK, s)
         for rx in self.extra:

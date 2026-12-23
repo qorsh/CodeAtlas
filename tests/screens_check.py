@@ -6,15 +6,17 @@
   · Android 단추 → 메서드: 리스너를 다는 여러 꼴과 onClick 의 분기(switch · when · if)
   · iOS 화면 전환: 스토리보드의 segue, 코드의 performSegue · instantiateViewController
   · 주석 처리한 코드는 보내는 값도 호출도 아니다 · IDE 가 만든 빈 주석 틀은 설명이 아니다
-  · 인증 헤더의 값 · 작성자 · 사내 호스트는 결과 파일 어디에도 남지 않는다 · 경로 안의 점 넷 숫자는 그대로 둬 접속 기록과 맞는다
+  · 인증 헤더의 값 · 작성자 · 사내 호스트는 결과 파일 어디에도 남지 않는다 · 경로 안의 점 넷 숫자는 서버의 경로에 맞을 때만 둬 접속 기록과 맞는다
   · 상자의 상한(12개) 뒤에 있는 메서드도 고르면 보인다
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, 'atlas'))
@@ -494,11 +496,274 @@ for title, m, src, want in [
     ('사내 호스트: 우리말 조사가 붙은 것', mk, 'gate.lunch.internal에 붙는다 · 10.1.2.3으로', '‹가림›에 붙는다 · ‹IP›으로'),
     ('사내 호스트: 패키지 이름은 두고', mk, 'com.lunch.internal.Menu · Store.local', 'com.lunch.internal.Menu · Store.local'),
     ('사내 호스트: mask.hosts 는 그 도메인과 아래의 이름만', mh, 'https://A.lunchhouse.example/x · cook01 · cook012 · b.soup.co.kr가 · hotsoup.co.kr', 'https://‹가림›/x · ‹가림› · cook012 · ‹가림›가 · hotsoup.co.kr'),
-    ('경로 안의 점 넷 숫자는 두고, 호스트 자리와 늘어놓은 주소는 가린다', mk, '/lunch/1.2.3.4/items · http://1.2.3.4/items · 10.0.0.1/10.0.0.2 · /10.1.2.3:80', '/lunch/1.2.3.4/items · http://‹IP›/items · ‹IP›/‹IP› · /‹IP›:80'),
+    ('설명 글의 점 넷 숫자는 경로 꼴이어도 가린다', mk, '/lunch/1.2.3.4/items · http://1.2.3.4/items · 10.0.0.1/10.0.0.2 · /10.1.2.3:80', '/lunch/‹IP›/items · http://‹IP›/items · ‹IP›/‹IP› · /‹IP›:80'),
 ]:
     got = m.text(src)
     check(f'가리기 규칙: {title}', got == want and m.text(got) == got, got)
-check('가리기 규칙: 지도를 잇는 글에서는 경로 안의 사설 대역 숫자도 두고, 주소는 가린다', mk.struct('GET /proxy/10.1.2.3/x') == 'GET /proxy/10.1.2.3/x' and mk.struct('http://10.1.2.3/x') == 'http://‹IP›/x', mk.struct('GET /proxy/10.1.2.3/x'))
+mr = masking.Masker()
+mr.keep_routes({'/proxy/10.1.2.3/x', '/fwd/{ip}/x'})
+got = [m.struct('GET /proxy/10.1.2.3/x') for m in (mk, mr)] + [mr.struct('/fwd/172.16.5.6/x'), mr.struct('http://10.1.2.3/x')]
+check('가리기 규칙: 지도를 잇는 글의 점 넷 숫자는 서버의 경로에 맞을 때만 둔다', got == ['GET /proxy/‹IP›/x', 'GET /proxy/10.1.2.3/x', '/fwd/‹IP›/x', 'http://‹IP›/x'], got)
+
+# ── 비슷하게 생긴 다른 작성법. 확실하지 않으면 잇지 않고, 확실하지 않으면 선언대로 둔다 ──
+
+print('보내는 값: 채우는 여러 꼴')
+VO = """package p;
+public class SoupReq {
+    private String name;
+    private String size;
+    private String memo;
+    public SoupReq() { }
+    public SoupReq(String a, String b, String c) { name = a; size = b; memo = c; }
+    public void setName(String v) { name = v; }
+    public SoupReq setSize(String v) { size = v; return this; }
+    public SoupReq setMemo(String v) { memo = v; return this; }
+    public void fill(String a, String b) { this.name = a; this.size = b; }
+}
+"""
+KVO = 'package p\nclass SoupReq {\n    var name: String? = null\n    var size: String? = null\n    var memo: String? = null\n}\n'
+KDATA = 'package p\ndata class SoupReq(var name: String? = null, var size: String? = null, var memo: String? = null)\n'
+JAPI = 'package p;\npublic interface SoupApi {\n    @POST("/soup/new") Call<Void> make(@Body SoupReq r);\n}\n'
+KAPI = 'package p\ninterface SoupApi {\n    @POST("/soup/new")\n    fun make(@Body r: SoupReq): Call<Void>\n}\n'
+SOUP_SRV = {'srv/s/C.java': 'package s;\n@RestController\npublic class C {\n    @PostMapping("/soup/new")\n    public void make(@RequestBody F f) { }\n}\n',
+            'srv/s/F.java': 'package s;\npublic class F {\n    private String name;\n    private String size;\n    private String memo;\n}\n'}
+
+
+def sends(ext, vo, body, more=''):
+    """화면 하나가 본문 body 로 요청 객체를 채워 보낼 때 → (보내는 필드, 채우지 않았다고 본 필드)."""
+    head = 'package p;\npublic class Scr {\n    SoupApi soupApi;\n%s\n    void go() {\n%s\n    }\n}\n' if ext == 'java' else 'package p\nclass Scr(val soupApi: SoupApi) {\n%s\n    fun go() {\n%s\n    }\n}\n'
+    files = dict(SOUP_SRV, **{f'app/p/SoupReq.{ext}': vo, f'app/p/SoupApi.{ext}': JAPI if ext == 'java' else KAPI, f'app/p/Scr.{ext}': head % (more, body)})
+    with tempfile.TemporaryDirectory() as ws:
+        mem = build(ws, files, [dict(id='app', lang='java' if ext == 'java' else 'kotlin', roots=['app']), dict(id='srv', lang='java', roots=['srv'])])[3]
+    x = mem['SoupApi.make'].get('send', [{}])[0]
+    return [r[0] for r in x.get('rows', []) if r[1]], x.get('unset') or []
+
+
+ALL = (['name', 'size', 'memo'], [])
+NEW, SEND = 'SoupReq r = new SoupReq();\n', '\nsoupApi.make(r);'
+KSEND = '\nsoupApi.make(r)'
+FILL = '    void fillAll(SoupReq r) {\n        r.setName("a");\n        r.setSize("b");\n        r.setMemo("c");\n    }'
+got = {k: sends('java', VO, body, more) for k, body, more in [
+    ('사슬', NEW + 'r.setName("a");\nr.setSize("b").setMemo("c");' + SEND, ''),
+    ('new 뒤의 사슬', 'SoupReq r = new SoupReq().setSize("b").setMemo("c");\nr.setName("a");' + SEND, ''),
+    ('다른 메서드에 넘김', NEW + 'fillAll(r);' + SEND, FILL),
+    ('한꺼번에 채우는 메서드', NEW + 'r.fill("a", "b");' + SEND, ''),
+    ('복사 도구', NEW + 'BeanUtils.copyProperties(form, r);' + SEND, ''),
+    ('익명 클래스의 블록', 'SoupReq r = new SoupReq() {{ setName("a"); setSize("b"); setMemo("c"); }};' + SEND, ''),
+    ('다른 메서드가 채우는 멤버', 'r.setSize("b");' + SEND, '    SoupReq r = new SoupReq();\n    void onName() {\n        r.setName("a");\n        r.setMemo("m");\n    }'),
+]}
+check('보내는 값: Java 의 사슬 · 넘겨서 채우기 · 블록 · 멤버 변수로 채운 필드를 빼지 않는다', all(v == ALL for v in got.values()), got)
+got = {
+    'this(…)': sends('java', VO.replace('public SoupReq() { }', 'public SoupReq() { this("a", "b", "c"); }'), NEW + SEND),
+    '초기화 블록': sends('java', VO.replace('    public SoupReq() { }', '    { memo = "z"; }\n    public SoupReq() { }'), NEW + 'r.setName("a");\nr.setSize("b");' + SEND),
+}
+check('보내는 값: 생성자의 this(…) · 초기화 블록이 채운 필드를 빼지 않는다', all(v == ALL for v in got.values()), got)
+got = {k: sends('kt', vo, body) for k, vo, body in [
+    ('apply', KVO, 'val r = SoupReq().apply {\n name = "a"\n size = "b"\n memo = "c"\n }' + KSEND),
+    ('also', KVO, 'val r = SoupReq().also {\n it.name = "a"\n it.size = "b"\n it.memo = "c"\n }' + KSEND),
+    ('with', KVO, 'val r = SoupReq()\nwith(r) {\n name = "a"\n size = "b"\n memo = "c"\n }' + KSEND),
+    ('copy', KDATA, 'val r = SoupReq()\nsoupApi.make(r.copy(name = "a"))'),
+]}
+check('보내는 값: Kotlin 의 apply · also · with · copy 로 채운 필드를 빼지 않는다', all(v == ALL for v in got.values()), got)
+got = [sends('java', VO, NEW + 'r.setName("a");\nr.setSize("b");' + SEND)]
+check('보내는 값: 모든 쓰임을 읽었고 채우는 곳이 없을 때만 뺀다', got == [(['name', 'size'], ['memo'])], got)
+
+print('iOS 화면 전환: 여러 스토리보드')
+
+
+def scene(vid, cls, ident='', seg=''):
+    return (f'<scene sceneID="s{vid}"><objects><viewController id="{vid}" customClass="{cls}" sceneMemberID="viewController"' + (f' storyboardIdentifier="{ident}"' if ident else '') + '>'
+            + (f'<connections><segue destination="{seg}" kind="show" identifier="next" id="g{vid}"/></connections>' if seg else '') + '</viewController></objects></scene>')
+
+
+board = lambda *s: '<?xml version="1.0"?><document initialViewController="a"><scenes>' + ''.join(s) + '</scenes></document>'
+empty = lambda *names: {f'ios/{c}.m': f'@implementation {c}\n- (void)viewDidLoad {{ }}\n@end\n' for c in names}
+BOARDS = {
+    'ios/One.storyboard': board(scene('a', 'SoupVC', seg='b'), scene('b', 'BreadVC', 'Detail')),
+    'ios/Two.storyboard': board(scene('a', 'RiceVC', seg='b'), scene('b', 'FishVC', 'Detail')),
+    'ios/sub/One.storyboard': board(scene('a', 'TeaVC', seg='b'), scene('b', 'CakeVC')),
+    'ios/SoupVC.m': """@implementation SoupVC
+- (void)go { [self performSegueWithIdentifier:@"next" sender:self]; }
+- (void)two { id v = [[UIStoryboard storyboardWithName:@"Two" bundle:nil] instantiateViewControllerWithIdentifier:@"Detail"]; }
+- (void)held { UIStoryboard *s = [UIStoryboard storyboardWithName:@"Two" bundle:nil]; id v = [s instantiateViewControllerWithIdentifier:@"Detail"]; }
+- (void)mine { id v = [self.storyboard instantiateViewControllerWithIdentifier:@"Detail"]; }
+- (void)given:(UIStoryboard *)s { id v = [s instantiateViewControllerWithIdentifier:@"Detail"]; }
+@end
+""",
+    'ios/RiceVC.m': '@implementation RiceVC\n- (void)mine { id v = [self.storyboard instantiateViewControllerWithIdentifier:@"Detail"]; }\n@end\n',
+    'ios/TeaVC.m': '@implementation TeaVC\n- (void)go { [self performSegueWithIdentifier:@"next" sender:self]; }\n@end\n',
+}
+BOARDS.update(empty('BreadVC', 'FishVC', 'CakeVC'))
+with tempfile.TemporaryDirectory() as ws:
+    _, units, _, mem, _ = build(ws, BOARDS, [dict(id='ios', lang='objc', roots=['ios'])])
+    to = lambda k: [units[x[0]]['name'] for x in mem[k].get('nav', [])]
+    check('여러 스토리보드: 이름을 적은 스토리보드의 화면으로만 잇는다', (to('SoupVC.two'), to('SoupVC.held')) == (['FishVC'], ['FishVC']), (to('SoupVC.two'), to('SoupVC.held')))
+    check('여러 스토리보드: self.storyboard 는 그 화면이 놓인 스토리보드다', (to('SoupVC.mine'), to('RiceVC.mine')) == (['BreadVC'], ['FishVC']), (to('SoupVC.mine'), to('RiceVC.mine')))
+    check('여러 스토리보드: 어느 것인지 모르면 잇지 않는다', to('SoupVC.given:') == [], to('SoupVC.given:'))
+    check('여러 스토리보드: 폴더가 다른 같은 이름의 스토리보드도 따로 읽는다', (to('SoupVC.go'), to('TeaVC.go')) == (['BreadVC'], ['CakeVC']), (to('SoupVC.go'), to('TeaVC.go')))
+with tempfile.TemporaryDirectory() as ws:
+    call = lambda who: f'let vc = {who}.instantiateViewController(withIdentifier: "Detail")'
+    SW = {'ios/One.storyboard': BOARDS['ios/One.storyboard'], 'ios/Two.storyboard': board(scene('b', 'FishVC', 'Detail')), 'ios/S.swift': f"""class SoupVC: UIViewController {{
+    func named() {{ {call('UIStoryboard(name: "Two", bundle: nil)')} }}
+    func held() {{
+        let sb = UIStoryboard(name: "Two", bundle: nil)
+        {call('sb')}
+    }}
+    func mine() {{ {call('storyboard?')} }}
+    func given(sb: UIStoryboard) {{ {call('sb')} }}
+}}
+class BreadVC: UIViewController {{ func z() {{ }} }}
+class FishVC: UIViewController {{ func z() {{ }} }}
+"""}
+    _, units, _, mem, _ = build(ws, SW, [dict(id='ios', lang='swift', roots=['ios'])])
+    got = [to('SoupVC.' + k) for k in ('named', 'held', 'mine', 'given')]
+    check('여러 스토리보드: Swift 도 같다', got == [['FishVC'], ['FishVC'], ['BreadVC'], []], got)
+
+print('Android 단추: 같은 id · 오버로드 · 많은 레이아웃')
+rows = lambda *r: LAYOUT % '\n'.join(view('Button', i, t) for i, t in r)
+SAME = {
+    A + 'res/layout/activity_soup.xml': rows(('btn_ok', '수프 확인')), A + 'res/layout/dialog_ask.xml': rows(('btn_ok', '대화 확인'), ('btn_no', '아니오')),
+    A + 'res/layout/fragment_tea.xml': rows(('btn_cup', '컵')),
+    A + 'java/p/SoupActivity.java': """package p;
+public class SoupActivity extends Activity {
+    void onCreate(Bundle b) {
+        setContentView(R.layout.activity_soup);
+        findViewById(R.id.btn_ok).setOnClickListener(v -> saveSoup());
+        View d = inflate(R.layout.dialog_ask);
+        d.findViewById(R.id.btn_ok).setOnClickListener(v -> askYes());
+        d.findViewById(R.id.btn_no).setOnClickListener(v -> pour(3));
+    }
+    void saveSoup() { }
+    void askYes() { }
+    void pour() { }
+    void pour(int n) { }
+}
+""",
+    A + 'java/p/TeaFragment.kt': """package p
+class TeaFragment : Fragment() {
+    private lateinit var b: FragmentTeaBinding
+    override fun onViewCreated(view: View, s: Bundle?) {
+        b.btnCup.apply { setOnClickListener { fillCup() } }
+    }
+    private fun fillCup() { }
+}
+""",
+}
+with tempfile.TemporaryDirectory() as ws:
+    _, units, _, mem, by = build(ws, SAME, [JAVA_APP, KT_APP])
+    ui = lambda name: [[x[1], x[3]] for x in mem[name].get('ui', [])]
+    check('같은 id: 한 화면이 레이아웃 둘을 쓰면 그 뷰가 나온 레이아웃의 글을 붙인다', (ui('SoupActivity.saveSoup'), ui('SoupActivity.askYes')) == ([['수프 확인', 'activity_soup.xml']], [['대화 확인', 'dialog_ask.xml']]), (ui('SoupActivity.saveSoup'), ui('SoupActivity.askYes')))
+    pours = [(m['s'], [x[1] for x in m.get('ui', [])]) for m in by['SoupActivity']['m'] if m['n'] == 'pour']
+    check('오버로드: 인자 수가 맞는 메서드에 붙는다', [bool(u) for s, u in sorted(pours, key=lambda p: 'int' in p[0])] == [False, True], pours)
+    check('Android 단추: Kotlin 의 뷰.apply { setOnClickListener { … } }', ui('TeaFragment.fillCup') == [['컵', 'fragment_tea.xml']], ui('TeaFragment.fillCup'))
+
+
+def screens_time(n):
+    files = {A + f'java/p/A{i}.kt': f'package p\nclass A{i} : Activity() {{\n    fun a() {{\n        setContentView(R.layout.l{i})\n        findViewById(R.id.ok).setOnClickListener {{ go() }}\n        findViewById(R.id.no).setOnClickListener {{ go() }}\n    }}\n    fun go() {{ }}\n}}\n' for i in range(n)}
+    files.update({A + f'res/layout/l{i}.xml': rows(('ok', f'확인{i}'), ('no', f'취소{i}')) for i in range(n)})
+    with tempfile.TemporaryDirectory() as ws:
+        t = time.time()
+        mem = build(ws, files, [KT_APP])[3]
+        return time.time() - t, sum(sorted(x[1] for x in mem[f'A{i}.go'].get('ui', [])) == sorted([f'확인{i}', f'취소{i}']) for i in range(n))
+
+
+(t1, n1), (t2, n2) = screens_time(300), screens_time(600)
+check('많은 레이아웃: 화면 600개(레이아웃 512개를 넘는다)가 저마다 제 글을 얻고, 시간은 화면 수만큼만 는다', (n1, n2) == (300, 600) and t2 < t1 * 5 + 1, (n1, n2, round(t1, 2), round(t2, 2)))
+
+print('가리기와 연결: 호출은 끊기지 않는다')
+srv = lambda *paths: 'package s;\n@RestController\npublic class C {\n' + ''.join(f'    @GetMapping("{p}")\n    public void r{i}() {{ }}\n' for i, p in enumerate(paths)) + '}\n'
+PATHS = ['/soup/list', '/soup/one', '/soup/two', '/soup/three', '/soup/four', '/build01/x', '/lunch/1.2.3.4/items', '/fwd/{h}/x']
+LINK = {
+    'srv/s/C.java': srv(*PATHS),
+    'app/p/Net.java': """package p;
+public class Net {
+    void a() { client.fetch(ACCESS_TOKEN, "/soup/list"); }
+    void b() { client.call("X-Auth-Token", "/soup/one"); }
+    void c() { send(Keys.AUTH_TOKEN, "/soup/two", 1); }
+    void d() { send("/soup/three"); }
+    void e() { map.put(Keys.API_KEY, "/soup/four"); }
+    void f() { go("proxy/172.16.5.6/x"); go("smb:/10.9.8.7/share"); go("https://gw.lunch.example/fwd/10.1.2.3/x"); }
+    /** 점검: /fwd/10.4.4.4/x · tcp/10.4.4.5 · /vpn/52.3.3.3 */
+    void g() { }
+}
+""",
+    'web/a.ts': "export async function list() { return http(ACCESS_TOKEN, '/soup/list'); }\nexport function one() { return api(API_KEY, \"/soup/one\"); }\n",
+    'ios/N.swift': 'class N {\n    func a() { client.call(Keys.accessToken, "/soup/list") }\n    func b() { client.call(kAccessToken, "/soup/one") }\n}\n',
+}
+with tempfile.TemporaryDirectory() as ws:
+    slash = dict(rules=['client-slash-literal'])
+    cfg, units, edges, mem, _ = build(ws, LINK, [dict(id='srv', lang='java', roots=['srv']), dict(id='app', lang='java', roots=['app'], **slash), dict(id='web', lang='ts', roots=['web'], **slash),
+                                                 dict(id='ios', lang='swift', roots=['ios'], **slash)], mask=dict(hosts=['build01']))
+    got = {k: [units[h[0]]['m'][h[1]].get('route', '')[4:] for h in m['h']] for k, m in mem.items() if m.get('h')}
+    want = {'Net.a': ['/soup/list'], 'Net.b': ['/soup/one'], 'Net.c': ['/soup/two'], 'Net.d': ['/soup/three'], 'Net.e': ['/soup/four'], 'N.a': ['/soup/list'], 'N.b': ['/soup/one']}
+    ts = sorted(v[0] for k, v in got.items() if k.split('.')[0] not in ('Net', 'N'))
+    check('가리기와 연결: 헤더 이름과 나란히 적은 경로도 그 API 에 이어진다 (Java · TypeScript · Swift)', {k: got.get(k) for k in want} == want and ts == ['/soup/list', '/soup/one'], got)
+    text = {f: open(os.path.join(ws, f), encoding='utf-8').read() for f in os.listdir(ws) if f.endswith('.json') and 'config' not in f}
+    left = sorted({x for t in text.values() for x in re.findall(r'(?<![\d.])(?:10|172|52)\.\d+\.\d+\.\d+', t)})
+    check('가리기와 연결: 서버의 경로에 맞지 않은 주소는 경로 꼴로 적혀 있어도 남지 않는다 (사설 · 공인, 설명 글까지)', left == [], left)
+    routes = [m['route'] for m in mem.values() if m.get('route')]
+    check('가리기와 연결: mask.hosts 의 이름과 점 넷 숫자가 경로의 한 칸이면 라우트는 그대로다', {'GET /build01/x', 'GET /lunch/1.2.3.4/items'} <= set(routes), routes)
+    log = os.path.join(ws, 'access.log')
+    open(log, 'w').write('198.51.100.7 - - [02/Dec/2026:10:00:00 +0900] "GET /build01/x HTTP/1.1" 500 12\n' * 3)
+    atlas(cfg, 'ingest', log)
+    rt = json.load(open(os.path.join(ws, 'atlas-runtime.json'), encoding='utf-8'))
+    check('가리기와 연결: 그 라우트의 접속 기록이 맞는다', rt.get('matched') == 3, {k: rt.get(k) for k in ('total', 'matched')})
+
+print('인증 헤더: 여러 작성법')
+val = lambda i: 'tray' + 'abcdefghijklmnopqrstuvwxyz'[i] + 'zq'      # 숫자 없는 평범한 낱말: 모양만으로는 비밀인지 알 수 없다
+WAYS = {
+    'src/Ways.java': f"""package lunch;
+public class Ways {{
+    static final String HEAD = "{AUTH}";
+    void a() {{ b.addHeader("token", "{val(0)}"); b.addHeader("apikey", "{val(1)}"); b.addHeader("access_token", "{val(2)}"); }}
+    void c() {{ b.addHeader(HEAD, "{val(3)}"); }}
+    void d() {{ b.addHeader("{AUTH}", tok()); }}
+    String tok() {{ return "{val(4)}"; }}
+    void e() {{ b.addHeader("{AUTH}", Keys.LUNCH_TRAY); }}
+    void f() {{ b.addHeader("{AUTH}", String.format("Lunch %s", "{val(5)}")); }}
+    void g() {{ cfg.allowedHeaders("{AUTH}", "Content-Type"); }}
+    /** 시험: curl -H "token: {val(6)}" */
+    void h() {{ }}
+}}
+""",
+    'src/Keys.java': f'package lunch;\npublic class Keys {{\n    static final String LUNCH_TRAY = "{val(7)}";\n}}\n',
+    'ios/Ways.m': f"""@implementation WaysOC
+- (void)a {{ [d setObject:@"{val(8)}" forKey:@"{AUTH}"]; }}
+- (void)b {{ [s set{AUTH}HeaderFieldWithUsername:@"{val(9)}" password:@"{val(10)}"]; }}
+@end
+""",
+    'web/ways.ts': f"export function a() {{ headers.append('{AUTH}', `{val(11)}`); headers['{AUTH}'] = `{val(12)}`; }}\nexport const h = {{ {AUTH}: `{val(13)}` }};\n",
+    'swift/Ways.swift': f'class WaysSW {{\n    func a() {{ let h: HTTPHeaders = [.{AUTH.lower()}("{val(14)}")] }}\n    func b() {{ let h = HTTPHeader(name: "{AUTH}", value: "{val(15)}") }}\n}}\n',
+}
+with tempfile.TemporaryDirectory() as ws:
+    cfg, units, edges, mem, _ = build(ws, WAYS, [dict(id='s', lang='java', roots=['src']), dict(id='i', lang='objc', roots=['ios']), dict(id='w', lang='ts', roots=['web']), dict(id='x', lang='swift', roots=['swift'])])
+    text = ''.join(open(os.path.join(d, f), encoding='utf-8', errors='replace').read() for d, _, fs in os.walk(ws) if '/src' not in d[len(ws):] for f in fs if f != 'atlas.config.json')
+    left = [val(i) for i in range(16) if val(i) in text]
+    check('인증 헤더: 줄표 없는 이름 · 상수에 담은 이름 · 메서드가 돌려준 값 · 다른 파일의 상수 · 백틱 · setObject:forKey: 의 값이 지도와 캐시에 없다', left == [], left)
+    check('인증 헤더: 이름만 늘어놓은 것은 값이 아니다', mk.text(f'allowedHeaders("{AUTH}", "Content-Type")') == f'allowedHeaders("{AUTH}", "Content-Type")' and mk.text(f'List.of("{AUTH}", "Content-Type")') == f'List.of("{AUTH}", "Content-Type")')
+
+print('가리기 규칙: 내부 구역과 긴 글')
+for title, m, src, want in [
+    ('대문자로 적은 주소', mk, 'https://API.CORP.Example.com/x', 'https://‹가림›/x'),
+    ('다른 나라 꼬리', mk, 'http://hr.internal.shop.com.au · http://x.intranet.shop.fr', 'http://‹가림› · http://‹가림›'),
+    ('패키지 이름은 둔다', mk, 'import corp.example.com', 'import corp.example.com'),
+    ('인코딩한 주소의 mask.hosts', mh, 'next=http%3A%2F%2Fcook01%2Fa', 'next=http%3A%2F%2F‹가림›%2Fa'),
+]:
+    got = m.text(src)
+    check(f'내부 구역: {title}', got == want, got)
+slow = {}
+for name, src in [('setValue 만 이어진 글', '[r setValue:x forKey:@"token"]\n' * 4000), ('세미콜론 없는 setValue', '[r setValue:x ' * 9000), ('corp. 가 이어진 글', 'corp.' * 6000), ('여는 괄호', f'addHeader("{AUTH}", ' + '(' * 6000)]:
+    t = time.time()
+    mk.text(src)
+    slow[name] = round(time.time() - t, 2)
+check('가리기 규칙: 같은 낱말이 끝없이 이어진 글에서도 느려지지 않는다', max(slow.values()) < 2, slow)
+
+print('설명: 사람이 쓴 말은 남긴다')
+TOLD = [('재고가 있으면 true(없으면 false);', '// 재고가 있으면 true(없으면 false);'), ('returns cached value (see spec);', '// returns cached value (see spec);'), ('Time: cooking minutes', '/** Time: cooking minutes */'), ('@deprecated', '/** @deprecated */')]
+with tempfile.TemporaryDirectory() as ws:
+    mem = build(ws, {'src/Told.java': 'package lunch;\npublic class Told {\n' + ''.join(f'    {c}\n    void m{i}() {{ }}\n' for i, (_, c) in enumerate(TOLD)) + '}\n'}, [dict(id='s', lang='java', roots=['src'])])[3]
+    got = [mem[f'Told.m{i}'].get('d', '') for i in range(len(TOLD))]
+    check('설명: 코드나 이름표처럼 보이는 설명을 지우지 않는다', all(w in g for (w, _), g in zip(TOLD, got)), got)
 
 print('상자의 상한: 고른 메서드는 가려지지 않는다')
 if shutil.which('node'):
@@ -509,6 +774,13 @@ if shutil.which('node'):
         r = subprocess.run(['node', os.path.join(REPO, 'tests', 'viewer-smoke.js'), os.path.join(REPO, 'code-atlas.html'), ws], capture_output=True, text=True, timeout=120)
         line = next((x for x in r.stdout.splitlines() if x.startswith('상한 뒤의 메서드')), '')
         check('상자의 상한: 열두 개 뒤의 메서드를 고르거나 그 메서드가 흐름에 걸리면 상자에 나오고, 놓으면 돌아온다', r.returncode == 0 and '유닛 1개' in line and '한 번에 17개' in line and '화면 전환: 4곳' in r.stdout, (line, r.stderr[-600:]))
+    with tempfile.TemporaryDirectory() as ws:
+        pots = ('Pot', 'Pan', 'Cup', 'Jar')
+        hub = {f'src/{n}.java': f'package lunch;\npublic class {n} {{\n' + ''.join(f'    void {n.lower()}{i}() {{ }}\n' for i in range(45)) + '}\n' for n in pots}
+        hub['src/Hub.java'] = 'package lunch;\npublic class Hub {\n' + ''.join(f'    {n} {n.lower()};\n' for n in pots) + '    void all() {\n' + ''.join(f'        {n.lower()}.{n.lower()}{i}();\n' for n in pots for i in range(45)) + '    }\n}\n'
+        build(ws, hub, [dict(id='s', lang='java', roots=['src'])])
+        r = subprocess.run(['node', os.path.join(REPO, 'tests', 'viewer-smoke.js'), os.path.join(REPO, 'code-atlas.html'), ws], capture_output=True, text=True, timeout=120)
+        check('상자의 상한: 길어진 상자 넷이 고른 상자도 서로도 덮지 않고, 고른 상자가 누르기를 받는다', r.returncode == 0 and '길어진 상자: 한 번에 4개까지' in r.stdout, r.stdout[-300:] + r.stderr[-600:])
 else:
     print('  건너뜀  Node 가 없습니다')
 

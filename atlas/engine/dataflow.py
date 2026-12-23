@@ -481,7 +481,7 @@ for (sid, key), tu in df_table_units.items():
 
 # ── 3) 요청 값: VO 필드, 서버가 받는 꼴, 앱이 채우는 필드 ──
 DF_FIELD = re.compile(r'^[ \t]*((?:@[\w.]+(?:\([^()]*\))?\s*)*)(?:(?:private|protected|public)\s+)(?!static\b)(?:final\s+|transient\s+|volatile\s+)*([\w.<>\[\], ?]+?)\s+([A-Za-z_]\w*)\s*(=[^;]*)?;', re.M)
-DF_KT_FIELD = re.compile(r'((?:@[\w.:]+(?:\([^()]*\))?\s*)*)\b(?:val|var)\s+([A-Za-z_]\w*)\s*:[^=,)\n]*(=\s*[^,)\n]+)?')
+DF_KT_FIELD = re.compile(r'((?:@[\w.:]+(?:\([^()]*\))?\s*)*)\b(?:val|var)\s+([A-Za-z_]\w*)\s*:[^=,)\n]*(=\s*[^,)\n}]+)?')
 df_fields_cache = {}
 DF_PRIMITIVE = {'int', 'long', 'short', 'byte', 'float', 'double', 'boolean', 'char'}      # 채우지 않아도 0 · false 로 나간다
 
@@ -671,6 +671,116 @@ for i, u in enumerate(units):
         if sets:
             m['sets'] = [[t, f] for t, f in sets.items()]
 
+
+# "선언만 있고 채우는 곳이 없는 필드"는 VO 를 만들고 채우는 자리를 모두 읽었을 때만 말할 수 있다. 아래를 하나라도 벗어나면 판단하지 않고 선언대로 보인다:
+#   · 그 타입이 나오는 곳은 import, 자기 자신, 호출 선언의 @Body, 그리고 new VO() 로 만들어 곧바로 채우고 보내는 메서드뿐이다
+#   · 그 메서드 안에서 변수는 r.setX(…); · r.x = … · r.getX() · null 과 견주기 · 호출 선언에 넘기기로만 쓰인다 (사슬 · 블록 · 위임 · 다른 변수에 옮기기는 모른다)
+#   · VO 에 초기화 블록, 다른 생성자로 넘기는 생성자, 여러 필드를 채우는 setX 가 없다
+def df_plain_vo(t):
+    """이 VO(와 상위 클래스)의 필드는 setX 와 기본값으로만 채워지는가."""
+    for x in [t] + ancestors_of(t):
+        u, code = units[x], file_info[units[x]['file']]['code']
+        for a, b in u['ranges']:
+            depth, prev, k0 = 0, '', a
+            for k in range(a, min(b + 1, len(code))):
+                c = code[k]
+                if c == '{':
+                    if depth == 1 and (prev in ';{}' or re.search(r'\b(?:static|init)\s*$', code[max(k0, k - 10):k])):
+                        return False
+                    depth += 1
+                elif c == '}':
+                    depth -= 1
+                if not c.isspace():
+                    prev = c
+            if re.search(r'\b(?:this|super)\s*\(\s*[^)\s]', code[a:b + 1]):
+                return False
+        fields = {f[0] for f in df_fields(x)}
+        for m in u['members']:
+            if re.match(r'set[A-Z]', m['n'].split('.')[-1]):
+                body = code[m['a']:m['b'] + 1]
+                if len({v for v in re.findall(r'\b([A-Za-z_]\w*)\s*=(?!=)', body) if v in fields}) > 1 or re.search(r'\{.*\bset[A-Z]\w*\s*\(', body, re.S):
+                    return False
+    return True
+
+
+def df_plain_use(text, typ, names, senders):
+    """메서드 본문 하나가 typ 을 만들고 채우고 보내는 것뿐인가. names 는 그 VO 의 필드, senders 는 typ 을 @Body 로 받는 호출 선언의 이름들."""
+    made = 0
+    for nm in DF_NEW.finditer(text):
+        var, got = (nm.group(1), nm.group(2)) if nm.group(1) else (nm.group(3), nm.group(4))
+        if got != typ:
+            continue
+        made += 1
+        tail = re.match(r'\s*', text[nm.end():]).group(0)
+        nxt = text[nm.end() + len(tail):nm.end() + len(tail) + 1]
+        if nxt != ';' and ('\n' not in tail or nxt in '.?{'):
+            return False
+        decl = re.search(r'\b' + typ + r'\s+' + var + r'\s*[;=]|\bva[lr]\s+' + var + r'\b', text)
+        if not decl:                                    # 멤버 변수: 다른 메서드가 채울 수 있다
+            return False
+        for vm in re.finditer(r'(?<![\w.])' + var + r'\b', text):
+            at, rest, before = vm.start(), text[vm.end():], text[:vm.start()]
+            if nm.start() <= at < nm.end() or decl.start() <= at < decl.end():
+                continue
+            sm = re.match(r'\s*\.\s*(set|get|is)([A-Z]\w*)\s*\(', rest)
+            if sm:
+                f = sm.group(2)[:1].lower() + sm.group(2)[1:]
+                q = close_paren(text, vm.end() + sm.end() - 1)
+                if sm.group(1) != 'set' or (f in names and not re.match(r'\s*[.?]', text[q + 1:])):
+                    continue
+                return False
+            if re.match(r'\s*\.\s*[a-z_]\w*\s*(?:=(?!=)|[;,)+]|[=!]=)', rest) or re.match(r'\s*[!=]=\s*null\b', rest) or re.search(r'\bnull\s*[!=]=\s*$', before):
+                continue
+            p = df_paren_owner(text, at)
+            fn = re.search(r'([A-Za-z_]\w*)\s*$', text[max(0, p - 80):p]) if p >= 0 else None
+            if fn and fn.group(1) in senders and re.match(r'\s*[,)]', rest):
+                continue
+            return False
+    # 변수에 담지 않고 만든 것(send(new VO(…)) · VO.builder())이 섞여 있으면 모른다. 선언의 타입 이름은 뺀다
+    return made > 0 and made == len(re.findall(r'\b' + typ + r'\s*(?=[(.]|::|<)', text))
+
+
+def df_sure_types():
+    senders, where = defaultdict(set), defaultdict(set)
+    for i, u in enumerate(units):
+        for mi, m in enumerate(u['members']):
+            if m.get('body') and m['body']['how'] == 'body' and m['body']['t']:
+                senders[m['body']['t']].add(m['n'].split('.')[-1])
+                where[m['body']['t']].add((i, mi))
+    if not senders:
+        return
+    rx, spots = re.compile(r'\b(' + '|'.join(map(re.escape, senders)) + r')\b'), defaultdict(set)
+    bad, plain = set(), {}
+    owners = defaultdict(list)
+    for i, u in enumerate(units):
+        if u['file'] and file_info[u['file']]['lang'] in ('java', 'kotlin'):
+            owners[u['file']].append(i)
+    for rel, idx in owners.items():
+        code = file_info[rel]['code']
+        for m in rx.finditer(code):
+            typ, at = m.group(1), m.start()
+            if typ in bad or re.search(r'(?:^|\n)[ \t]*import\b[^\n]*$', code[max(0, at - 200):at]):
+                continue
+            here = [i for i in idx if any(a <= at <= b for a, b in units[i]['ranges'])]
+            if any(units[i]['name'].split('+')[0] == typ for i in here):
+                continue
+            spot = next(((i, mi) for i in here for mi in [member_at(units[i], at)] if mi is not None), None)
+            if spot is None or (spot not in where[typ] and not any(t == typ for t, _ in units[spot[0]]['members'][spot[1]].get('sets', []))):
+                bad.add(typ)                            # 멤버 변수, 매개변수로 받는 메서드, 돌려주는 메서드 …
+            elif spot not in where[typ]:
+                spots[typ].add(spot)
+    for typ in senders:
+        found = {df_type_unit(units[i]['sys'], typ) for i, _ in where[typ]}
+        t = next(iter(found)) if len(found) == 1 else None
+        if typ in bad or t is None or not df_plain_vo(t):
+            continue
+        names = {f[0] for f in df_fields(t)}
+        if all(df_plain_use(file_info[units[i]['file']]['code'][units[i]['members'][mi]['a']:units[i]['members'][mi]['b'] + 1], typ, names, senders[typ]) for i, mi in spots[typ]):
+            for i, mi in where[typ]:
+                units[i]['members'][mi]['body']['sure'] = 1
+
+
+df_sure_types()
 
 # 서버 쪽: 요청을 받은 메서드에서 부르는 메서드들을 따라가며 필수 검사, 옮겨 담기, SQL 을 모은다
 def fi_src(fi, mm):

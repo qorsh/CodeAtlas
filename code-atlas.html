@@ -546,8 +546,26 @@ function computeRows(){
     u.rows = [...keep].sort((a, b) => a - b); u.tall = hard > MAXM;
     if (u.tall) tallUnits.push(u);
   }
-  for (const u of new Set([...old, ...tallUnits])){ const h = cardH(u); if (u.h !== h){ u.h = h; for (const e of u.out) e.geo = null; for (const e of u.in) e.geo = null; } }
+  const at = new Map([...old, ...tallUnits].map(u => [u, [u.y, u.h]]));
+  for (const u of at.keys()){ u.y -= u.dy || 0; u.dy = 0; u.h = cardH(u); }
+  // 길어진 카드가 고른 카드 · 그 상대 · 다른 길어진 카드를 덮지 않게 잠시 위아래로 비켜 놓는다(옆으로는 움직이지 않는다). 고른 카드는 제자리에 있다
+  if (tallUnits.length){
+    const gap = 14, keep = new Set(S ? [UNITS[S.u]] : []), hit = (u, y, p) => u.x < p.x + p.w && p.x < u.x + u.w && y < p.y + p.h + gap && p.y < y + u.h + gap;
+    if (S && S.m != null){ const m = UNITS[S.u].m[S.m]; if (m) for (const [t] of [...(m.c || []), ...(m.h || []), ...m.callers]) if (!UNITS[t].tall) keep.add(UNITS[t]); }
+    const placed = [...keep];
+    for (const u of tallUnits.slice().sort((a, b) => a.y - b.y)){
+      if (keep.has(u)) continue;
+      const free = y => !placed.some(p => hit(u, y, p));
+      if (!free(u.y)){
+        const ys = placed.filter(p => u.x < p.x + p.w && p.x < u.x + u.w).flatMap(p => [p.y - u.h - gap, p.y + p.h + gap]).filter(free);
+        if (ys.length){ const y = ys.reduce((a, b) => Math.abs(b - u.y) < Math.abs(a - u.y) ? b : a); u.dy = y - u.y; u.y = y; }
+      }
+      placed.push(u);
+    }
+  }
+  for (const [u, [y, h]] of at) if (u.y !== y || u.h !== h) for (const e of [...u.out, ...u.in]) e.geo = null;
 }
+const topOf = u => state.sel && state.sel.u === u.i ? 2 : u.tall ? 1 : 0;      // 겹쳤을 때 위에 오는 순서. 그리기와 누르기가 같이 쓴다
 const rowsOf = u => u.rows || u.m.map((_, i) => i);
 
 function layout(){
@@ -631,7 +649,7 @@ function applyPositions(){
   for (const s of base){ const p = POS && POS[s.id]; if (Array.isArray(p) && isFinite(p[0]) && isFinite(p[1])){ s.x = +p[0]; s.y = +p[1]; s.pin = true; placed.push(s); } }
   for (const s of base) if (!s.pin){ for (let n = 0; n < 80; n++){ const o = placed.find(t => hit(s, t)); if (!o) break; s.y = o.y + o.h + 800; } placed.push(s); needPin = true; }
 }
-function placeSys(s){ for (const m of s.mods){ m.x = s.x + m.rx; m.y = s.y + m.ry; for (const u of m.units){ u.x = m.x + u.rx; u.y = m.y + u.ry; } } }
+function placeSys(s){ for (const m of s.mods){ m.x = s.x + m.rx; m.y = s.y + m.ry; for (const u of m.units){ u.x = m.x + u.rx; u.y = m.y + u.ry + (u.dy || 0); } } }
 function placeAbs(){
   let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
   for (const s of SYSL){ placeSys(s); x0 = Math.min(x0,s.x); y0 = Math.min(y0,s.y); x1 = Math.max(x1,s.x+s.w); y1 = Math.max(y1,s.y+s.h); }
@@ -878,7 +896,9 @@ function draw(now){
     for (const e of bright){ const p = bez(e.geo, (now*0.00045 + (e.i%17)/17) % 1); ctx.beginPath(); ctx.arc(p[0], p[1], 2.1*px1, 0, TAU); ctx.fill(); }
   }
 
-  if (tallUnits.length) vis.sort((a, b) => (a.tall ? 1 : 0) - (b.tall ? 1 : 0));      // 길어진 카드는 아래 카드를 덮는다: 나중에 그린다
+  // 길어진 카드는 모듈 밖으로 나갈 수 있고(모듈이 화면 밖이어도 보인다) 아래 카드를 덮는다: 나중에 그린다. 고른 카드는 언제나 맨 위다
+  for (const u of tallUnits) if (!u.vis && u.x < vx1 && u.x+u.w > vx0 && u.y < vy1 && u.y+u.h > vy0){ u.vis = true; vis.push(u); }
+  if (tallUnits.length) vis.sort((a, b) => topOf(a) - topOf(b));
   // 카드
   if (aCard < 0.98 && z*CW < 1.5){
     // 유닛이 1~2픽셀보다 작아지면 모듈 덩어리로
@@ -976,7 +996,7 @@ function draw(now){
       }
     }
     };
-    if (tallUnits.length){ drawCards(vis.filter(u => !u.tall)); drawCards(vis.filter(u => u.tall)); } else drawCards(vis);
+    if (tallUnits.length){ for (const k of [0, 1, 2]) drawCards(vis.filter(u => topOf(u) === k)); } else drawCards(vis);
     ctx.globalAlpha = 1;
     // 선택한 메서드의 호출선
     if (state.sel && state.sel.m != null) drawMemberWires(px1, now);
@@ -2986,7 +3006,7 @@ async function checkRuntime(){
 
 /* ───────────── 입력 ───────────── */
 function pick(sx, sy){
-  for (const u of tallUnits) if (u.vis){ const x = cam.x + (sx-W/2)/cam.z, y = cam.y + (sy-H/2)/cam.z; if (x >= u.x && x <= u.x+u.w && y >= u.y && y <= u.y+u.h){ const k = Math.floor((y - u.y - CH)/MR); return {s:SYS[u.sys], m:u.module, u, mi:cam.z >= 0.78 && k >= 0 && k < u.rows.length ? u.rows[k] : null}; } }      // 길어져 아래 카드를 덮은 카드가 먼저다
+  if (tallUnits.length) for (const u of vis.filter(topOf).sort((a, b) => topOf(b) - topOf(a))){ const x = cam.x + (sx-W/2)/cam.z, y = cam.y + (sy-H/2)/cam.z; if (x >= u.x && x <= u.x+u.w && y >= u.y && y <= u.y+u.h){ const k = Math.floor((y - u.y - CH)/MR); return {s:SYS[u.sys], m:u.module, u, mi:cam.z >= 0.78 && k >= 0 && k < rowsOf(u).length ? rowsOf(u)[k] : null}; } }      // 길어져 아래 카드를 덮은 카드가 먼저다
   const wx = cam.x + (sx-W/2)/cam.z, wy = cam.y + (sy-H/2)/cam.z, inside = r => wx >= r.x && wx <= r.x+r.w && wy >= r.y && wy <= r.y+r.h;
   for (const s of SYSL){
     if (!inside(s)) continue;

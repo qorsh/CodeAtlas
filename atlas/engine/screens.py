@@ -85,12 +85,38 @@ def au_layouts(s):
 
 def au_views(code):
     """파일의 뷰 변수 → R.id 이름. mSave = findViewById(R.id.btn_save) · val save: Button by lazy { findViewById(R.id.save) } · @BindView(R.id.save) Button save"""
+    return {k: v[0] for k, v in au_view_info(code).items()}
+
+
+au_info_memo = {}
+
+
+def au_view_info(code):
+    """뷰 변수 → (R.id 이름, findViewById 를 부른 자리). 자리는 어느 레이아웃의 것인지 가릴 때 쓴다(없으면 -1)."""
+    if code in au_info_memo:
+        return au_info_memo[code]
     out = {}
     for m in re.finditer(r'\b([A-Za-z_]\w*)\s*(?::\s*[\w.<>?]+\s*)?(?:=|\bby\s+lazy\s*(?:\([^)]*\)\s*)?\{)\s*(?:\(\s*[\w.<>]+\s*\)\s*)?[^;\n={]{0,80}?\bfindViewById\s*(?:<[^<>]*>)?\s*\(\s*(?:[\w.]+\.)?R\.id\.(\w+)', code):
-        out.setdefault(m.group(1), set()).add(m.group(2))
+        out.setdefault(m.group(1), {}).setdefault(m.group(2), []).append(code.rfind('findViewById', m.start(), m.end()))
     for m in re.finditer(r'@(?:BindView|ViewById|InjectView)\s*\(\s*(?:[\w.]+\.)?R2?\.id\.(\w+)\s*\)\s*(?:(?:public|protected|private|internal|lateinit|final)\s+)*(?:va[lr]\s+(\w+)|[\w.<>]+\s+(\w+))', code):
-        out.setdefault(m.group(2) or m.group(3), set()).add(m.group(1))
-    return {k: next(iter(v)) for k, v in out.items() if len(v) == 1}       # 한 이름이 여러 아이디를 받으면 어느 것인지 모른다
+        out.setdefault(m.group(2) or m.group(3), {}).setdefault(m.group(1), []).append(-1)
+    got = {k: (next(iter(v)), next(iter(v.values()))) for k, v in out.items() if len(v) == 1}       # 한 이름이 여러 아이디를 받으면 어느 것인지 모른다
+    if len(au_info_memo) > 64:
+        au_info_memo.clear()
+    au_info_memo[code] = got
+    return got
+
+
+def au_layout_at(code, at):
+    """findViewById 를 부른 자리(at) → 그 뷰가 든 레이아웃의 이름. d.findViewById(…) 면 d 를 만든 레이아웃, 받는 쪽이 없으면 setContentView 의 레이아웃. 모르면 ''."""
+    rm = re.search(r'([A-Za-z_]\w*)\s*(?:!!|\?)?\s*\.\s*$', code[max(0, at - 80):at])
+    recv = rm.group(1) if rm and rm.group(1) not in ('this', 'super') else ''
+    if recv:
+        near = [m.group(1) for m in re.finditer(r'(?<![\w.])' + recv + r'\s*(?::\s*[\w.<>?]+\s*)?=(?!=)[^;\n]*?\bR\.layout\.(\w+)', code[:at])]
+        near += [m.group(1) for m in re.finditer(r'(?<![\w.])' + recv + r'\s*\.\s*setContentView\s*\(\s*(?:[\w.]+\.)?R\.layout\.(\w+)', code[:at])]
+        return near[-1] if near else ''
+    got = set(re.findall(r'(?<![\w.])(?:(?:this|super)\s*\.\s*)?setContentView\s*\(\s*(?:[\w.]+\.)?R\.layout\.(\w+)', code))
+    return got.pop() if len(got) == 1 else ''
 
 
 def au_snake(name):
@@ -184,6 +210,35 @@ AU_CALL = re.compile(r'(?<![\w.])(?:((?:\w+\s*\.\s*)*\w+)\s*(?:\?|!!)?\s*(?:\.|:
 AU_SKIP = {'if', 'for', 'while', 'switch', 'when', 'catch', 'return', 'super', 'this', 'synchronized', 'new', 'findViewById', 'getId', 'onClick'}
 
 
+def au_arity(t, tm):
+    """메서드 선언의 매개변수 수. 읽지 못하면 None."""
+    text = units[t]['members'][tm].get('s') or ''
+    p = text.find('(')
+    if p < 0:
+        return None
+    inner = text[p + 1:close_paren(text, p)].strip()
+    return au_count(inner) if inner else 0
+
+
+def au_count(inner):
+    depth = n = 0
+    for c in inner:
+        depth += (c in '([{<') - (c in ')]}>')
+        n += c == ',' and depth <= 0
+    return n + 1
+
+
+def au_overload(hit, name, code, p):
+    """이름이 같은 메서드가 여럿이면 넘기는 인자의 수로 고른다. code[p] 는 여는 괄호다. 가려지지 않으면 처음 것을 그대로 쓴다."""
+    same = member_names[hit[0]].get(name, [])
+    if len(same) < 2 or code[p:p + 1] != '(':
+        return hit
+    inner = code[p + 1:au_close(code, p, min(len(code), p + 2000))].strip()
+    n = au_count(inner.replace('->', '')) if inner else 0
+    fit = [tm for tm in same if au_arity(hit[0], tm) == n]
+    return (hit[0], fit[0]) if len(fit) == 1 or fit and hit[1] not in fit else hit
+
+
 def au_targets(i, mi, code, a, b):
     """code[a:b] 가 부르는, 이 지도에 있는 메서드들. 자기 유닛 · 조상의 메서드와, 엔진이 이미 이어 둔 호출(m['c'])의 이름으로 찾는다."""
     known = {}
@@ -204,8 +259,10 @@ def au_targets(i, mi, code, a, b):
             r = norm(last)
             cands = [t for t in units[i]['refs'] if isinstance(t, int) and units[t]['file'] and name in member_names[t] and len(r) > 3 and (r in norm(units[t]['name']) or norm(units[t]['name']) in r)]
             hit = (cands[0], member_names[cands[0]][name][0]) if len(cands) == 1 else None
-        if hit and hit not in out:
-            out.append(hit)
+        if hit:
+            hit = au_overload(hit, name, code, m.end()) if m.group(2) else hit
+            if hit not in out:
+                out.append(hit)
     # 자기 화면의 메서드를 부르면 그것이 단추가 하는 일이다. 곁에서 부르는 날짜 · 저장 도구에는 단추를 적지 않는다. 자기 것이 없으면(뷰모델 · 프레젠터) 남의 것을 쓴다
     kin = {i} | set(family_of(i)) | set(ancestors_of(i))
     return [h for h in out if h[0] in kin] or [h for h in out if units[h[0]]['kind'] not in ('util', 'model', 'config')]
@@ -250,20 +307,49 @@ def au_system(s):
     ids, clicks = au_layouts(s)
     mine = [i for i, u in enumerate(units) if u['sys'] == s['id'] and u['file'] and not is_schema(u) and u['ranges']]
 
-    def rows_of(vid, code):
-        """아이디의 레이아웃 요소. 같은 아이디가 여러 레이아웃에 있으면 이 파일이 쓰는 레이아웃(R.layout.x · XBinding)의 것."""
+    used_memo, branch_memo = {}, {}
+    flat = lambda x: (x if isinstance(x, str) else x[0] or x[1]).replace('_', '').lower()      # activity_soup = ActivitySoup(Binding)
+    in_layout = {}                                                  # 아이디 → {레이아웃: [요소]}. 여러 레이아웃에 있는 아이디만
+    for vid, rows in ids.items():
+        by = {}
+        for r in rows:
+            by.setdefault(flat(r[2][:-4]), []).append(r)
+        if len(by) > 1:
+            in_layout[vid] = by
+
+    def layouts_used(code):
+        """이 파일이 쓰는 레이아웃의 이름들: R.layout.x 와 XBinding. 파일마다 한 번만 모은다."""
+        if code not in used_memo:
+            used_memo[code] = set(map(flat, re.findall(r'\bR\.layout\.(\w+)|\b([A-Z]\w*)Binding\b', code)))
+        return used_memo[code]
+
+    def rows_of(vid, code, ats=()):
+        """아이디의 레이아웃 요소. 같은 아이디가 여러 레이아웃에 있으면 그 뷰를 찾은 자리(ats)의 레이아웃 → 이 파일이 쓰는 레이아웃의 것. 그래도 여럿이면 글과 파일을 비운다."""
         rows = ids.get(vid, [])
-        if len(rows) > 1:
-            near = [r for r in rows if re.search(r'\bR\.layout\.' + re.escape(r[2][:-4]) + r'\b|\b' + ''.join(p[:1].upper() + p[1:] for p in r[2][:-4].split('_')) + r'Binding\b', code)]
-            rows = near or ([rows[0]] if len({(r[0], r[1]) for r in rows}) == 1 else [(rows[0][0], '', '')])
-        return rows
+        by = in_layout.get(vid)
+        if not by:
+            return rows
+        at = {au_layout_at(code, x) for x in ats if x >= 0}
+        used = set(map(flat, at)) if len(at) == 1 and '' not in at else layouts_used(code)
+        near = [x for x in used if x in by]
+        if len(near) == 1:
+            return by[near[0]]
+        rows = [r for x in near for r in by[x]] or rows
+        same = {(r[0], r[1]) for r in rows}
+        return [(*same.pop(), '')] if len(same) == 1 else [(rows[0][0] if len({r[0] for r in rows}) == 1 else '', '', '')]
+
+    def branches_in(t, tm, code):
+        if (t, tm) not in branch_memo:
+            m = units[t]['members'][tm]
+            branch_memo[(t, tm)] = au_branches(code, m['a'], m['b'] + 1, au_views(code))
+        return branch_memo[(t, tm)]
 
     def follow(i, holder, vid, code):
         """이벤트를 받는 메서드 안에서 이 아이디의 갈래. 없으면 그 뷰를 그대로 넘겨받는 메서드(handle(v))까지 한 겹 더 본다."""
         t, tm = holder
         for depth in range(2):
             m, fi = units[t]['members'][tm], file_info[units[t]['file']]
-            got = au_branches(fi['code'], m['a'], m['b'] + 1, au_views(fi['code'])).get(vid)
+            got = branches_in(t, tm, fi['code']).get(vid)
             if got:
                 return t, tm, fi['code'], got
             pm = re.search(r'\(\s*(?:final\s+)?(?:\w+\s+(\w+)|(\w+)\s*:\s*\w+\??)\s*[,)]', fi['code'][m['a']:m['b'] + 1])
@@ -278,12 +364,15 @@ def au_system(s):
         code = fi['code']
         if 'Listener' not in code and '@OnClick' not in code:
             continue
-        views, wired, loose = au_views(code), set(), False
+        views, seen_at, wired, loose = au_views(code), au_view_info(code), set(), False
         for ra, rb in u['ranges']:
             for m in AU_SET.finditer(code, ra, rb + 1):
                 recv, event = re.sub(r'[!?\s]', '', m.group(1) or ''), AU_EVENTS[m.group(2)]
                 # findViewById(R.id.x).setOnClickListener(…) 는 받는 쪽이 호출이다: 바로 앞 식에서 아이디를 읽는다
                 direct = re.search(r'findViewById\s*(?:<[^<>]*>)?\s*\(\s*(?:[\w.]+\.)?R\.id\.(\w+)\s*\)\s*(?:!!|\?)?\s*\.\s*$', code[max(ra, m.start() - 160):m.start(2) - 5])
+                if not recv:                                        # b.save.apply { setOnClickListener { … } }: 블록을 연 뷰가 받는 쪽이다
+                    ap = re.search(r'([\w.]+)\s*(?:!!|\?)?\s*\.\s*(?:apply|run)\s*\{[^{}]*$|\bwith\s*\(\s*([\w.]+)\s*\)\s*\{[^{}]*$', code[max(ra, m.start() - 300):m.start()])
+                    recv = ap and (ap.group(1) or ap.group(2)) or ''
                 last = recv.split('.')[-1] if re.fullmatch(r'[\w.]+', recv) else ''
                 vid = direct.group(1) if direct else views.get(last) or next((x for x in (last, au_snake(last)) if x in ids), '')
                 if not vid and not last:
@@ -297,7 +386,8 @@ def au_system(s):
                 mi = member_at(u, m.start())
                 own = units[i]['members'][mi]['n'] if mi is not None else ''
                 prefix = own.rsplit('.', 1)[0] + '.' if '.' in own else ''
-                rows = rows_of(vid, code) if vid else []
+                ats = [code.rfind('findViewById', ra, m.start(2))] if direct else seen_at[last][1] if last in seen_at else ()
+                rows = rows_of(vid, code, ats) if vid else []
                 holder, spans, where = None, [], (i, mi, code)
                 if m.group(3) == '{' or re.match(r'\{|(?:\(\s*\w*(?:\s*,\s*\w+)*\s*\)|\w+)\s*->|new\s+[\w.]+\s*\([^()]*\)\s*\{|object\s*:', arg):       # 람다 · 익명 클래스: 그 안이 곧 할 일이다
                     spans = au_branches(code, a, e, views).get(vid) or [(a, e)]
@@ -345,15 +435,18 @@ def au_system(s):
                 for vid, spans in au_branches(code, m['a'], m['b'] + 1, views).items():
                     if vid not in wired:
                         au_wire(s, i, vid, '', 'onClick', rows_of(vid, code), h, spans, code, h[1])
+    by_fn = defaultdict(list)
+    for i in mine if clicks else ():
+        for fn in member_names[i]:
+            by_fn[fn].append(i)
     for layout, fn, vid, row in clicks:                             # 레이아웃의 android:onClick: 그 레이아웃을 쓰는 화면의 메서드
-        bind = ''.join(p[:1].upper() + p[1:] for p in layout.split('_')) + 'Binding'
-        having = [i for i in mine if fn in member_names[i]]
-        users = [i for i in having if re.search(r'\bR\.layout\.' + re.escape(layout) + r'\b|\b' + bind + r'\b', file_info[units[i]['file']]['code'])]
+        having = by_fn.get(fn, [])
+        users = [i for i in having if flat(layout) in layouts_used(file_info[units[i]['file']]['code'])]
         pick = users or (having if len(having) == 1 else [])
         for i in pick:
             mi = member_names[i][fn][0]
             m, code = units[i]['members'][mi], file_info[units[i]['file']]['code']
-            got = au_branches(code, m['a'], m['b'] + 1, au_views(code)).get(vid, []) if vid else []
+            got = branches_in(i, mi, code).get(vid, []) if vid else []
             au_wire(s, i, vid, fn, 'onClick', [row], (i, mi), got, code, mi)
 
 
@@ -398,19 +491,24 @@ def sb_units(sid, cls):
 def nav_add(u, mi, t, label, kind, rel):
     row = [t, label, kind, os.path.basename(rel)]
     lst = (units[u] if mi is None else units[u]['members'][mi]).setdefault('nav', [])
-    if row not in lst:
-        lst.append(row)
+    if row in lst:
+        return False
+    lst.append(row)
     if t != u:
         nav_edges[(u, t)] += 1
+    return True
 
 
 def nav_system(s):
     boards = {}
     for root in s['roots']:
         for rel in walk(root, ['.storyboard']):
-            boards.setdefault(os.path.splitext(os.path.basename(rel))[0], (rel, *sb_read(os.path.join(ROOT, rel))))
+            boards[rel] = (rel, *sb_read(os.path.join(ROOT, rel)))
     if not boards:
         return
+    called = defaultdict(list)                                     # 스토리보드 이름 → 파일들. 폴더가 다른 같은 이름의 파일도, 언어마다 둔 사본(ko.lproj)도 있다
+    for rel in boards:
+        called[os.path.splitext(os.path.basename(rel))[0]].append(rel)
 
     def screens(board, vid, depth=0):
         """화면 id → 실제로 보이는 화면의 클래스 유닛들. 내비게이션 · 탭 컨트롤러면 그 안의 첫 화면으로, 다른 스토리보드를 가리키면 거기로 따라간다."""
@@ -419,17 +517,20 @@ def nav_system(s):
         if not x or depth > 5:
             return []
         if x['ref']:
-            other = x['ref'][0] or board
-            if other not in boards:
-                return []
-            named = next((k for k, v in boards[other][1].items() if v['name'] == x['ref'][1]), '') if x['ref'][1] else boards[other][2]
-            return screens(other, named, depth + 1)
+            outs = []
+            for other in called.get(x['ref'][0], []) if x['ref'][0] else [board]:
+                named = next((k for k, v in boards[other][1].items() if v['name'] == x['ref'][1]), '') if x['ref'][1] else boards[other][2]
+                outs.append(screens(other, named, depth + 1))
+            outs = [o for o in outs if o]
+            return outs[0] if outs and all(set(o) == set(outs[0]) for o in outs) else []      # 같은 이름의 스토리보드들이 서로 다른 화면을 가리키면 모른다
         own = sb_units(s['id'], x['cls'])
         inner = [t for k in x['kids'] for t in screens(board, k, depth + 1)]
         return inner or own if x['tag'] in ('navigationController', 'tabBarController', 'splitViewController') else own
-    named, opens = defaultdict(list), defaultdict(list)            # (유닛, segue 이름) → [(대상, 방식, 파일)] · 화면 이름 → [(대상, 파일)]
+    named, opens, homes = defaultdict(list), defaultdict(list), defaultdict(set)      # (유닛, segue 이름) → [(대상, 방식, 파일)] · 화면 이름 → [(대상, 파일)] · 유닛 → 그 화면이 든 파일들
     for b, (rel, scenes, first, segues) in boards.items():
         for vid, x in scenes.items():
+            for t in sb_units(s['id'], x['cls']):
+                homes[t].add(rel)
             if x['name']:
                 opens[x['name']] += [(t, rel) for t in screens(b, vid)]
         for g in segues:
@@ -439,8 +540,7 @@ def nav_system(s):
                     if g['id']:
                         named[(a, g['id'])].append((t, g['kind'], rel, bool(g['by'])))
                     if g['by'] or not g['id']:                     # 단추나 셀에 바로 이은 segue: 코드를 거치지 않는다
-                        nav_add(a, None, t, g['label'] or g['id'], g['kind'], rel)
-                        n_segue['board'] += 1
+                        n_segue['board'] += nav_add(a, None, t, g['label'] or g['id'], g['kind'], rel)
 
     def lit_arg(fi, a, e):
         """식별자 인자: 문자열이거나, 문자열 하나를 담은 상수 이름."""
@@ -452,8 +552,53 @@ def nav_system(s):
             v = oc_eval(txt, lambda n: (_oc_consts()[n], lambda _: None) if n in _oc_consts() else None)
             return v if v and _OC_UNK not in v else ''
         name = txt.split('.')[-1] if re.fullmatch(r'[\w.]+', txt) else ''
-        got = {x for f in file_info.values() if f['lang'] == 'swift' and name for x in re.findall(r'\b(?:let|case)\s+' + re.escape(name) + r'\s*(?::\s*String\s*)?=\s*"([^"\\]+)"', f['live'])}
-        return got.pop() if len(got) == 1 else ''
+        if name not in swift_const and name:
+            swift_const[name] = {x for text in swift_text for x in re.findall(r'\b(?:let|case)\s+' + re.escape(name) + r'\s*(?::\s*String\s*)?=\s*"([^"\\]+)"', text)}
+        got = swift_const.get(name, ())
+        return next(iter(got)) if len(got) == 1 else ''
+
+    def only(hits):
+        """대상이 하나로 모이면 그것들, 여럿이면 모르는 것이다."""
+        return hits if len({h[0] for h in hits}) == 1 else []
+
+    def board_of(fi, u, mi, p, objc):
+        """instantiate… 를 부른 스토리보드의 파일들. 이름을 적어 만든 것은 그 이름의 것, self.storyboard 는 자기 화면이 든 것. 모르면 None."""
+        code, live = fi['code'], fi['live']
+        start = max(code.rfind(c, 0, p) for c in ';{}')
+        made = r'\bstoryboardWithName\s*:\s*' if objc else r'\bUIStoryboard\s*(?:\.\s*init\s*)?\(\s*name\s*:\s*'
+
+        def named_in(a, b):
+            ms = list(re.finditer(made, live[a:b]))          # code 에서는 문자열이 공백이라 이름까지 지나친다
+            if not ms:
+                return None
+            x = a + ms[-1].end()
+            q = re.compile(r'@?"[^"\n]*"|[\w.]+').match(live, x)
+            return set(called.get(lit_arg(fi, x, q.end()), [])) if q else set()
+        got = named_in(start + 1, p)
+        if got is not None:
+            return got
+        var = re.search(r'\[\s*(?:self\s*\.\s*)?(\w+)\s*$' if objc else r'(\w+)\s*[?!]?\s*\.\s*$', code[start + 1:p])
+        var = var.group(1) if var else ''
+        if var in ('storyboard', '_storyboard') or re.search(r'\[\s*self\s+storyboard\s*\]\s*$', code[start + 1:p]):
+            return set().union(*(homes[x] for x in [u] + list(family_of(u)))) or None
+        if var:
+            sets = [m for m in re.finditer(r'\b' + var + r'\s*(?::\s*\w+\s*)?=(?!=)[^;\n]*', code)]
+            lo = units[u]['members'][mi]['a']
+            mine = [m for m in sets if lo <= m.start() < p][-1:]
+            if not mine and len(sets) == 1 and not (member_at(units[u], sets[0].start()) is not None and re.search(r'(?:\b(?:let|var)|\*)\s*$', code[:sets[0].start()][-12:])):
+                mine = sets                                        # 멤버 변수에 담아 둔 것. 다른 메서드의 지역 변수는 이름이 같아도 남이다
+            if mine:
+                got = named_in(*mine[0].span())
+                if got is None and re.search(r'\bself\s*[. ]\s*storyboard\b|=\s*storyboard\b', mine[0].group(0)):
+                    got = homes[u] or None
+                return got
+        return None
+    swift_text = [f['live'] for f in file_info.values() if f['lang'] == 'swift']
+    swift_const = {}
+    below = defaultdict(set)                                       # 조상 → 자손: 부모 화면에서 자식 화면의 segue 를 부르는 것도 잇는다
+    for t in {a for a, _ in named}:
+        for x in ancestors_of(t):
+            below[x].add(t)
     for i, u in enumerate(units):
         if u['sys'] != s['id'] or not u['file'] or is_schema(u):
             continue
@@ -462,7 +607,7 @@ def nav_system(s):
             continue
         ends = dict(fi['strings'])
         me = list(family_of(i)) + ancestors_of(i)
-        kin = set(me) | {t for t in range(len(units)) if units[t]['sys'] == s['id'] and units[t]['file'] and i in ancestors_of(t)}      # 부모 화면에서 자식 화면의 segue 를 부르는 것도
+        kin = set(me) | below[i]
         for a, b in u['ranges']:
             for m in re.finditer(r'\bperformSegueWithIdentifier\s*:|\bperformSegue\s*\(\s*withIdentifier\s*:|\binstantiateViewControllerWithIdentifier\s*:|\binstantiateViewController\s*\(\s*(?:withIdentifier|identifier)\s*:', fi['code'][a:b + 1]):
                 p, e, depth = a + m.end(), a + m.end(), 0
@@ -478,17 +623,19 @@ def nav_system(s):
                 if not name or mi is None:
                     continue
                 if 'Segue' in m.group(0):
-                    hits = [h for x in sorted(kin, key=lambda x: (x not in me, x)) for h in named.get((x, name), [])]
-                    if not hits:                                  # 다른 화면의 segue 를 대신 부르는 것: 그 이름이 하나뿐일 때만
+                    hits = [h for x in sorted(kin, key=lambda x: (x not in me, x)) for h in only(named.get((x, name), []))]
+                    if not hits and not any((x, name) in named for x in kin):      # 다른 화면의 segue 를 대신 부르는 것: 그 이름이 하나뿐일 때만
                         every = {(h[0], h[1], h[2]) for (x, n), v in named.items() if n == name for h in v}
                         hits = [(*h, False) for h in every] if len({h[0] for h in every}) == 1 else []
                     for t, kind, rel, _ in dict.fromkeys(hits):
                         nav_add(i, mi, t, name, kind, rel)
                     n_segue['code'] += bool(hits)
                 else:
-                    for t, rel in dict.fromkeys(opens.get(name, [])):
+                    here, hits = board_of(fi, i, mi, a + m.start(), fi['lang'] == 'objc'), opens.get(name, [])
+                    hits = only([h for h in hits if here is None or h[1] in here])      # 어느 스토리보드인지 모르면 그 이름이 가리키는 화면이 하나뿐일 때만
+                    for t, rel in dict.fromkeys(hits):
                         nav_add(i, mi, t, name, 'open', rel)
-                    n_segue['open'] += bool(opens.get(name))
+                    n_segue['open'] += bool(hits)
 
 
 for s in SYSTEMS:

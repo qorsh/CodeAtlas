@@ -319,7 +319,7 @@ def _header_re():
 DOC_TAG = re.compile(r'^@(\w+)\b[\s:\-]*(.*)$')
 DOC_META = {'author', 'authors', 'version', 'since', 'date', 'see', 'created', 'modified', 'file', 'filename', 'class', 'classname', 'method', 'methodname', 'package', 'project',
             'packagename', 'time', 'copyright', 'license', '작성자', '작성일', '수정일', '수정자'}          # 설명이 아니라 관리 정보
-DOC_META_LINE = re.compile(r'^(?:\d+\.\s*)?(?:(?i:method\s?name|class\s?name|file\s?name|package\s?name|project(?:\s?name)?|author|date|time)|작성자|작성일자?|수정자|수정일자?|생성일자?|최초\s?작성일?자?)\s*[:=]')
+DOC_META_LINE = re.compile(r'^(?:\d+\.\s*)?(?:(?i:method\s?name|class\s?name|file\s?name|package\s?name|project(?:\s?name)?|author)|(?i:date|time)(?=\s*[:=]\s*(?:[\d<‹]|$))|작성자|작성일자?|수정자|수정일자?|생성일자?|최초\s?작성일?자?)\s*[:=]')
 DOC_LABEL = re.compile(r'^(?:\d+\.\s*|-\s*)?(?:(?i:description|desc|comments?|summary|parameters?|params?|returns?|throws|note|remarks?)|설명|내용|비고|개요|기능|파라미터|반환)(?:\s+[A-Za-z_]\w*)?\s*[:：]\s*$')
 DOC_BOILER = re.compile(r'(?i)<#.*?#>|\(non-javadoc\)|\{?@inheritdoc\}?|(?:todo:?\s*)?auto-generated (?:method|constructor|catch|class)?\s*(?:stub|block)?\.?|'
                         r'^todo:?$|created by intellij idea\.?|to change this template use file.*|'
@@ -330,12 +330,20 @@ DOC_BOILER = re.compile(r'(?i)<#.*?#>|\(non-javadoc\)|\{?@inheritdoc\}?|(?:todo:
 DOC_CODE = re.compile(r'^@[A-Z]\w*(?:\([^가-힣]*\))?$|^\S[^가-힣]*\)[^가-힣]*\{[^가-힣]*\}$|^#\s*(?:pragma|import|include|define|if|ifdef|ifndef|else|endif)\b|^[{}()\[\];,]+$|^\S[^가-힣]*[(\[=.][^가-힣]*[;{]$|^\S.*[)\]"\w]\s*;$|^[-+]\s*\([\w\s*<>]+\)\s*\w+|'
                       r'^@\w+\s*\([^()]*\)\s*(?:(?:final\s+)?[\w.<>\[\]?]+\s+\w+\s*)?,?$|^\S+\.\w+\([^()]*\)$')
 
+DOC_PROSE = re.compile(r'(?!(?:public|private|protected|internal|static|final|return|const|let|var|val|if|else|for|while|do|new|throw|import|package|abstract|unsigned|signed|case|typedef|extern|func|fun|override|delete|insert|update|select|await|async)\b)[A-Za-z]+(?: [a-z]+){2,}\b')
+
+
+def doc_code_line(ln):
+    """보통 주석의 한 줄이 주석 처리해 둔 코드인가. 세미콜론으로 끝나도 문장이면(낱말이 이어지거나, 문자열 밖에 우리말이 있으면) 설명이다."""
+    ln = re.sub(r'^/+\s*', '', ln).strip()
+    return bool(DOC_CODE.search(ln)) and not DOC_PROSE.match(ln) and not re.search(r'[가-힣]', re.sub(r'"[^"]*"|\'[^\']*\'', '', ln))
+
 
 def doc_tag_empty(tag, rest):
     """@param 이름 · @return 타입 · @throws 예외처럼 태그 뒤에 설명이 없는가."""
     rest = re.sub(r'^\{[^{}]*\}\s*', '', rest).strip(' \t:-')
     if not rest:
-        return True
+        return tag != 'deprecated'            # 쓰지 말라는 표시는 그 자체가 알려 주는 것이다
     words = rest.split()
     if tag in ('param', 'throws', 'exception', 'property', 'arg', 'argument', 'typeparam', 'template'):
         return len(words) == 1
@@ -347,7 +355,7 @@ def doc_lines(text, plain):
     text = re.sub(r'\*/\s*$', '', text)
     lines = [re.sub(r'^\s*(?:///?|/\*\*?|\*/|\*|#+(?=\s|$))\s?', '', ln).strip() for ln in text.split('\n')]
     if plain:
-        lines = ['' if DOC_CODE.search(re.sub(r'^/+\s*', '', ln).strip()) else ln for ln in lines]
+        lines = ['' if doc_code_line(ln) else ln for ln in lines]
     lines = [DOC_BOILER.sub('', ln).strip() for ln in MASKER.doc_lines(lines)]
     return ['' if re.fullmatch(r'[\W_]*', ln) and not re.search(r'‹', ln) else ln for ln in lines]
 

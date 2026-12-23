@@ -46,15 +46,22 @@ def in_comment(fi, pos):
 
 
 def group_header_names():
-    """인증 헤더에 넣는 문자열의 자리(fi['hdr'])를 파일마다 찾아 두고, 리터럴 대신 놓인 이름을 돌려준다.
-    상수처럼 적은 이름(API_TOKEN · kAuthKey)은 다른 파일에 적혀 있을 수 있어 묶음 전체에서, 나머지는 그 파일 안에서만 본다."""
-    shared = set()
-    for f in file_info.values():
-        if f['lang'] == 'mybatis' or 'live' not in f:
-            continue
-        spans, names = MASKER.headers(f['live'])
-        f['hdr'], f['hdr_names'] = spans, names
-        shared |= {n for n in names if re.fullmatch(r'[A-Z][A-Z0-9_]+|k[A-Z]\w*', n)}
+    """인증 헤더에 넣는 문자열의 자리(fi['hdr'])를 파일마다 찾아 두고, 리터럴 대신 놓인 이름을 돌려준다: (이름들, {(소유자, 이름)}).
+    상수처럼 적은 이름(API_TOKEN · kAuthKey)은 다른 파일에 적혀 있을 수 있어 묶음 전체에서, 나머지는 그 파일 안에서만 본다. Keys.tray 는 Keys 를 선언한 파일에서 찾는다."""
+    files = [f for f in file_info.values() if f['lang'] != 'mybatis' and 'live' in f]
+    const = re.compile(r'[A-Z][A-Z0-9_]*|k[A-Z]\w*')
+    alias = {}                      # 헤더 이름을 담은 상수. 같은 이름이 파일마다 다른 헤더를 담으면 어느 것이든 인증 헤더다
+    for f in files:
+        alias.update({k: v for k, v in MASKER.header_aliases(f['live']).items() if const.fullmatch(k)})
+    shared, owned = set(), set()
+    for f in files:
+        spans, names, quals = MASKER.headers(f['live'], alias)
+        f['hdr'], f['hdr_names'] = {a for a, _ in spans}, names
+        shared |= {n for n in names if len(n) > 1 and const.fullmatch(n)}
+        owned |= quals
+    for f in files if owned else ():
+        types = set(re.findall(r'\b(?:class|struct|enum|interface|object)\s+(\w+)', f['code']))
+        f['hdr_names'] = f['hdr_names'] | {n for t, n in owned if t in types}
     return shared
 
 
@@ -63,7 +70,7 @@ HDR_NAMES = group_header_names()
 
 def in_header_value(fi, q):
     """q 에서 시작하는 문자열 리터럴이 인증 헤더에 넣는 값인가. 경로나 화면 문구로 읽지 않는다."""
-    return any(a <= q + 1 <= b for a, b in fi.get('hdr', ()))
+    return q + 1 in fi.get('hdr', ())
 
 
 ANN_AT = re.compile(r'@([A-Za-z_][\w.]*)')

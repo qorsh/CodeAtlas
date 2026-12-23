@@ -87,12 +87,12 @@ python3 atlas/atlas.py -w <이름> report [--last N]         # 알릴 때 붙여
 
 | 규칙 | 가리는 것 | 예 |
 |---|---|---|
-| `ip` | IPv4 주소. 유효한 점 넷 숫자는 주소로 본다. 사설 · 루프백 · 링크 로컬 대역은 언제나 가리고, 공인 대역은 바로 앞에 버전을 뜻하는 낱말이 있을 때만 버전으로 보고 둔다(`"minVersion": "3.2.0.1"` · `v1.2.3.4` · `jar 2.11.0.3` · `libfoo-1.2.3.4.so`). 낱말 안의 `ver`(`server 3.4.5.6`)는 단서가 아니다. `0.0.0.0` 과 넷마스크는 둔다. 경로의 한 칸(`/api/1.2.3.4/items`)은 주소가 아니라 경로라서 두고, `//` 뒤나 포트가 붙은 것은 가린다 | `http://‹IP›:8080/a` |
+| `ip` | IPv4 주소. 유효한 점 넷 숫자는 주소로 본다. 사설 · 루프백 · 링크 로컬 대역은 언제나 가리고, 공인 대역은 바로 앞에 버전을 뜻하는 낱말이 있을 때만 버전으로 보고 둔다(`"minVersion": "3.2.0.1"` · `v1.2.3.4` · `jar 2.11.0.3` · `libfoo-1.2.3.4.so`). 낱말 안의 `ver`(`server 3.4.5.6`)는 단서가 아니다. `0.0.0.0` 과 넷마스크는 둔다. 경로 꼴로 적혀 있어도(`/api/1.2.3.4/items`) 가린다. 다만 지도 안 서버의 라우트에 글자 그대로 적힌 것은 주소가 아니라 경로의 이름이므로, 그 라우트와 그것을 부르는 경로에서만 둔다(접속 기록과 맞아야 한다). 라우트의 `{변수}` 자리에 들어온 주소는 가린다 | `http://‹IP›:8080/a` |
 | `query` | 주소의 쿼리 값. 이름과 `{id}` · `%@` 같은 자리표는 둔다 | `/open?member=‹가림›&door=‹가림›` |
 | `credential` | 칸 이름의 마지막 낱말이 비밀(password · pw · token · secret · apiKey …)이나 사람(userId · loginId · account · 사번 …)을 뜻하고 뒤에 값이 적힌 꼴. `tokenCount` · `pageId` · `cacheKey = "list"` 는 두고, 타입(`password: String`)과 `==` 도 둔다 | `password=‹가림›` · `"loginId":"‹가림›"` |
-| `token` | `Bearer` · `Basic` 뒤의 값, JWT, 잘 알려진 키 머리글, 숫자와 글자가 섞인 32자 이상의 덩어리. 인증 헤더(`Authorization` · `Cookie` · `X-Api-Key` · `X-Auth-Token` …)에 넣는 값은 모양이 평범해도 가린다: `setValue:forHTTPHeaderField:` · `addHeader` · `headers.put` · `@Header` 의 기본값 · `@Headers("…")` · 사전 | `addHeader("Authorization", "‹가림›")` |
+| `token` | `Bearer` · `Basic` 뒤의 값, JWT, 잘 알려진 키 머리글, 숫자와 글자가 섞인 32자 이상의 덩어리. 인증 헤더(`Authorization` · `Cookie` · `X-Api-Key` · `X-Auth-Token` …)에 넣는 값은 모양이 평범해도 가린다: `setValue:forHTTPHeaderField:` · `addHeader` · `headers.put` · `setObject:forKey:` · `headers.append` · `@Header` 의 기본값 · `@Headers("…")` · 사전 · 설명 글의 `curl -H`. 헤더 이름이나 값을 상수 · 변수에 담은 것, 같은 파일의 메서드가 돌려준 값도 따라간다. `fetch(ACCESS_TOKEN, "/a/b")` 처럼 헤더를 넣는 호출이 아니거나 값이 경로 꼴이면 건드리지 않는다 | `addHeader("Authorization", "‹가림›")` |
 | `userinfo` | `scheme://아이디:비밀번호@호스트` 와 `jdbc:oracle:thin:아이디/비밀번호@호스트` 의 계정 | `jdbc:mysql://‹가림›@db…` |
-| `host` | 밖에서 풀리지 않는 내부 이름(`*.local` · `*.internal` · `*.corp` · `*.intra` · `*.lan` …)과 공개 도메인 아래의 내부 구역(`x.corp.example.com`), 설정의 `mask.hosts` 에 적은 도메인. 주소로 쓰인 자리(`://` · `@` · host/server/서버 같은 낱말 뒤 · 포트나 경로가 붙은 것)이거나 소문자 낱말 셋 이상일 때만(`Store.local` · `threading.local()` 은 코드다. 홀로 적힌 `build.corp` 는 남는다). `mask.hosts` 에 적은 것은 자리와 상관없이 가린다 | `https://‹가림›/x` |
+| `host` | 밖에서 풀리지 않는 내부 이름(`*.local` · `*.internal` · `*.corp` · `*.intra` · `*.lan` …)과 공개 도메인 아래의 내부 구역(`x.corp.example.com`), 설정의 `mask.hosts` 에 적은 도메인. 주소로 쓰인 자리(`://` · `@` · host/server/서버 같은 낱말 뒤 · 포트나 경로가 붙은 것)이거나 소문자 낱말 셋 이상일 때만(`Store.local` · `threading.local()` 은 코드다. 홀로 적힌 `build.corp` 는 남는다). `mask.hosts` 에 적은 것은 자리와 상관없이 가리되, 서버의 라우트에 적힌 경로의 한 칸(`/build01/x`)이면 그 경로에서는 둔다 | `https://‹가림›/x` |
 | `email` · `author` | 메일 주소의 계정, 주석의 작성자 표시(`@author …` · `Created by …` · `작성자: …`) 뒤의 이름. `@author` 는 줄 끝까지(이름이 여러 낱말이거나 괄호 · 메일이 붙어도) 가린다. `author` 라는 인자 · 필드는 건드리지 않는다 | `@author ‹가림›` |
 | `pem` | `-----BEGIN … PRIVATE KEY-----` 덩어리 | |
 

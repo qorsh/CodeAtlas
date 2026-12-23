@@ -761,7 +761,7 @@ def data_flow(units, n_code, resolved):
             elif not g:
                 have[3] = 0
         unset = []                    # VO 에 선언은 있지만 부르는 곳이 하나같이 채우지 않는 필드: 나가지 않는 값이다(주석 처리한 setX 는 채운 것이 아니다)
-        if not body.get('own') and body['how'] == 'body' and body.get('t'):
+        if body.get('sure'):          # 만들고 채우는 자리를 모두 읽은 VO 일 때만(engine/dataflow.py 의 df_sure_types). 아니면 선언대로 보인다
             fills = [next((f for t, f in units[cu]['m'][cmi].get('sets', []) if t == body['t']), None) for cu, cmi in callers.get((u, mi), [])]
             if fills and None not in fills:            # 값을 어디서 넘겨받아 보내는 곳이 하나라도 있으면 모르는 것으로 두고 선언대로 보인다
                 unset = [f for f in body['f'] if not any(f in x for x in fills)]
@@ -1091,6 +1091,7 @@ def link(cfg, results, sources, rules):
     # 설정에 사람이 적은 것(시스템 이름, 서버 구성의 주소)은 가리지 않는다.
     mk = MASKING.Masker(cfg.get('mask', True))
     if mk.on:
+        mk.keep_routes({r['path'] for r in routes} | {m['route'].split(' ', 1)[-1] for u in units for m in u.get('m', []) if m.get('route')})
         code_sys = {s['id'] for s in cfg['systems']}
         for key in ('offmap', 'hosts_seen', 'instances'):
             kept, seen = [], {}

@@ -114,11 +114,11 @@ def secret_slot(src, a, text):
     return bool(m) and MASKER.secret_name((m.group(1) or m.group(2) or m.group(3)).split('.')[-1], text)
 
 
-def header_slot(fi, a):
+def header_slot(fi, a, text=''):
     """이 문자열이 인증 헤더에 들어가는 값인가: 헤더를 넣는 자리에 있거나, 그 자리에 놓인 이름에 담겨 있다."""
     if in_header_value(fi, a):
         return True
-    if not (HDR_NAMES or fi.get('hdr_names')):
+    if not (HDR_NAMES or fi.get('hdr_names')) or MASKER.path_like(text):
         return False
     m = LIT_SLOT.search(fi['live'], max(0, a - 120), a)
     name = (m.group(1) or m.group(3) or '').split('.')[-1] if m else ''
@@ -167,7 +167,7 @@ for i, u in enumerate(units):
             k += 1
             if a < ra:
                 continue
-            if header_slot(fi, a):            # 인증 헤더의 값: 모양과 상관없이 싣지 않고, 값이 적혀 있다는 것만 남긴다
+            if header_slot(fi, a, src[a + 1:b - 1]):            # 인증 헤더의 값: 모양과 상관없이 싣지 않고, 값이 적혀 있다는 것만 남긴다
                 t = MASKER.MASK
             else:
                 t = clean_literal(src[a:b])
