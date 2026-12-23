@@ -37,6 +37,12 @@ python3 tests/link_check.py
 시험용 프로젝트 셋(`fixtures/shop` · `fixtures/booking` · `fixtures/backoffice`)을 한 작업 공간에 넣고, 경로가 겹치는 호출이 맞는 서버에 붙는지, 못 가리는 호출이 남는지, 함께 쓰는 서버가 하나로 나오는지, 레거시가 등록 전후로 제대로 나오는지, 웹서버·WAS 의 주소로 부른 호출이 그 뒤의 서버에 붙고 들어가는 길이 기록되는지 본다.
 
 ```bash
+python3 tests/screens_check.py
+```
+
+지어낸 점심 주문 앱을 임시 폴더에 만들어, Android 단추와 iOS 화면 전환이 맞는 메서드와 화면에 붙는지, 주석 처리한 코드를 세지 않는지, 인증 헤더의 값 · 작성자 · 사내 호스트가 결과와 내보낸 사이트의 어느 파일에도 없는지, 상자의 상한 뒤에 있는 메서드가 고르면 보이는지 본다.
+
+```bash
 python3 tests/server_check.py
 node tests/ui-check.js /tmp/atlas-ui
 ```

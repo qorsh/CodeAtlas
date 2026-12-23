@@ -40,7 +40,7 @@ import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENGINE_PRE = ['engine/prelude.py', 'engine/text.py', 'engine/store.py']
-ENGINE_POST = ['engine/scan.py', 'engine/facts.py', 'engine/rules.py', 'engine/extras.py', 'engine/status.py', 'engine/dataflow.py', 'engine/export.py']
+ENGINE_POST = ['engine/scan.py', 'engine/facts.py', 'engine/rules.py', 'engine/extras.py', 'engine/screens.py', 'engine/status.py', 'engine/dataflow.py', 'engine/export.py']
 SKIP_DIRS = {'node_modules', '.git', 'build', '.build', 'dist', '.next', '.spm', 'vendor', '.vinext', '.wrangler', '.sites-runtime',
              'outputs', '.local', '.openai', '.gradle', '.kotlin', 'DerivedData', 'Pods', 'Carthage', '.claude', '__pycache__', '.venv', 'venv', 'target', '.idea'}
 PSEUDO = [dict(id='device', name='기기 저장소 · OS', sub='단말 안의 저장소와 시스템 서비스'), dict(id='cloud', name='외부 서비스', sub='서드파티 API · 클라우드')]
@@ -237,6 +237,9 @@ def group_key(root, group, opts, version):
     for s in group['systems']:
         for r in list(s['roots']) + [t[0] for t in s.get('tests', [])]:
             paths.add(r)
+        for r in s['roots']:              # 소스 폴더 옆의 리소스(레이아웃 · 매퍼 XML)도 읽으므로 함께 본다
+            if os.path.basename(r.rstrip('/')) in ('java', 'kotlin'):
+                paths |= {p for p in (os.path.join(os.path.dirname(r.rstrip('/')), d) for d in ('res', 'resources')) if os.path.isdir(os.path.join(root, p))}
     for r in opts.get('strings_xml', []):
         paths.add(r)
     n = 0
@@ -757,9 +760,15 @@ def data_flow(units, n_code, resolved):
                 cols[f].append([tab, col, op, g])
             elif not g:
                 have[3] = 0
-        rows = [[f, int(f in body['f']), int(f in fl['f']), req[f][1] if f in req else '', cols.get(f, [])]
-                for f in dict.fromkeys(body['f'] + [x for x in fl['f'] if x in req or x in cols])]
-        cm.setdefault('send', []).append(dict(route=label, to=[r['unit'], r['member']], t=fl['t'], rows=rows, srv=fl.get('srv', [])))
+        unset = []                    # VO 에 선언은 있지만 부르는 곳이 하나같이 채우지 않는 필드: 나가지 않는 값이다(주석 처리한 setX 는 채운 것이 아니다)
+        if body.get('sure'):          # 만들고 채우는 자리를 모두 읽은 VO 일 때만(engine/dataflow.py 의 df_sure_types). 아니면 선언대로 보인다
+            fills = [next((f for t, f in units[cu]['m'][cmi].get('sets', []) if t == body['t']), None) for cu, cmi in callers.get((u, mi), [])]
+            if fills and None not in fills:            # 값을 어디서 넘겨받아 보내는 곳이 하나라도 있으면 모르는 것으로 두고 선언대로 보인다
+                unset = [f for f in body['f'] if not any(f in x for x in fills)]
+        sent = [f for f in body['f'] if f not in unset]
+        rows = [[f, int(f in sent), int(f in fl['f']), req[f][1] if f in req else '', cols.get(f, [])]
+                for f in dict.fromkeys(sent + [x for x in fl['f'] if x in req or x in cols])]
+        cm.setdefault('send', []).append(dict(route=label, to=[r['unit'], r['member']], t=fl['t'], rows=rows, srv=fl.get('srv', []), **({'unset': unset} if unset else {})))
         n['apis'] += 1
         n['fields'] += sum(1 for x in rows if x[1] and x[2])
         if body.get('own'):           # 호출하는 자리가 곧 값을 채우는 자리(Objective-C 의 parameters: 사전): 이 메서드 자신을 본다
@@ -801,6 +810,10 @@ def link(cfg, results, sources, rules):
             for m in r.get('m', []):
                 if m.get('c'):
                     m['c'] = [[t + off, tm] for t, tm in m['c']]
+                if m.get('nav'):
+                    m['nav'] = [[x[0] + off, *x[1:]] for x in m['nav']]
+            if r.get('nav'):
+                r['nav'] = [[x[0] + off, *x[1:]] for x in r['nav']]
             units.append(r)
         edges += [dict(e, s=e['s'] + off, t=e['t'] + off) for e in res['edges']]
         P = res['ports']
@@ -1078,6 +1091,7 @@ def link(cfg, results, sources, rules):
     # 설정에 사람이 적은 것(시스템 이름, 서버 구성의 주소)은 가리지 않는다.
     mk = MASKING.Masker(cfg.get('mask', True))
     if mk.on:
+        mk.keep_routes({r['path'] for r in routes} | {m['route'].split(' ', 1)[-1] for u in units for m in u.get('m', []) if m.get('route')})
         code_sys = {s['id'] for s in cfg['systems']}
         for key in ('offmap', 'hosts_seen', 'instances'):
             kept, seen = [], {}
@@ -3531,6 +3545,7 @@ def cmd_doctor(args):
     no_tests = None if os.path.isdir(os.path.join(REPO, 'tests')) and os.path.isdir(fx) else 'tests · fixtures 폴더가 없습니다'
     plan = [] if args.env else [
         ('연결 시험', [py, 'tests/link_check.py'], no_tests),
+        ('화면 연결 · 가리기 시험', [py, 'tests/screens_check.py'], no_tests),
         ('로컬 서버 시험', [py, 'tests/server_check.py'], no_tests),
         ('반출 검사 시험', [py, 'tests/leak_check_test.py'], no_tests or (None if shutil.which('git') else 'git 이 없습니다')),
         ('화면 시험 (가짜 DOM)', 'smoke', no_tests or (None if env['node'] else 'Node 가 없습니다')),

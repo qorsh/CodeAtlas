@@ -28,7 +28,17 @@ def load_file(rel, lang):
     src = read(rel)
     spec = LANGUAGES.get(lang, {})
     code, comments, strings = spec['strip'](src) if spec.get('strip') else strip_code(src, spec.get('syntax', lang))
-    file_info[rel] = dict(src=src, code=code, comments=comments, strings=strings, lines=Lines(src), units=[],
+    # code: 주석과 문자열을 지운 글 · live: 주석만 지운 글(문자열을 읽어야 하는 규칙이 쓴다. 주석 처리해 둔 코드를 읽지 않게) · src: 원문. 셋의 위치는 같다
+    live = src
+    if comments:
+        out, pos = [], 0
+        for a, b in sorted(comments):
+            if a < pos:
+                continue
+            out += [src[pos:a], re.sub(r'[^\n]', ' ', src[a:b])]
+            pos = b
+        live = ''.join(out) + src[pos:]
+    file_info[rel] = dict(src=src, code=code, live=live, comments=comments, strings=strings, lines=Lines(src), units=[],
                           blocks=parse_blocks(code), lang=lang)
     return file_info[rel]
 

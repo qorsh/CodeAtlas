@@ -313,6 +313,69 @@ def _header_re():
     return _HEADER_RE
 
 
+# ── 문서 주석 고르기 ──
+# 주석이라고 모두 설명은 아니다. IDE 가 만들어 준 틀(@param 이름만 있고 설명이 없는 것, <#설명#>, Auto-generated …)과 주석 처리해 둔 코드는
+# 읽는 사람에게 알려 주는 것이 없으므로 싣지 않는다. 사람이 쓴 설명이 한 줄이라도 있으면 그 줄은 남긴다.
+DOC_TAG = re.compile(r'^@(\w+)\b[\s:\-]*(.*)$')
+DOC_META = {'author', 'authors', 'version', 'since', 'date', 'see', 'created', 'modified', 'file', 'filename', 'class', 'classname', 'method', 'methodname', 'package', 'project',
+            'packagename', 'time', 'copyright', 'license', '작성자', '작성일', '수정일', '수정자'}          # 설명이 아니라 관리 정보
+DOC_META_LINE = re.compile(r'^(?:\d+\.\s*)?(?:(?i:method\s?name|class\s?name|file\s?name|package\s?name|project(?:\s?name)?|author)|(?i:date|time)(?=\s*[:=]\s*(?:[\d<‹]|$))|작성자|작성일자?|수정자|수정일자?|생성일자?|최초\s?작성일?자?)\s*[:=]')
+DOC_LABEL = re.compile(r'^(?:\d+\.\s*|-\s*)?(?:(?i:description|desc|comments?|summary|parameters?|params?|returns?|throws|note|remarks?)|설명|내용|비고|개요|기능|파라미터|반환)(?:\s+[A-Za-z_]\w*)?\s*[:：]\s*$')
+DOC_BOILER = re.compile(r'(?i)<#.*?#>|\(non-javadoc\)|\{?@inheritdoc\}?|(?:todo:?\s*)?auto-generated (?:method|constructor|catch|class)?\s*(?:stub|block)?\.?|'
+                        r'^todo:?$|created by intellij idea\.?|to change this template use file.*|'
+                        r'in a storyboard-based application, you will often want to do a little preparation before navigation|'
+                        r'get the new view controller using .*|pass the selected object to the new view controller\.?|'
+                        r'do any additional setup after loading the view.*|dispose of any resources that can be recreated\.?|'
+                        r'only override draw(?:rect)?:? if you perform custom drawing\.?|an empty implementation adversely affects performance during animation\.?')
+DOC_CODE = re.compile(r'^@[A-Z]\w*(?:\([^가-힣]*\))?$|^\S[^가-힣]*\)[^가-힣]*\{[^가-힣]*\}$|^#\s*(?:pragma|import|include|define|if|ifdef|ifndef|else|endif)\b|^[{}()\[\];,]+$|^\S[^가-힣]*[(\[=.][^가-힣]*[;{]$|^\S.*[)\]"\w]\s*;$|^[-+]\s*\([\w\s*<>]+\)\s*\w+|'
+                      r'^@\w+\s*\([^()]*\)\s*(?:(?:final\s+)?[\w.<>\[\]?]+\s+\w+\s*)?,?$|^\S+\.\w+\([^()]*\)$')
+
+DOC_PROSE = re.compile(r'(?!(?:public|private|protected|internal|static|final|return|const|let|var|val|if|else|for|while|do|new|throw|import|package|abstract|unsigned|signed|case|typedef|extern|func|fun|override|delete|insert|update|select|await|async)\b)[A-Za-z]+(?: [a-z]+){2,}\b')
+
+
+def doc_code_line(ln):
+    """보통 주석의 한 줄이 주석 처리해 둔 코드인가. 세미콜론으로 끝나도 문장이면(낱말이 이어지거나, 문자열 밖에 우리말이 있으면) 설명이다."""
+    ln = re.sub(r'^/+\s*', '', ln).strip()
+    return bool(DOC_CODE.search(ln)) and not DOC_PROSE.match(ln) and not re.search(r'[가-힣]', re.sub(r'"[^"]*"|\'[^\']*\'', '', ln))
+
+
+def doc_tag_empty(tag, rest):
+    """@param 이름 · @return 타입 · @throws 예외처럼 태그 뒤에 설명이 없는가."""
+    rest = re.sub(r'^\{[^{}]*\}\s*', '', rest).strip(' \t:-')
+    if not rest:
+        return tag != 'deprecated'            # 쓰지 말라는 표시는 그 자체가 알려 주는 것이다
+    words = rest.split()
+    if tag in ('param', 'throws', 'exception', 'property', 'arg', 'argument', 'typeparam', 'template'):
+        return len(words) == 1
+    return tag in ('return', 'returns') and len(words) == 1 and bool(re.fullmatch(r'[A-Za-z_][\w.<>\[\],?]*', rest))
+
+
+def doc_lines(text, plain):
+    """주석 하나 → 설명으로 남길 줄들. plain 은 문서 주석이 아닌 보통 주석(// · /* */)이다: 거기서만 코드처럼 생긴 줄을 걷어 낸다."""
+    text = re.sub(r'\*/\s*$', '', text)
+    lines = [re.sub(r'^\s*(?:///?|/\*\*?|\*/|\*|#+(?=\s|$))\s?', '', ln).strip() for ln in text.split('\n')]
+    if plain:
+        lines = ['' if doc_code_line(ln) else ln for ln in lines]
+    lines = [DOC_BOILER.sub('', ln).strip() for ln in MASKER.doc_lines(lines)]
+    return ['' if re.fullmatch(r'[\W_]*', ln) and not re.search(r'‹', ln) else ln for ln in lines]
+
+
+def doc_clean(lines):
+    """여러 주석에서 모은 줄 → 설명 한 덩어리. 내용 없는 태그와 빈 이름표를 빼고, 관리 정보(@author · 작성일 …)만 남으면 설명이 없는 것으로 본다."""
+    out, told = [], False
+    for k, ln in enumerate(lines):
+        if not ln:
+            continue
+        nxt = lines[k + 1] if k + 1 < len(lines) else ''
+        follows = bool(nxt) and not DOC_TAG.match(nxt) and not DOC_LABEL.match(nxt) and not DOC_META_LINE.match(nxt) and not re.match(r'-\s', nxt)      # 설명을 다음 줄에 적은 꼴
+        m = DOC_TAG.match(ln)
+        if (m and doc_tag_empty(m.group(1).lower(), m.group(2)) or DOC_LABEL.match(ln)) and not follows:
+            continue
+        told = told or not (m and m.group(1).lower() in DOC_META or DOC_META_LINE.match(ln))
+        out.append(ln)
+    return re.sub(r'\s+', ' ', ' '.join(out)).strip() if told else ''
+
+
 def doc_before(src, comments, pos, lines):
     """선언 바로 위에 붙은 문서 주석을 한 덩어리로 돌려준다."""
     cend = [c[1] for c in comments]
@@ -329,18 +392,16 @@ def doc_before(src, comments, pos, lines):
         text = src[a:b]
         if text.startswith('//') and not text.startswith('///') and lines.line(a) == lines.line(a + 1) and re.match(r'//\s*(MARK|swiftlint|TODO|FIXME|eslint)', text):
             break
-        parts.append(text)
+        parts.append((text, not (text.startswith('/**') or text.startswith('///') or text.startswith('#'))))
         cur = a
         k -= 1
     if not parts:
         return ''
-    text = '\n'.join(reversed(parts))
-    text = re.sub(r'^\s*(///?|/\*\*?|\*/|\*|#+)\s?', '', text, flags=re.M)
-    text = re.sub(r'\*/\s*$', '', text)
-    text = re.sub(r'\s+', ' ', text).strip()
-    if _header_re().match(text) or 'Created by' in text[:120]:      # 파일 머리말(파일 이름·작성자·저작권)은 설명이 아니다
+    rows = [ln for text, plain in reversed(parts) for ln in doc_lines(text, plain)]
+    raw = ' '.join(x for x in rows if x)
+    if _header_re().match(raw) or 'Created by' in raw[:120]:      # 파일 머리말(파일 이름·작성자·저작권)은 설명이 아니다
         return ''
-    return text[:420]
+    return doc_clean(rows)[:420]
 
 
 def squeeze(s, limit=150):

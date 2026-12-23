@@ -31,6 +31,8 @@ for i, u in enumerate(units):
         rec['tests'] = sorted(set(u['tests']))[:8]
     if u.get('x'):
         rec['lit'] = [MASKER.text(t) for t in u['x']]
+    if u.get('nav'):              # 화면 파일에서 단추에 바로 이은 화면 전환: [[넘어갈 유닛, 글이나 식별자, 방식, 파일]]
+        rec['nav'] = [[t, MASKER.text(x), k, f] for t, x, k, f in u['nav'][:20]]
     if u.get('status'):
         rec['status'] = MASKER.deep(u['status'], 'text')
     mem = []
@@ -49,14 +51,16 @@ for i, u in enumerate(units):
             o['c'] = [[t, units[t]['_remap'][tm]] for t, tm in m['c']]
         if m.get('x'):
             o['lit'] = [MASKER.text(t) for t in m['x']]
-        if m.get('ui'):           # 화면 파일(.xib · .storyboard)이 이 메서드에 이어 둔 요소: [[종류, 글, 이벤트, 파일]]
+        if m.get('ui'):           # 화면 파일(.xib · .storyboard)이 또는 코드의 리스너가 이 메서드에 이어 둔 요소: [[종류, 글, 이벤트, 파일]]
             o['ui'] = [[k, MASKER.text(t), e, f] for k, t, e, f in m['ui']]
+        if m.get('nav'):          # 이 메서드가 여는 화면: [[넘어갈 유닛, 식별자, 방식, 파일]]
+            o['nav'] = [list(x) for x in m['nav'][:12]]
         if m.get('sql'):          # 이 메서드가 쓰는 매퍼 문장: [전체 id, 파일, 줄, 종류, [[테이블, r|w]], [[컬럼, 필드, r|w|k, 테이블]]]
             o['sql'] = [[x['id'], x['file'], x['line'], x['tag'], x['tables'], x['cols']] for x in m['sql'][:8]]
         if m.get('flow'):         # 요청을 받는 메서드: 받는 VO 와 필드, 필수로 보는 필드, 필드가 닿는 컬럼
             o['flow'] = m['flow']
         if m.get('body'):         # 앱의 호출 선언: 보내는 VO(또는 쿼리 이름)와 필드
-            o['body'] = dict(t=m['body']['t'], how=m['body']['how'], f=m['body']['f'], **({'own': 1} if m['body'].get('own') else {}), **({'per': m['body']['per']} if m['body'].get('per') else {}), **({'q': m['body']['q']} if m['body'].get('q') else {}))
+            o['body'] = dict(t=m['body']['t'], how=m['body']['how'], f=m['body']['f'], **{k: 1 for k in ('own', 'sure') if m['body'].get(k)}, **({'per': m['body']['per']} if m['body'].get('per') else {}), **({'q': m['body']['q']} if m['body'].get('q') else {}))
         if m.get('sets'):         # new VO() 를 만들어 채운 필드
             o['sets'] = m['sets']
         mem.append(o)
@@ -78,6 +82,8 @@ for i, u in enumerate(units):
     if u.get('ext_of') is not None:
         edges.append(dict(s=i, t=u['ext_of'], k='ext', w=1))
 
+edges += [dict(s=a, t=b, k='nav', w=w) for (a, b), w in sorted(nav_edges.items())]
+
 RESULT = dict(
     units=out_units,
     edges=edges,
@@ -94,6 +100,6 @@ RESULT = dict(
         unread_sites=[[kind, name, argi, i, _m(i, mi), v, above] for kind, name, argi, i, mi, v, above in unread_sites][:6000],
     ),
     stats=dict(files=sum(1 for k in file_info if k), units=len(units), members=sum(len(u['members']) for u in units), literals=n_lit,
-               annotations=n_ann, string_calls=n_scall, status_sites=n_status, ui_actions=n_ui, dataflow=dict(df_stats, missing_ns=sorted(df_missing_ns.items(), key=lambda kv: -kv[1])[:8]), rule_hits=dict(rule_hits),
+               annotations=n_ann, string_calls=n_scall, status_sites=n_status, ui_actions=n_ui, android_ui=n_android_ui, segues=dict(n_segue), dataflow=dict(df_stats, missing_ns=sorted(df_missing_ns.items(), key=lambda kv: -kv[1])[:8]), rule_hits=dict(rule_hits),
                parsers={s['id']: SITTER_USED.get(s['lang'], 'builtin') for s in SYSTEMS}),
 )

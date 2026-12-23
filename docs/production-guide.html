@@ -198,9 +198,9 @@ footer{margin-top:56px;color:var(--sub);font-size:13px}
 <tr><td><code>ip</code></td><td>숫자로 적힌 주소(IPv4). 점으로 이은 숫자 넷은 사설 · 공인 대역을 가리지 않고 주소로 보고 가립니다. 공인 대역은 바로 앞에 버전을 뜻하는 낱말(version, ver, v, sdk, build …)이 있을 때만 버전으로 보고 둡니다(<code>version 3.2.0.1</code>). 사설 · 루프백 대역은 그때도 가립니다. 낱말 없이 적힌 네 자리 버전은 가려질 수 있습니다</td><td><code>http://‹IP›:8080/a</code></td></tr>
 <tr><td><code>query</code></td><td>주소의 쿼리 값. 이름과 <code>{id}</code> 같은 자리표는 둡니다</td><td><code>/open?member=‹가림›</code></td></tr>
 <tr><td><code>credential</code></td><td>칸 이름이 비밀(password, pw, token, secret, apiKey …)이나 사람(userId, loginId, account, 사번 …)을 뜻하고 뒤에 값이 적힌 꼴. 그런 이름에 놓인 문자열은 "코드 속 문자열"에도 싣지 않습니다</td><td><code>loginId: "‹가림›"</code></td></tr>
-<tr><td><code>token</code></td><td><code>Bearer</code> · <code>Basic</code> 뒤의 값, JWT, 잘 알려진 키 머리글, 숫자와 글자가 섞인 32자 이상의 덩어리</td><td><code>Bearer ‹가림›</code></td></tr>
+<tr><td><code>token</code></td><td><code>Bearer</code> · <code>Basic</code> 뒤의 값, JWT, 잘 알려진 키 머리글, 숫자와 글자가 섞인 32자 이상의 덩어리. 인증 헤더(<code>Authorization</code>, <code>Cookie</code>, <code>X-Api-Key</code> …)에 넣는 값은 평범한 낱말이어도 가립니다. 직접 만든 메서드를 거쳐 헤더에 넣는 값은 찾지 못합니다</td><td><code>Bearer ‹가림›</code><br><code>addHeader("Authorization", "‹가림›")</code></td></tr>
 <tr><td><code>userinfo</code></td><td>주소에 적힌 계정(<code>scheme://아이디:비밀번호@호스트</code>)</td><td><code>jdbc:mysql://‹가림›@db…</code></td></tr>
-<tr><td><code>host</code></td><td>밖에서 풀리지 않는 내부 이름(<code>*.local</code>, <code>*.internal</code>, <code>*.corp</code>, <code>*.lan</code> …). 주소로 쓰인 자리(<code>http://</code> 뒤, host · server · 서버 같은 낱말 뒤, 포트나 경로가 붙은 것)이거나 소문자 낱말 셋 이상(<code>wiki.team.internal</code>)일 때만 가립니다. 홀로 적힌 <code>build.corp</code> 는 남습니다</td><td><code>https://‹가림›/x</code></td></tr>
+<tr><td><code>host</code></td><td>밖에서 풀리지 않는 내부 이름(<code>*.local</code>, <code>*.internal</code>, <code>*.corp</code>, <code>*.lan</code> …). 주소로 쓰인 자리(<code>http://</code> 뒤, host · server · 서버 같은 낱말 뒤, 포트나 경로가 붙은 것)이거나 소문자 낱말 셋 이상(<code>wiki.team.internal</code>)일 때만 가립니다. 홀로 적힌 <code>build.corp</code> 는 남습니다. 공개 도메인 아래의 내부 구역(<code>x.corp.example.com</code>)과 설정의 <code>mask.hosts</code> 에 적은 도메인도 가립니다</td><td><code>https://‹가림›/x</code></td></tr>
 <tr><td><code>email</code> · <code>author</code></td><td>메일 주소의 계정, 주석의 작성자 표시(<code>@author …</code>, <code>Created by …</code>, <code>작성자: …</code>)</td><td><code>@author ‹가림›</code></td></tr>
 <tr><td><code>pem</code></td><td>개인 키 덩어리(<code>-----BEGIN … PRIVATE KEY-----</code>)</td><td><code>‹가림›</code></td></tr>
 </table></div>
@@ -211,8 +211,9 @@ footer{margin-top:56px;color:var(--sub);font-size:13px}
     <div class="cmd"><pre>"mask": false                          전부 끈다
 "mask": {"off": ["email", "author"]}   고른 규칙만 끈다
 "mask": {"extra": ["EMP-\\d{5}"]}      이 정규식에 맞는 자리를 더 가린다
-"mask": {"keys": ["badgeNo"]}          이 칸 이름 뒤의 값도 가린다</pre></div>
-    <p class="who"><code>off</code> · <code>extra</code> · <code>keys</code> 는 함께 적을 수 있습니다. 제품에만 있는 번호 꼴(사번, 사내 식별자)은 <code>extra</code> 에, 제품에서만 쓰는 칸 이름은 <code>keys</code> 에 적습니다.</p></div>
+"mask": {"keys": ["badgeNo"]}          이 칸 이름 뒤의 값도 가린다
+"mask": {"hosts": ["lunch-corp.example"]}   이 도메인과 그 아래 이름을 가린다</pre></div>
+    <p class="who"><code>off</code> · <code>extra</code> · <code>keys</code> · <code>hosts</code> 는 함께 적을 수 있습니다. 제품에만 있는 번호 꼴(사번, 사내 식별자)은 <code>extra</code> 에, 제품에서만 쓰는 칸 이름은 <code>keys</code> 에 적습니다. 평범한 공개 도메인을 사내 주소로 쓰는 회사는 그 도메인을 <code>hosts</code> 에 적어야 가려집니다.</p></div>
   <div class="panel"><h3>숫자 주소로 적힌 서버를 레거시로 등록하려면</h3>
     <p>코드에 숫자로 적힌 서버 주소는 "지도에 없는 주소" 목록에 <code>‹IP›:포트</code> 로 나오고(지도 안 서버로 이어진 '등록 전' 주소도 같습니다), 화면의 "레거시로 등록" 단추가 나오지 않습니다(가린 글로는 주소를 맞출 수 없습니다). 둘 중 하나로 합니다.</p>
     <ul class="tight"><li>설정 파일의 <code>external</code> 에 그 주소를 <b>직접 적습니다.</b> 설정에 사람이 적은 주소는 가리지 않고, 호출을 잇는 일은 원래 주소로 합니다.</li><li><code>"mask": {"off": ["ip"]}</code> 로 <code>ip</code> 규칙을 끄고 다시 분석한 뒤 화면에서 등록합니다. 이 동안에는 숫자 주소가 지도와 올리는 파일에 그대로 실리므로, 밖에 올리기 전에 다시 켭니다.</li></ul>

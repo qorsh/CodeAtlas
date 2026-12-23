@@ -2437,7 +2437,7 @@ for name, given, want in [
      'AbstractOrderPaymentReconciliationServiceFactory2 · com/example/orders/payment/reconcile/v2/handler · Basic implementation of the interface · the next token: the first'),
     ('SQL 의 자리표', 'ORDER_ID = #{orderId} AND USER_ID = :userId', 'ORDER_ID = #{orderId} AND USER_ID = :userId'),
     ('작성자라는 이름의 인자 · 필드는 작성자 표시가 아니다', 'func rename(author: String, title: String) · var author: Author · author = models.ForeignKey(User)', 'func rename(author: String, title: String) · var author: Author · author = models.ForeignKey(User)'),
-    ('작성자 표시 뒤의 설명은 남긴다', '@author kim 로그인 처리를 담당한다 · Created by John to handle payments · is updated by the scheduler', '@author ‹가림› 로그인 처리를 담당한다 · Created by ‹가림› to handle payments · is updated by the scheduler'),
+    ('작성자 표시 뒤의 설명은 남긴다 (@author 는 줄 끝까지가 이름이다)', '@author kim (결제팀)\n로그인 처리를 담당한다 · Created by John to handle payments · is updated by the scheduler', '@author ‹가림›\n로그인 처리를 담당한다 · Created by ‹가림› to handle payments · is updated by the scheduler'),
     ('네 자리 버전은 주소가 아니다 (버전 낱말이 바로 앞에 있을 때)', '"minVersion": "3.2.0.1" · build "4.1.0.2" · compileSdk 33.0.1.0 · jar 2.11.0.3 · libfoo-1.2.3.4.so · section 3.1.4.2 · kVersion = @"1.2.3.4"',
      '"minVersion": "3.2.0.1" · build "4.1.0.2" · compileSdk 33.0.1.0 · jar 2.11.0.3 · libfoo-1.2.3.4.so · section 3.1.4.2 · kVersion = @"1.2.3.4"'),
     ('공인 주소: 숫자가 모두 작아도, 주소 자리가 아니어도 가린다', '52.78.12.34 · ssh 52.78.12.34 · 운영: 52.78.12.34 · DB 3.34.56.78 · @"13.24.35.46" · DEV 52.78.12.34 / PRD 52.78.12.35 · resolver 8.8.4.4 · http://203.0.113.9:13080/a',

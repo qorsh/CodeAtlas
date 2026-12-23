@@ -6,7 +6,7 @@ def parse_prisma(sys_id, rel):
         DB_GROUPS.append(('기타', '.'))
     default_group = DB_GROUPS[-1][0]
     src = read(rel)
-    file_info[rel] = dict(src=src, code=src, comments=[], strings=[], lines=Lines(src), units=[], blocks=[], lang='prisma')
+    file_info[rel] = dict(src=src, code=src, live=src, comments=[], strings=[], lines=Lines(src), units=[], blocks=[], lang='prisma')
     lines = file_info[rel]['lines']
     model_names = set(re.findall(r'^model\s+(\w+)', src, re.M))
     enum_names = set(re.findall(r'^enum\s+(\w+)', src, re.M))

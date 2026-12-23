@@ -333,7 +333,7 @@ for s in SYSTEMS:
         rmaps = {}
         for m in re.finditer(r'<resultMap\b([^>]*)>(.*?)</resultMap\s*>', clean, re.S):
             rmaps[df_attr(m.group(1), 'id')] = {df_attr(x.group(1), 'column').upper(): df_attr(x.group(1), 'property') for x in re.finditer(r'<(?:id|result)\b([^>]*)/?>', m.group(2)) if df_attr(x.group(1), 'column')}
-        file_info[rel] = dict(src=src, code=src, comments=[], strings=[], lines=Lines(src), units=[], blocks=[], lang='mybatis')
+        file_info[rel] = dict(src=src, code=src, live=src, comments=[], strings=[], lines=Lines(src), units=[], blocks=[], lang='mybatis')
         lines = file_info[rel]['lines']
         for m in DF_STMT.finditer(clean):
             tag, attrs, body = m.group(1).lower(), m.group(2), m.group(3)
@@ -441,7 +441,7 @@ for i, u in enumerate(units):
     fi = file_info[u['file']]
     if u['file'] not in df_consts:
         df_consts[u['file']] = {}
-        for cm in re.finditer(r'\b([A-Za-z_]\w*)\s*(?::\s*String\s*)?=\s*"([\w.$\-]*)"', fi['src']):
+        for cm in re.finditer(r'\b([A-Za-z_]\w*)\s*(?::\s*String\s*)?=\s*"([\w.$\-]*)"', fi['live']):
             df_consts[u['file']].setdefault(cm.group(1), set()).add(cm.group(2))
     for sc in u.get('scalls', []):
         if not sc['chain'] or (sc['argi'] or 0) != 0 or sc['mi'] is None:
@@ -481,8 +481,9 @@ for (sid, key), tu in df_table_units.items():
 
 # ── 3) 요청 값: VO 필드, 서버가 받는 꼴, 앱이 채우는 필드 ──
 DF_FIELD = re.compile(r'^[ \t]*((?:@[\w.]+(?:\([^()]*\))?\s*)*)(?:(?:private|protected|public)\s+)(?!static\b)(?:final\s+|transient\s+|volatile\s+)*([\w.<>\[\], ?]+?)\s+([A-Za-z_]\w*)\s*(=[^;]*)?;', re.M)
-DF_KT_FIELD = re.compile(r'((?:@[\w.:]+(?:\([^()]*\))?\s*)*)\b(?:val|var)\s+([A-Za-z_]\w*)\s*:[^=,)\n]*(=\s*[^,)\n]+)?')
+DF_KT_FIELD = re.compile(r'((?:@[\w.:]+(?:\([^()]*\))?\s*)*)\b(?:val|var)\s+([A-Za-z_]\w*)\s*:[^=,)\n]*(=\s*[^,)\n}]+)?')
 df_fields_cache = {}
+DF_PRIMITIVE = {'int', 'long', 'short', 'byte', 'float', 'double', 'boolean', 'char'}      # 채우지 않아도 0 · false 로 나간다
 
 
 def df_type_unit(sys_id, name):
@@ -519,7 +520,7 @@ def df_fields(t, depth=0):
                         body[x] = ' '
             depth_ -= 1
     text = ''.join(body)
-    src_text = fi['src'][a:b + 1]
+    src_text = fi['live'][a:b + 1]
     out = []
     if fi['lang'] == 'kotlin':
         for m in DF_KT_FIELD.finditer(text):
@@ -532,7 +533,8 @@ def df_fields(t, depth=0):
             if 'static' in m.group(0).split('=')[0].split():
                 continue
             key = re.search(r'(?:SerializedName|JsonProperty|JsonAlias)\(\s*(?:value\s*=\s*)?"([^"]+)"', anns)
-            out.append([m.group(3), key.group(1) if key else m.group(3), 1 if re.search(r'@(NotNull|NotBlank|NotEmpty)\b', anns) else 0, df_has_value(m.group(4))])
+            out.append([m.group(3), key.group(1) if key else m.group(3), 1 if re.search(r'@(NotNull|NotBlank|NotEmpty)\b', anns) else 0,
+                        int(df_has_value(m.group(4)) or m.group(2).strip() in DF_PRIMITIVE)])
         names = {f[0] for f in out}
         for mm in u['members']:           # 인자 없는 생성자가 채우는 필드
             if mm['n'] != u['name'] or df_param_text(u, mm)[0].strip():
@@ -552,7 +554,7 @@ def df_fields(t, depth=0):
 
 
 def df_param_text(u, m):
-    """메서드 선언의 매개변수 부분(원문)."""
+    """메서드 선언의 매개변수 부분(문자열은 살아 있고 주석은 지운 글)."""
     fi = file_info[u['file']]
     code = fi['code']
     k = code.find('(', m['a'], m['b'] + 1)
@@ -560,7 +562,7 @@ def df_param_text(u, m):
         q = close_paren(code, k)
         head = code[m['a']:k]
         if re.search(r'\b' + re.escape(m['n'].split('.')[-1]) + r'\s*$', head):
-            return fi['src'][k + 1:q], k + 1
+            return fi['live'][k + 1:q], k + 1
         k = code.find('(', q + 1, m['b'] + 1)
     return '', 0
 
@@ -670,10 +672,149 @@ for i, u in enumerate(units):
             m['sets'] = [[t, f] for t, f in sets.items()]
 
 
+# "선언만 있고 채우는 곳이 없는 필드"는 VO 를 만들고 채우는 자리를 모두 읽었을 때만 말할 수 있다. 아래를 하나라도 벗어나면 판단하지 않고 선언대로 보인다:
+#   · 그 타입이 나오는 곳은 import, 자기 자신, 호출 선언의 @Body, 그리고 new VO() 로 만들어 곧바로 채우고 보내는 메서드뿐이다
+#   · 그 메서드 안에서 변수는 r.setX(…); · r.x = … · r.getX() · null 과 견주기 · 호출 선언에 넘기기로만 쓰인다 (사슬 · 블록 · 위임 · 다른 변수에 옮기기는 모른다)
+#   · VO 와 상위 클래스에서 필드에 값을 넣는 자리는 선언 · 생성자 · 제 필드만 채우는 setX 뿐이다 (df_plain_vo)
+def df_plain_vo(t):
+    """이 VO(와 상위 클래스)의 필드는 setX 와 기본값으로만 채워지는가. 모르는 꼴이 하나라도 있으면 아니라고 본다:
+    필드에 값을 넣는 자리는 선언, 생성자, 자기 필드 하나만 넣는 setX 뿐이고, 클래스 안에서 setX 를 부르거나 자기 자신을 남에게 넘기지 않으며, 생성자와 setX 는 자기 메서드를 부르지 않고, 게터는 필드를 그대로 돌려준다."""
+    fields = {f[0] for x in [t] + ancestors_of(t) for f in df_fields(x)}
+    if not fields:
+        return False
+    one = '(?:' + '|'.join(map(re.escape, sorted(fields, key=len, reverse=True))) + r')\b'
+    put = re.compile(r'(?<!\w)(' + one + r')\s*(?:\[[^\]]*\]\s*)?(?:(?:[-+*/%&|^]|<<|>>>?|\?\?)?=(?!=)|\+\+|--)|(?:\+\+|--)\s*(?:this\s*\.\s*)?(' + one + ')')
+    for x in [t] + ancestors_of(t):
+        u, fi = units[x], file_info[units[x]['file']]
+        code = fi['code']
+        room = []            # room: 필드에 값을 넣어도 되는 자리 (시작, 끝, 넣어도 되는 필드 | None = 아무거나)
+        for m in u['members']:
+            n, body = m['n'].split('.')[-1], code[m['a']:m['b'] + 1]
+            ctor = m['n'] == u['name'] or n in (u['name'].split('+')[0], 'constructor')
+            if m.get('k') == 'field' or '(' not in body:
+                continue
+            args = df_param_text(u, m)
+            k = close_paren(code, args[1] - 1) + 1 if args[1] else m['a']
+            inner = code[k:m['b'] + 1]
+            f = n[3:4].lower() + n[4:] if re.match(r'set[A-Z]', n) else ''
+            if ctor or f:
+                room.append((m['a'], m['b'], None if ctor else {f} if f in fields else fields))
+                # 생성자 · setter 가 부르는 자기 메서드는 무엇을 채우는지 모른다(물려받은 것까지). 인자 없는 super() 는 상위 클래스를 따로 본다
+                if any(c.group(1) not in ('if', 'for', 'while', 'switch', 'catch', 'synchronized', 'return', 'when') and not (c.group(1) == 'super' and re.match(r'\s*\)', inner[c.end():]))
+                       for c in re.finditer(r'(?<![\w.])(?<!\bnew )(?:(?:this|super)\s*\.\s*)?([A-Za-z_]\w*)\s*\(', inner)):
+                    return False
+            g = re.fullmatch(r'(?:get|is)([A-Z]\w*)', n)
+            if g and g.group(1)[:1].lower() + g.group(1)[1:] in fields and not args[0].strip() and not re.fullmatch(r'[^{=]*(?:\{\s*return\s+|=\s*)(?:this\s*\.\s*)?[a-z_]\w*\s*;?\s*\}?\s*', inner):
+                return False
+        for a, b in u['ranges']:
+            text = code[a:b + 1]
+            if re.search(r'(?<![\w])(?<!void )set[A-Z]\w*\s*\((?![^()]*\)\s*(?:throws\s+[\w., ]+)?[{:])', text) or re.search(r'[(,]\s*this\s*[,)]', text) or re.search(r'\b(?:this|super)\s*\(\s*[^)\s]', text):
+                return False
+            if fi['lang'] == 'kotlin' and re.search(r'(?m)(?:^|;)\s*(?:(?:private|protected|internal)\s+)?[gs]et\s*\(|\bby\s+[a-z]\w*', text):
+                return False                            # 프로퍼티의 get() · set(v) · 위임
+            depth, prev, at = 0, '', []                 # at: 글자마다의 중괄호 깊이
+            for k, c in enumerate(text):
+                if c == '{':
+                    if depth == 1 and (prev in ';{}' or re.search(r'\b(?:static|init)\s*$', text[max(0, k - 10):k])):
+                        return False                    # 초기화 블록
+                    depth += 1
+                elif c == '}':
+                    depth -= 1
+                if not c.isspace():
+                    prev = c
+                at.append(depth)
+            for p in put.finditer(text):
+                f, k = p.group(1) or p.group(2), a + p.start()
+                if at[p.start()] < 2 and not any(lo <= k <= hi for lo, hi, _ in room):
+                    continue                            # 선언의 기본값
+                if not any(lo <= k <= hi and (ok is None or f in ok) for lo, hi, ok in room):
+                    return False
+    return True
+
+
+def df_plain_use(text, typ, names, senders):
+    """메서드 본문 하나가 typ 을 만들고 채우고 보내는 것뿐인가. names 는 그 VO 의 필드, senders 는 typ 을 @Body 로 받는 호출 선언의 이름들."""
+    made = 0
+    for nm in DF_NEW.finditer(text):
+        var, got = (nm.group(1), nm.group(2)) if nm.group(1) else (nm.group(3), nm.group(4))
+        if got != typ:
+            continue
+        made += 1
+        tail = re.match(r'\s*', text[nm.end():]).group(0)
+        nxt = text[nm.end() + len(tail):nm.end() + len(tail) + 1]
+        if nxt != ';' and ('\n' not in tail or nxt in '.?{'):
+            return False
+        decl = re.search(r'\b' + typ + r'\s+' + var + r'\s*[;=]|\bva[lr]\s+' + var + r'\b', text)
+        if not decl:                                    # 멤버 변수: 다른 메서드가 채울 수 있다
+            return False
+        for vm in re.finditer(r'(?<![\w.])' + var + r'\b', text):
+            at, rest, before = vm.start(), text[vm.end():], text[:vm.start()]
+            if nm.start() <= at < nm.end() or decl.start() <= at < decl.end():
+                continue
+            sm = re.match(r'\s*\.\s*(set|get|is)([A-Z]\w*)\s*\(', rest)
+            if sm:
+                f = sm.group(2)[:1].lower() + sm.group(2)[1:]
+                q = close_paren(text, vm.end() + sm.end() - 1)
+                if sm.group(1) != 'set' or (f in names and not re.match(r'\s*[.?]', text[q + 1:])):
+                    continue
+                return False
+            if re.match(r'\s*\.\s*[a-z_]\w*\s*(?:=(?!=)|[;,)+]|[=!]=)', rest) or re.match(r'\s*[!=]=\s*null\b', rest) or re.search(r'\bnull\s*[!=]=\s*$', before):
+                continue
+            p = df_paren_owner(text, at)
+            fn = re.search(r'([A-Za-z_]\w*)\s*$', text[max(0, p - 80):p]) if p >= 0 else None
+            if fn and fn.group(1) in senders and re.match(r'\s*[,)]', rest):
+                continue
+            return False
+    # 변수에 담지 않고 만든 것(send(new VO(…)) · VO.builder())이 섞여 있으면 모른다. 선언의 타입 이름은 뺀다
+    return made > 0 and made == len(re.findall(r'\b' + typ + r'\s*(?=[(.]|::|<)', text))
+
+
+def df_sure_types():
+    senders, where = defaultdict(set), defaultdict(set)
+    for i, u in enumerate(units):
+        for mi, m in enumerate(u['members']):
+            if m.get('body') and m['body']['how'] == 'body' and m['body']['t']:
+                senders[m['body']['t']].add(m['n'].split('.')[-1])
+                where[m['body']['t']].add((i, mi))
+    if not senders:
+        return
+    rx, spots = re.compile(r'\b(' + '|'.join(map(re.escape, senders)) + r')\b'), defaultdict(set)
+    bad, plain = set(), {}
+    owners = defaultdict(list)
+    for i, u in enumerate(units):
+        if u['file'] and file_info[u['file']]['lang'] in ('java', 'kotlin'):
+            owners[u['file']].append(i)
+    for rel, idx in owners.items():
+        code = file_info[rel]['code']
+        for m in rx.finditer(code):
+            typ, at = m.group(1), m.start()
+            if typ in bad or re.search(r'(?:^|\n)[ \t]*import\b[^\n]*$', code[max(0, at - 200):at]):
+                continue
+            here = [i for i in idx if any(a <= at <= b for a, b in units[i]['ranges'])]
+            if any(units[i]['name'].split('+')[0] == typ for i in here):
+                continue
+            spot = next(((i, mi) for i in here for mi in [member_at(units[i], at)] if mi is not None), None)
+            if spot is None or (spot not in where[typ] and not any(t == typ for t, _ in units[spot[0]]['members'][spot[1]].get('sets', []))):
+                bad.add(typ)                            # 멤버 변수, 매개변수로 받는 메서드, 돌려주는 메서드 …
+            elif spot not in where[typ]:
+                spots[typ].add(spot)
+    for typ in senders:
+        found = {df_type_unit(units[i]['sys'], typ) for i, _ in where[typ]}
+        t = next(iter(found)) if len(found) == 1 else None
+        if typ in bad or t is None or not df_plain_vo(t):
+            continue
+        names = {f[0] for f in df_fields(t)}
+        if all(df_plain_use(file_info[units[i]['file']]['code'][units[i]['members'][mi]['a']:units[i]['members'][mi]['b'] + 1], typ, names, senders[typ]) for i, mi in spots[typ]):
+            for i, mi in where[typ]:
+                units[i]['members'][mi]['body']['sure'] = 1
+
+
+df_sure_types()
+
 # 서버 쪽: 요청을 받은 메서드에서 부르는 메서드들을 따라가며 필수 검사, 옮겨 담기, SQL 을 모은다
 def fi_src(fi, mm):
-    """메서드 본문의 원문(문자열 리터럴이 살아 있다)."""
-    return fi['src'][mm['a']:mm['b'] + 1]
+    """메서드 본문(문자열 리터럴이 살아 있고 주석은 지운 글)."""
+    return fi['live'][mm['a']:mm['b'] + 1]
 
 
 def df_getter_calls(text):

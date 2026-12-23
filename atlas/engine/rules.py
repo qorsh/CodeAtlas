@@ -4,7 +4,7 @@
   annotation       멤버에 붙은 어노테이션 → API 제공/호출 (Spring, NestJS, FastAPI, Retrofit, JAX-RS …)
   call             문자열을 인자로 받는 호출 → API 제공/호출, 메시지 발행/구독 (Express, axios, fetch, requests, Kafka …)
                    lit_method: "POST /x" 처럼 문자열에 메서드가 함께 적힌 꼴 · handler: 마지막 인자로 넘긴 처리 메서드에 라우트를 붙인다
-  code / text      정규식. code 는 주석·문자열을 지운 코드에, text 는 원문에 적용 → DB 접근 등
+  code / text      정규식. code 는 주석·문자열을 지운 코드에, text 는 주석만 지운 글에 적용 → DB 접근 등
   unit-annotation  유닛에 붙은 어노테이션 → 테이블 제공 (JPA @Entity/@Table …)
   unit-text        유닛 원문 정규식 → 테이블 제공 (SQLAlchemy __tablename__ …)
   service          외부·기기 서비스 사용 흔적
@@ -187,7 +187,7 @@ _const_files = set()
 for _u in units:
     if _u['file'] and _u['file'] not in _const_files:
         _const_files.add(_u['file'])
-        for _m in _URL_CONST.finditer(file_info[_u['file']]['src']):
+        for _m in _URL_CONST.finditer(file_info[_u['file']]['live']):
             URL_CONSTS.setdefault(NS[_u['sys']], {}).setdefault(_m.group(1), set()).add((_m.group(2) + (_m.group(3) or '')).rstrip('/'))
 _LEAD = re.compile(r'^(?:\$\{([^{}]*)\}|\{([^{}]*)\}|\$([A-Za-z_]\w*)|\\\(([^()]*(?:\([^()]*\))?[^()]*)\))(?=/)')       # 맨 앞의 ${…} · {…} · $이름 · \\(…). 안에는 이름뿐 아니라 base() 같은 식도 온다
 
@@ -233,7 +233,7 @@ def rule_call(R, rid, i, u, fi, items):
             continue
         method = R['method_map'].get(mm.group(R.get('method_group', 1))) if R.get('method_map') else _sub(R['method'], mm).upper() if R.get('method') else None
         if not method and R.get('method_near'):
-            near = re.search(R['method_near'], fi['src'][sc['end']:sc['end'] + 220].split(');')[0])
+            near = re.search(R['method_near'], fi['live'][sc['end']:sc['end'] + 220].split(');')[0])
             method = near.group(1).upper() if near else None
         method = lit_method or method or R.get('default_method', 'GET')
         sc['_used'] = 1
@@ -250,14 +250,14 @@ def rule_call(R, rid, i, u, fi, items):
 
 
 def rule_regex(R, rid, i, u, fi, items):
-    rx, which = re.compile(R['regex']), 'code' if R['type'] == 'code' else 'src'
+    rx, which = re.compile(R['regex']), 'code' if R['type'] == 'code' else 'live'
     for a, b in u['ranges']:
         for m in rx.finditer(fi[which][a:b + 1]):
             pos = a + m.start()
             mi = member_at(u, pos)
             key = _sub(R['key'], m)
             if R.get('kind', 'db') == 'db':
-                items.append((pos, 'db', [i, mi, R.get('style', 'name'), key, _op(R.get('op', 'r'), m, fi['src'][max(a, pos - 8):pos]), rid]))
+                items.append((pos, 'db', [i, mi, R.get('style', 'name'), key, _op(R.get('op', 'r'), m, fi['live'][max(a, pos - 8):pos]), rid]))
             else:
                 other_ports.append([R['kind'], R['role'], key, i, mi, rid])
             rule_hits[rid] += 1
@@ -271,7 +271,7 @@ def rule_unit(R, rid, i, u, fi, items):
         named = [v for an in u['anns'] if an['name'].split('.')[-1] in R.get('name_from', []) for v in an['kw'].get('name', []) + an['pos']]
         table_ports.append([i, named[0] if named else u['name'], rid])
     else:
-        m = re.search(R['regex'], unit_text(u, 'src'))
+        m = re.search(R['regex'], unit_text(u, 'live'))
         if not m:
             return
         table_ports.append([i, m.group(1), rid])
@@ -282,7 +282,7 @@ def rule_unit(R, rid, i, u, fi, items):
 
 def rule_status(R, rid, i, u, fi, items):
     """상태 코드가 적힌 자리를 멤버에 모아 둔다. 문구 붙이기와 예외 클래스 풀기는 engine/status.py 가 한다."""
-    rx, which = re.compile(R['regex']), 'src' if R.get('on') == 'src' else 'code'
+    rx, which = re.compile(R['regex']), 'live' if R.get('on') == 'src' else 'code'
     for a, b in u['ranges']:
         for m in rx.finditer(fi[which][a:b + 1]):
             raw = next((g for g in m.groups() if g), '')
@@ -307,7 +307,7 @@ def rule_service(R, rid, i, u, fi, items):
     if key in R.get('code', {}):
         n += len(re.findall(R['code'][key], unit_text(u)))
     if R.get('text') and (not R.get('text_langs') or key in R['text_langs'] or lang in R['text_langs']):
-        n += len(re.findall(R['text'], unit_text(u, 'src')))
+        n += len(re.findall(R['text'], unit_text(u, 'live')))
     if n:
         svc_hits.setdefault(R['id'], {})[i] = n
         rule_hits[rid] += 1
@@ -327,7 +327,7 @@ _URL_PATH = re.compile(r'^https?://[A-Za-z0-9.\-]+(?::\d{2,5})?/[^\s]+$')
 
 def heur_path_arg(R, rid, i, u, fi, items):
     """get("orders/recent") · appendingPathComponent("x") 처럼 경로 조각을 인자로 넘기는 호출."""
-    src = fi['src']
+    src = fi['live']
     for a, b in u['ranges']:
         seg = src[a:b + 1]
         for m in _SWIFT_PATH.finditer(seg):
@@ -350,7 +350,7 @@ def heur_path_arg(R, rid, i, u, fi, items):
 
 def heur_base_url(R, rid, i, u, fi, items):
     """"$BASE_URL/path" · "https://알려진-호스트/path" 처럼 기준 주소에 경로를 붙인 문자열."""
-    src = fi['src']
+    src = fi['live']
     for a, b in u['ranges']:
         seg = src[a:b + 1]
         for m in _KOTLIN_URL.finditer(seg):
@@ -376,7 +376,7 @@ def heur_slash_literal(R, rid, i, u, fi, items):
     """'/api/orders' 처럼 슬래시로 시작하는 문자열 전부를 후보로 본다. 실제 라우트와 맞는 것만 연결 단계에서 남는다.
     모바일 앱(Swift·Objective-C·Kotlin·Java)은 경로를 상수에 모아 두거나 주소에 더해 쓰는 일이 많아, 통신 라이브러리의 호출 꼴을 몰라도 이 그물로 잡는다.
     그래서 그쪽에서는 슬래시 없이 시작하는 경로("am/menu/list.do")와 주소가 통째로 적힌 문자열("https://host/x/y")도 함께 건진다."""
-    src, app = fi['src'], fi['lang'] in ('swift', 'kotlin', 'java', 'dart', 'objc')
+    src, app = fi['live'], fi['lang'] in ('swift', 'kotlin', 'java', 'dart', 'objc')
     spans = [an['span'] for m in u['members'] for an in m.get('anns', [])] + [an['span'] for an in u.get('anns', [])]      # 어노테이션 인자 안의 문자열은 어노테이션 규칙이 읽는다(@POST("/x") 를 GET 호출로 한 번 더 세지 않게)
     for a, b in u['ranges']:
         for q, end in fi['strings']:
@@ -415,7 +415,7 @@ def _oc_consts():
         f = file_info[rel]
         if f['lang'] != 'objc':
             continue
-        src = f['src']
+        src = f['live']
         for m in _OC_DEFINE.finditer(src):
             if in_comment(f, m.start()):
                 continue
@@ -760,7 +760,7 @@ def heur_objc_message(R, rid, i, u, fi, items):
     """[manager POST:url …] · [session dataTaskWithURL:url …] · [session dataTaskWithRequest:req …] · [NSMutableURLRequest requestWithURL:url] 를 호출로 읽는다."""
     if fi['lang'] != 'objc':
         return
-    src, code = fi['src'], fi['code']
+    src, code = fi['live'], fi['code']
     consts = _oc_consts()
     by_sel = {c['sel']: c for c in R['calls']}
     rx = re.compile(r'(?<![\w.])(' + '|'.join(re.escape(k) for k in by_sel) + r')\s*:')

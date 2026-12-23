@@ -106,12 +106,23 @@ SECRETISH = re.compile(r'[A-Za-z0-9+/=_\-]{28,}|@[\w-]+\.|://[^/]*:[^/]*@')
 
 # 문자열이 놓인 자리의 이름: 대입의 왼쪽(API_KEY = "…") · 사전의 키("secret": "…" · secret: '…') · 인자 이름(token: "…") · 부른 함수(setApiKey("…")).
 # 값만 떼어 낸 글은 모양으로는 비밀인지 알 수 없으므로, 이름이 비밀을 뜻하면 단서로 싣지 않는다.
-LIT_SLOT = re.compile(r'''(?:["'`]?([A-Za-z_가-힣][\w가-힣.\-]*)["'`]?(?:\s*\))?(?:\s*:\s*[A-Za-z_][\w<>\[\]?.]*)?\s*(?::=|=>|(?<![=!<>])=|:)|\b([A-Za-z_]\w*)\s*\()\s*@?$''')
+LIT_SLOT = re.compile(r'''(?:["'`]?([A-Za-z_가-힣][\w가-힣.\-]*)["'`]?(?:\s*\))?(?:\s*:\s*[A-Za-z_][\w<>\[\]?.]*)?\s*(?::=|=>|(?<![=!<>])=|:)|\b([A-Za-z_]\w*)\s*\(|#[ \t]*define[ \t]+([A-Za-z_]\w*)[ \t(]+)\s*@?$''')
 
 
 def secret_slot(src, a, text):
     m = LIT_SLOT.search(src, max(0, a - 120), a)
-    return bool(m) and MASKER.secret_name((m.group(1) or m.group(2)).split('.')[-1], text)
+    return bool(m) and MASKER.secret_name((m.group(1) or m.group(2) or m.group(3)).split('.')[-1], text)
+
+
+def header_slot(fi, a, text=''):
+    """이 문자열이 인증 헤더에 들어가는 값인가: 헤더를 넣는 자리에 있거나, 그 자리에 놓인 이름에 담겨 있다."""
+    if in_header_value(fi, a):
+        return True
+    if not (HDR_NAMES or fi.get('hdr_names')) or MASKER.path_like(text):
+        return False
+    m = LIT_SLOT.search(fi['live'], max(0, a - 120), a)
+    name = (m.group(1) or m.group(3) or '').split('.')[-1] if m else ''
+    return name in HDR_NAMES or name in fi.get('hdr_names', ())
 
 
 def clean_literal(raw):
@@ -156,8 +167,11 @@ for i, u in enumerate(units):
             k += 1
             if a < ra:
                 continue
-            t = clean_literal(src[a:b])
-            if not t or t in seen or budget <= 0 or secret_slot(src, a, t):
+            if header_slot(fi, a, src[a + 1:b - 1]):            # 인증 헤더의 값: 모양과 상관없이 싣지 않고, 값이 적혀 있다는 것만 남긴다
+                t = MASKER.MASK
+            else:
+                t = clean_literal(src[a:b])
+            if not t or t in seen or budget <= 0 or (t != MASKER.MASK and secret_slot(fi['live'], a, t)):
                 continue
             seen.add(t)
             budget -= 1
