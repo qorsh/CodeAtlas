@@ -1950,7 +1950,7 @@ function selectUnit(ui, mi=null, fly=false){
     const cur = document.querySelector('#trace .step.on'); if (cur && cur.scrollIntoView) cur.scrollIntoView({block:'nearest'});
   }
   const u = UNITS[ui];
-  if (fly){ const z = mi != null ? 1.25 : clamp(cam.z, 0.62, 1.1), ins = insets(); const r = mi != null ? memberRect(u, mi) : u, cy = Math.max(u.y + Math.min(u.h,300)/2, r === u ? 0 : r.y); flyTo(u.x + u.w/2 - ((ins.l-ins.r)/2)/z, cy - ((ins.t-ins.b)/2)/z, z); }
+  if (fly){ const z = mi != null ? 1.25 : clamp(cam.z, 0.62, 1.1), ins = insets(); const r = mi != null ? memberRect(u, mi) : u, mid = u.y + Math.min(u.h,300)/2, cy = r === u ? mid : Math.max(mid, r.y); flyTo(u.x + u.w/2 - ((ins.l-ins.r)/2)/z, cy - ((ins.t-ins.b)/2)/z, z); }
   if (mi != null){ const row = $('#insp .mrow.on'); if (row) row.scrollIntoView({block:'nearest'}); }
 }
 

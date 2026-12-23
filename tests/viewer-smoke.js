@@ -67,6 +67,11 @@ eval(js);
   { const nav = []; for (const u of T.UNITS){ if (u.nav) nav.push([u, null]); u.m.forEach((m, mi) => { if (m.nav) nav.push([u, mi]); }); }
     for (const [u, mi] of nav){ T.selectUnit(u.i, mi, false); if (!/화면 전환/.test(els['#insp'].innerHTML)) throw new Error('설명 패널에 화면 전환이 없다: ' + u.name); T.draw(clock += 16); }
     if (nav.length) console.log(`화면 전환: ${nav.length}곳의 설명 확인`); T.clearAll(); }
+  // 고른 유닛 · 메서드로 화면이 옮겨 가는가 (지도의 위쪽은 좌표가 음수다)
+  { const far = [T.UNITS.reduce((a, u) => u.y < a.y ? u : a), T.UNITS.reduce((a, u) => u.y > a.y ? u : a)];
+    for (const u of far) for (const mi of u.m.length ? [null, u.m.length - 1] : [null]){ T.cam.x = T.cam.y = 0; T.selectUnit(u.i, mi, true); step(150);
+      const top = (u.y - T.cam.y)*T.cam.z + innerHeight/2, bottom = top + u.h*T.cam.z; if (bottom < 60 || top > innerHeight - 60) throw new Error('고른 유닛이 화면 밖에 있다: ' + u.name + ' ' + Math.round(top)); }
+    T.clearAll(); step(2); }
   // 응답 코드: 코드에서 찾은 자리(정적)와 접속 로그에서 온 실측
   const sites = T.UNITS.reduce((a,u) => a + u.m.reduce((b,m) => b + (m.st ? m.st.length : 0), 0), 0);
   const routes = []; for (const u of T.UNITS) u.m.forEach((m,mi) => { if (m.route) routes.push([u, mi]); });
