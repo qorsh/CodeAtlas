@@ -37,6 +37,12 @@ python3 tests/link_check.py
 시험용 프로젝트 셋(`fixtures/shop` · `fixtures/booking` · `fixtures/backoffice`)을 한 작업 공간에 넣고, 경로가 겹치는 호출이 맞는 서버에 붙는지, 못 가리는 호출이 남는지, 함께 쓰는 서버가 하나로 나오는지, 레거시가 등록 전후로 제대로 나오는지, 웹서버·WAS 의 주소로 부른 호출이 그 뒤의 서버에 붙고 들어가는 길이 기록되는지 본다.
 
 ```bash
+python3 tests/calls_check.py            # 묶음 하나만: python3 tests/calls_check.py wrap
+```
+
+지어낸 프로젝트로 연결 정확도를 본다. 이어져야 하는 것과 이어지면 안 되는 것을 함께 시험한다: 화면 이동과 호출 가르기, 감싼 통신 함수, 여러 서버가 함께 쓰는 주소, 접속 로그의 앞 경로, 인터페이스와 구현, 저장 프로시저, 같은 테이블과 DB.
+
+```bash
 python3 tests/screens_check.py
 ```
 

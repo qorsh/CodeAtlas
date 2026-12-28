@@ -49,6 +49,8 @@ for i, u in enumerate(units):
             o['st'] = MASKER.deep(m['st'], 'text')
         if m.get('c'):
             o['c'] = [[t, units[t]['_remap'][tm]] for t, tm in m['c']]
+        if m.get('_cand'):         # 구현이 여럿인데 가르지 못한 호출(c 의 일부): 실제로는 이 가운데 하나다
+            o['cc'] = [[t, units[t]['_remap'][tm]] for t, tm in m['_cand']]
         if m.get('x'):
             o['lit'] = [MASKER.text(t) for t in m['x']]
         if m.get('ui'):           # 화면 파일(.xib · .storyboard)이 또는 코드의 리스너가 이 메서드에 이어 둔 요소: [[종류, 글, 이벤트, 파일]]
@@ -78,18 +80,35 @@ for i, u in enumerate(units):
         elif t != i:
             if u.get('ext_of') == t:
                 continue
-            edges.append(dict(s=i, t=t, k='use', w=w))
+            edges.append(dict(s=i, t=t, k='use', w=w, **({'guess': 1} if u.get('_cand_refs', {}).get(t, 0) >= w else {})))
     if u.get('ext_of') is not None:
         edges.append(dict(s=i, t=u['ext_of'], k='ext', w=1))
 
 edges += [dict(s=a, t=b, k='nav', w=w) for (a, b), w in sorted(nav_edges.items())]
 
+_LOGIN = re.compile(r'(?<=://)[^/@\s"\']*@')
+
+
+def no_login(x):
+    """주소에 적힌 계정(//아이디:비밀번호@)을 뗀다. 접점은 캐시에 원문으로 남으므로 여기서 떼고 내보낸다. 잇는 데에는 쓰지 않는 글이다."""
+    if isinstance(x, str):
+        return _LOGIN.sub('', x) if '@' in x else x
+    if isinstance(x, (list, tuple)):
+        return [no_login(y) for y in x]
+    return {k: no_login(v) for k, v in x.items()} if isinstance(x, dict) else x
+
+
 RESULT = dict(
     units=out_units,
     edges=edges,
-    ports=dict(
+    ports=no_login(dict(
         routes=[[r['method'], r['path'], r['unit'], _m(r['unit'], r['member']), r.get('rule', '')] for r in routes],
         http=[[i, _m(i, mi), method, path, rule, pos] for i, mi, method, path, rule, pos in http_cands],
+        qualified=[t for (_, key), t in df_table_units.items() if key in DF_QUALIFIED],
+        alts=[[i, pos, hosts] for (i, pos), hosts in http_alts.items()],
+        doubt=[[i, pos, why] for (i, pos), why in http_doubt.items()],
+        screens=[[i, _m(i, mi), method, path, rule, pos, file_info[units[i]['file']]['lines'].line(pos)] for i, mi, method, path, rule, pos in screen_lits],
+        unread_calls=[[i, _m(i, mi), file_info[units[i]['file']]['lines'].line(pos), call[:60], why] for i, mi, pos, call, why in unread_calls],
         db=[[i, _m(i, mi), kind, name, op, rule] for i, mi, kind, name, op, rule in db_access],
         tables=[[i, name, rule] for i, name, rule in table_ports],
         other=[[kind, role, key, i, _m(i, mi), rule] for kind, role, key, i, mi, rule in other_ports],
@@ -98,8 +117,8 @@ RESULT = dict(
         hosts=host_mentions,
         unread=[[k[0], k[1], k[2], k[3], v[0], v[1], sorted(v[2].items(), key=lambda kv: -kv[1])[:5]] for k, v in sorted(unread.items(), key=lambda kv: -kv[1][0])][:60],
         unread_sites=[[kind, name, argi, i, _m(i, mi), v, above] for kind, name, argi, i, mi, v, above in unread_sites][:6000],
-    ),
+    )),
     stats=dict(files=sum(1 for k in file_info if k), units=len(units), members=sum(len(u['members']) for u in units), literals=n_lit,
-               annotations=n_ann, string_calls=n_scall, status_sites=n_status, ui_actions=n_ui, android_ui=n_android_ui, segues=dict(n_segue), dataflow=dict(df_stats, missing_ns=sorted(df_missing_ns.items(), key=lambda kv: -kv[1])[:8]), rule_hits=dict(rule_hits),
+               annotations=n_ann, string_calls=n_scall, status_sites=n_status, ui_actions=n_ui, android_ui=n_android_ui, segues=dict(n_segue), impls=dict(im_stats), trace=dict(trace_stats), dataflow=dict(df_stats, missing_ns=sorted(df_missing_ns.items(), key=lambda kv: -kv[1])[:8]), rule_hits=dict(rule_hits),
                parsers={s['id']: SITTER_USED.get(s['lang'], 'builtin') for s in SYSTEMS}),
 )

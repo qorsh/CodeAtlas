@@ -40,23 +40,23 @@ import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENGINE_PRE = ['engine/prelude.py', 'engine/text.py', 'engine/store.py']
-ENGINE_POST = ['engine/scan.py', 'engine/facts.py', 'engine/rules.py', 'engine/extras.py', 'engine/screens.py', 'engine/status.py', 'engine/dataflow.py', 'engine/export.py']
+ENGINE_POST = ['engine/scan.py', 'engine/facts.py', 'engine/rules.py', 'engine/trace.py', 'engine/impls.py', 'engine/unread.py', 'engine/extras.py', 'engine/screens.py', 'engine/status.py', 'engine/dataflow.py', 'engine/export.py']
 SKIP_DIRS = {'node_modules', '.git', 'build', '.build', 'dist', '.next', '.spm', 'vendor', '.vinext', '.wrangler', '.sites-runtime',
              'outputs', '.local', '.openai', '.gradle', '.kotlin', 'DerivedData', 'Pods', 'Carthage', '.claude', '__pycache__', '.venv', 'venv', 'target', '.idea'}
 PSEUDO = [dict(id='device', name='기기 저장소 · OS', sub='단말 안의 저장소와 시스템 서비스'), dict(id='cloud', name='외부 서비스', sub='서드파티 API · 클라우드')]
 
 
 # ───────────────────────────── 엔진 실행 ─────────────────────────────
-def load_mask():
-    """민감값 가리기(atlas/mask.py). 엔진(설명 글)과 연결 단계(경로 · 주소)가 같은 규칙을 쓴다."""
+def load_part(name):
+    """옆에 둔 파일을 모듈로 읽는다. mask: 민감값 가리기. 엔진(설명 글)과 연결 단계(경로 · 주소)가 같은 규칙을 쓴다. dbid: 두 시스템이 같은 DB 에 붙는지의 판정."""
     import importlib.util
-    spec = importlib.util.spec_from_file_location('atlas_mask', os.path.join(HERE, 'mask.py'))
+    spec = importlib.util.spec_from_file_location('atlas_' + name, os.path.join(HERE, name + '.py'))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
-MASKING = load_mask()
+MASKING, DBID = load_part('mask'), load_part('dbid')
 
 
 def engine_files():
@@ -318,6 +318,37 @@ def match_route(routes, method, segs):
     return best
 
 
+class RouteIndex:
+    """한 서버의 라우트들. API 가 수천 개인 서버에 호출이 수천 개면 하나하나 견주는 데 오래 걸리므로, 조각마다 글자로 모아 두고 견줄 것을 먼저 좁힌다.
+    고르는 것은 match_route 이고 결과도 같다."""
+
+    def __init__(self, routes):
+        self.routes, self.at = routes, {}
+        for i, r in enumerate(routes):
+            for k, g in enumerate(r['segs']):
+                self.at.setdefault((len(r['segs']), k, ':' if g.startswith(':') else g), []).append(i)
+        self.bare = [r for r in routes if not r['segs']]
+
+    def verbs(self, segs):
+        """이 경로를 받는 API 들의 메서드가 몇 가지인가. 무엇이든 받는 것(ALL)이 있으면 가를 것이 없다."""
+        got = {r['method'] for r in self.near(segs) if match_route([r], None, segs)}
+        return 1 if 'ALL' in got else len(got)
+
+    def near(self, segs):
+        """맞을 수 있는 라우트들만."""
+        if not segs:
+            return self.bare
+        n, best = len(segs), None
+        for k, g in enumerate(segs):
+            var, lit = self.at.get((n, k, ':'), []), [] if g.startswith(':') else self.at.get((n, k, g), [])
+            if best is None or len(var) + len(lit) < len(best[0]) + len(best[1]):
+                best = (var, lit)
+        return [self.routes[i] for i in sorted(best[0] + best[1])]
+
+    def match(self, method, segs):
+        return match_route(self.near(segs), method, segs)
+
+
 def norm_table(name):
     return re.sub(r'[^a-z0-9]', '', name.lower())
 
@@ -397,12 +428,39 @@ def infra_view(cfg):
     return dict(nodes=nodes, reach=reach, ends=ends, chains=chains, paths=paths, prefix=prefix)
 
 
-def resolve_calls(cfg, units, routes, http, hosts):
+GUESS_HOW = ('affinity', 'prefix-guess', 'one-word', 'elsewhere', 'screen', 'page', 'verb')      # 이은 근거가 추정인 것. 화면에 '추정'으로 보인다
+
+
+def host_claims(cfg, iv):
+    """주소의 주인을 찾는 함수. claim(주소, 경로 조각들 | None) → dict(ids=받을 수 있는 시스템들, oid=설정에 그 주소를 적은 항목들, strict=서버 구성에 적은 것) | None.
+
+    한 주소를 여러 서비스가 함께 쓰면(앞단 하나가 경로로 나눠 주는 구성) 주소만으로는 가를 수 없다. 앞 경로(prefix)를 적어 둔 시스템은 그 경로로 시작하는 요청만
+    자기 것으로 보고, 앞 경로가 맞는 시스템이 있으면 가장 길게 맞는 것만 남긴다. 그래도 여럿이면 여럿을 모두 돌려준다: 고르는 일은 부르는 쪽이 한다."""
+    pre = lambda ps: [norm_path(p) for p in ps if norm_path(p)]
+    rows = [(frozenset([s['id']]), s.get('hosts', []), s['id'], pre(s.get('prefix', []) + iv['prefix'].get(s['id'], [])), False) for s in cfg['systems'] if s.get('hosts')]
+    rows += [(frozenset(iv['reach'][nid]), n.get('hosts', []), nid, pre(n.get('path', [])), True) for nid, n in iv['nodes'].items() if n.get('hosts') and nid not in iv['ends']]
+    memo = {}
+
+    def claim(host, segs=None):
+        if host not in memo:
+            memo[host] = [x for x in rows if host_match(host, x[1])]
+        hit = memo[host]
+        if len(hit) > 1 and segs is not None:
+            fit = [(max([len(p) for p in x[3] if segs[:len(p)] == p] or [0]), x) for x in hit]
+            top = max(n for n, _ in fit)
+            hit = [x for n, x in fit if n == top] if top else [x for x in hit if not x[3]] or hit
+        return dict(ids=frozenset().union(*(x[0] for x in hit)), oid=[x[2] for x in hit], strict=any(x[4] for x in hit), told=len(memo[host]) > 1 and len(hit) == 1) if hit else None
+    return claim
+
+
+def resolve_calls(cfg, units, routes, http, hosts, alts=None, doubt=None):
     """API 호출 후보마다 대상을 정한다. 근거가 강한 순서:
 
       레거시 선언   설정의 external 에 적은 주소·경로 꼴·클라이언트 이름에 맞으면 그 시스템으로 (지도 안 서버와 경로가 겹쳐도 선언이 이긴다)
       주소          호출에 적힌 주소가 어느 서버의 hosts 에 있으면 그 서버 안에서만 찾는다.
-                    서버 구성(infra)에 적은 웹서버·WAS 의 주소면 그 뒤에 있는 서버 안에서만 찾는다
+                    서버 구성(infra)에 적은 웹서버·WAS 의 주소면 그 뒤에 있는 서버 안에서만 찾는다.
+                    여러 서버가 같은 주소를 쓰면 앞 경로까지 함께 본다(host_claims). 주소의 주인이 받을 수 없는 경로면, 다른 주소를 적어 두지 않은
+                    서버 가운데 그 경로를 그대로 내주는 곳이 하나일 때 추정으로 잇는다(한 주소를 함께 쓰는데 하나만 등록한 경우)
       하나뿐        경로가 맞는 서버가 하나뿐이다
       설정          link.calls[부르는 시스템] 에 적힌 순서로 고른다 · link.never[부르는 시스템] 은 후보에서 뺀다
       자기 자신     경로만 쓴 호출이고 자기 시스템에 그 라우트가 있다
@@ -410,7 +468,11 @@ def resolve_calls(cfg, units, routes, http, hosts):
       같은 저장소   후보 가운데 같은 소스에 든 서버가 하나뿐이다
       주로 부르는 서버   이 시스템의 다른 호출이 몰리는 서버 (추정으로 표시)
     여기까지 와도 못 정하면 선을 긋지 않고 '확인이 필요한 호출'로 남긴다.
+    /main 처럼 한 조각뿐인 경로는 어디에나 있다. 넓은 그물(경로 문자열 그물)이 잡은 것이면 그 서버를 부른다는 다른 근거가 있을 때만 잇고,
+    진짜 호출이면 잇되 다른 근거가 없으면 추정으로 표시한다. alts 는 한 호출에 적힌 다른 주소들(개발 · 운영)이다: {(유닛, 자리): [주소, …]}.
     경로가 그대로는 어느 서버와도 맞지 않는 호출은, 같은 접두어를 떼거나 붙였을 때 맞는 호출이 여럿이면 그 접두어로 맞춘다(접두어 추정).
+    doubt 는 요청인지 확실하지 않은 자리다: {(유닛, 자리): 'screen'(화면 경로와 같은 글) · 'page'(브라우저가 옮겨 가는 주소)}. 이으면 추정으로 표시한다.
+    메서드를 모르는데 같은 경로에 메서드가 다른 API 가 여럿이면, 하나로 잇되 추정('verb')이다.
     돌려주는 diag 는 시스템별 집계와 추정한 접두어다(연결 진단)."""
     L = cfg.get('link', {})
     iv = infra_view(cfg)
@@ -418,9 +480,7 @@ def resolve_calls(cfg, units, routes, http, hosts):
     ext_cfg = cfg.get('external', []) + [dict(id=nid, name=iv['nodes'][nid].get('name', nid), hosts=iv['nodes'][nid].get('hosts', [])) for nid in sorted(iv['ends'])]
     ext_by = {x['id']: x for x in ext_cfg}
     src_of = {s['id']: s['source'] for s in cfg['systems']}
-    # 주소의 주인: 서버 자신의 주소면 그 서버 하나, 웹서버·WAS 의 주소면 그 뒤에 있는 것들
-    owners = [(frozenset([s['id']]), s.get('hosts', []), s['id']) for s in cfg['systems'] if s.get('hosts')]
-    owners += [(frozenset(iv['reach'][nid]), n.get('hosts', []), nid) for nid, n in iv['nodes'].items() if n.get('hosts') and nid not in iv['ends']]
+    claim, own_hosts, alts = host_claims(cfg, iv), {s['id']: s.get('hosts', []) for s in cfg['systems']}, alts or {}
     by_sys = {}
     for r in routes:
         by_sys.setdefault(units[r['unit']]['sys'], []).append(r)
@@ -430,8 +490,10 @@ def resolve_calls(cfg, units, routes, http, hosts):
         extra = [dict(r, segs=norm_path(pre) + r['segs'], pfx=1) for pre in pres for r in base]
         if extra:
             by_sys[s['id']] = base + extra
-    owner_of = lambda h: next((ids for ids, pats, _ in owners if host_match(h, pats)), None)
-    owner_id = lambda h: next((oid for _, pats, oid in owners if host_match(h, pats)), None)
+    index = {sid: RouteIndex(rs) for sid, rs in by_sys.items()}
+    owner_of = lambda h: (claim(h) or {}).get('ids')
+    owner_id = lambda h: ((claim(h) or {}).get('oid') or [None])[0]
+    away = lambda sid, h: bool(own_hosts.get(sid)) and not host_match(h, own_hosts[sid])      # 자기 주소를 따로 적어 둔 서버: 이 주소의 요청은 받지 않는다
 
     file_hosts = {}                # (시스템, 파일) → 그 파일에 적힌 주소들. 클라이언트 클래스가 기준 주소를 필드로 들고 경로만 붙여 쓰는 꼴을 위해
     for u, h in hosts:
@@ -447,7 +509,8 @@ def resolve_calls(cfg, units, routes, http, hosts):
             o['paths'].append(shown)
 
     resolved, pending, external, offmap, how_n, seen = [], [], {}, {}, {}, set()
-    first, learned, unmatched, stat = [], {}, [], {}
+    spot, late, doubt = {}, {}, doubt or {}
+    first, learned, unmatched, stat, shared = [], {}, [], {}, {}
     loose = lambda rule, segs=(0, 0): rule.startswith('client-slash-literal') or (rule.startswith('client-') and len(segs) < 2)      # 넓은 그물, 그리고 get("id") 같은 조각 하나짜리: 안 맞은 것은 대부분 호출이 아니다
 
     def tally(cs, what):
@@ -459,12 +522,25 @@ def resolve_calls(cfg, units, routes, http, hosts):
         if (u, pos) in seen:          # 같은 자리를 여러 규칙이 잡았으면 한 번만 센다
             continue
         seen.add((u, pos))
-        mh = _URL.match(path)
-        host, segs, cs = (norm_host(mh.group(1)) if mh else None), norm_path(path), units[u]['sys']
-        if host and re.search(r'[{}$%:]', host.split(':')[0]):       # 주소 자리가 변수로 채워진 꼴은 주소로 보지 않는다
-            host = None
-        x = next((x for x in ext_cfg if host and host_match(host, x.get('hosts', []))), None)
-        owner = owner_of(host) if host and not x else None
+        cs, tries = units[u]['sys'], []
+        for path_ in [path] + [a + _URL.sub('', path) for a in alts.get((u, pos), ()) if _URL.match(path) and not path.startswith(a)]:      # 개발 · 운영 주소를 골라 쓰는 호출: 주인을 아는 주소를 먼저 쓴다
+            mh = _URL.match(path_)
+            host, segs = (norm_host(mh.group(1)) if mh else None), norm_path(path_)
+            if host and re.search(r'[{}$%:]', host.split(':')[0]):       # 주소 자리가 변수로 채워진 꼴은 주소로 보지 않는다
+                host = None
+            cl = claim(host, segs) if host else None
+            never, fits = L.get('never', {}).get(cs, []), {}
+            for sid, rs in index.items():
+                r = rs.match(method, segs) if sid not in never else None
+                if r and r['unit'] != u:
+                    fits[sid] = r
+            per = {sid: r for sid, r in fits.items() if not cl or sid in cl['ids']}
+            at = [x for x in ext_cfg if host and host_match(host, x.get('hosts', []))]
+            by_path = lambda x: any(glob_segs(p, segs) for p in x.get('paths', []))
+            x = next((x for x in at if by_path(x)), None) or next((x for x in at if not cl or not per and not x.get('paths')), None)
+            tries.append((bool(x) or bool(cl and per), bool(per), path_, host, segs, cl, fits, per, x))
+        _, _, path, host, segs, cl, fits, per, x = max(tries, key=lambda t: t[:2])
+        owner = cl['ids'] if cl and not x else None
         if not x and not owner:
             x = next((x for x in ext_cfg if (x.get('clients') and re.search(x['clients'], units[u]['name'])) or any(glob_segs(p, segs) for p in x.get('paths', []))), None)
         if x:
@@ -472,13 +548,12 @@ def resolve_calls(cfg, units, routes, http, hosts):
             how_n['external'] = how_n.get('external', 0) + 1
             tally(cs, 'external')
             continue
-        per = {}
-        for sid, rs in by_sys.items():
-            if (owner and sid not in owner) or sid in L.get('never', {}).get(cs, []):
-                continue
-            r = match_route(rs, method, segs)
-            if r and r['unit'] != u:
-                per[sid] = r
+        lent = False
+        if not per and owner and not cl['strict'] and not cl['told'] and not (loose(rule, segs) and len(segs) < 2):      # 등록된 주인이 받을 수 없는 경로다: 같은 주소를 쓰면서 등록하지 않은 서버를 찾는다
+            per = {sid: r for sid, r in fits.items() if not away(sid, host)}
+            lent = bool(per)
+            if lent:
+                shared.setdefault(host, dict(host=host, owners=cl['oid'], also=set(), n=0, open=0))
         if not per:
             behind = [ext_by[t] for t in sorted(owner or ()) if t in ext_by]      # 웹서버 뒤에 소스 없는 것이 하나 있고, 지도 안 서버에는 맞는 API 가 없다: 그리로 간다
             if len(behind) == 1:
@@ -494,9 +569,11 @@ def resolve_calls(cfg, units, routes, http, hosts):
                     how_n['external'] = how_n.get('external', 0) + 1
                     tally(cs, 'external')
                     continue
-            unmatched.append((u, mi, method, path, rule, host, owner, segs))      # 접두어 추정에서 한 번 더 본다
+            late[len(unmatched)] = doubt.get((u, pos))
+            unmatched.append((u, mi, method, path, rule, host, cl if owner else None, segs))      # 접두어 추정에서 한 번 더 본다
             continue
-        first.append((u, mi, method, path, rule, host, owner, per))
+        first.append((u, mi, method, path, rule, host, owner, per, lent, segs))
+        spot[len(first) - 1] = pos
         if len(per) == 1 and host and not owner:
             learned.setdefault(host, set()).add(next(iter(per)))
     learned = {h: next(iter(v)) for h, v in learned.items() if len(v) == 1}       # 주소가 적힌 호출이 한 서버로만 간 주소
@@ -511,14 +588,27 @@ def resolve_calls(cfg, units, routes, http, hosts):
             if units[u]['sys'] not in e['systems']:
                 e['systems'].append(units[u]['sys'])
     aff = {}
-    for u, mi, method, path, rule, host, owner, per in first:
+    firm = set()                             # 한 조각 경로가 아닌 호출로 이어진 (부르는 시스템, 서버)
+    for u, mi, method, path, rule, host, owner, per, lent, segs in first:
         if len(per) == 1:
             k = (units[u]['sys'], next(iter(per)))
             aff[k] = aff.get(k, 0) + 1
-    for u, mi, method, path, rule, host, owner, per in first:
+            if len(segs) > 1 or owner and not lent:
+                firm.add(k)
+    for n_, (u, mi, method, path, rule, host, owner, per, lent, segs) in enumerate(first):
         cs, pick, how = units[u]['sys'], None, None
+        backed = lambda sid: sid == cs or (host and owner and sid in owner) or (cs, sid) in firm or src_of.get(sid) == src_of.get(cs) or sid in L.get('calls', {}).get(cs, []) or sid in mentioned.get(cs, ())
+        if len(segs) < 2 and loose(rule):          # 넓은 그물이 잡은 한 조각 경로: 그 서버를 부른다는 다른 근거가 없으면 잇지 않는다
+            per = {sid: r for sid, r in per.items() if backed(sid)}
+            if not per:
+                t = stat.setdefault(cs, dict(calls=0, linked=0, pending=0, external=0, unmatched=0, ex=[]))
+                t['weak'] = t.get('weak', 0) + 1
+                if '/' + '/'.join(segs) not in t.setdefault('weak_ex', []) and len(t['weak_ex']) < 6:
+                    t['weak_ex'].append('/' + '/'.join(segs))
+                continue
         if len(per) == 1:
-            pick, how = next(iter(per)), 'host' if owner else 'unique'
+            pick = next(iter(per))
+            how = 'elsewhere' if lent else 'host' if owner else 'one-word' if len(segs) < 2 and not backed(pick) else 'unique'
         if not pick:
             pick, how = next(((sid, 'calls') for sid in L.get('calls', {}).get(cs, []) if sid in per), (None, None))
         if not pick and not host and cs in per:
@@ -538,12 +628,23 @@ def resolve_calls(cfg, units, routes, http, hosts):
             top, second = aff.get((cs, rank[0]), 0), aff.get((cs, rank[1]), 0)
             if top and top >= 3 * second:
                 pick, how = rank[0], 'affinity'
+        if lent:                                # 이 주소는 다른 서버의 것으로 등록돼 있다: 무엇으로 골랐든 추정이다
+            how = 'elsewhere' if pick else None
+        if pick and how not in GUESS_HOW:
+            how = doubt.get((u, spot[n_])) or ('verb' if method in ('ANY', '*', None) and index[pick].verbs(segs) > 1 else how)
+        both = shared.get(host) if lent else None
+        if not both and owner and len(per) > 1:
+            both = shared.setdefault(host, dict(host=host, owners=claim(host)['oid'], also=set(), n=0, open=0))
+        if both:
+            both['n'] += 1
+            both['open'] += not pick
+            both['also'] |= {pick} if pick else set(per)
         if pick:
             resolved.append((u, mi, rule, per[pick], how))
             how_n[how] = how_n.get(how, 0) + 1
             tally(cs, 'linked')
         else:
-            pending.append((u, mi, method, path, rule, per))
+            pending.append((u, mi, method, path, rule, per, 'shared-host' if both else ''))
             tally(cs, 'pending')
 
     # 접두어 추정. 경로가 그대로는 어느 서버와도 맞지 않는 호출 가운데, 앞에 무언가 더 붙었거나(게이트웨이·WAS 가 붙이는 컨텍스트 경로)
@@ -555,14 +656,14 @@ def resolve_calls(cfg, units, routes, http, hosts):
             if not r.get('pfx') and r['segs']:
                 (last_any if r['segs'][-1].startswith(':') else last_lit.setdefault(r['segs'][-1], [])).append((sid, r))
     votes, real_n = {}, {}
-    for i, (u, mi, method, path, rule, host, owner, segs) in enumerate(unmatched):
+    for i, (u, mi, method, path, rule, host, cl, segs) in enumerate(unmatched):
         cs = units[u]['sys']
         if not loose(rule, segs):
             real_n.setdefault(cs, set()).add(shape(method, segs))
         if not segs or (loose(rule, segs) and len(segs) < 2):
             continue
         for sid, r in last_any + ([] if segs[-1].startswith(':') else last_lit.get(segs[-1], [])):
-            if sid == cs or (owner and sid not in owner) or sid in L.get('never', {}).get(cs, []) or r['unit'] == u:
+            if sid == cs or (cl and sid not in cl['ids'] and (cl['strict'] or cl['told'] or away(sid, host))) or sid in L.get('never', {}).get(cs, []) or r['unit'] == u:
                 continue
             rsegs, n, m = r['segs'], len(segs), len(r['segs'])
             same = lambda a, b: any(x == y and not x.startswith(':') for x, y in zip(a, b))      # 글자 그대로 같은 조각이 하나는 있어야 한다. /c/{slug} 같은 라우트는 무엇이든 받아 주므로 근거가 못 된다
@@ -592,8 +693,10 @@ def resolve_calls(cfg, units, routes, http, hosts):
         return 0 if len(tag) < 2 else 2 if tag in flat(x['name']) else 1 if tag in flat(x.get('mod') or '') or tag in flat(x.get('file') or '') else 0
 
     used, unsure, taken = {}, {}, set()
-    for i, (u, mi, method, path, rule, host, owner, segs) in enumerate(unmatched):
+    for i, (u, mi, method, path, rule, host, cl, segs) in enumerate(unmatched):
         keys = sorted(k for k in accepted if i in votes[k])          # 정렬: 집합 순서(실행마다 다르다)에 결과가 기대지 않게
+        mine = [k for k in keys if cl and k[1] in cl['ids']]         # 주소의 주인이 받을 수 있으면 주인의 것이다
+        lent, keys = bool(cl and keys and not mine), mine or keys
         if keys:
             score = lambda k: (support[k], -len(k[3]))
             top = [k for k in keys if score(k) == max(map(score, keys))]
@@ -603,7 +706,7 @@ def resolve_calls(cfg, units, routes, http, hosts):
                 per = {}
                 for k in top:
                     per.setdefault(k[1], max(votes[k][i], key=lambda r: (home[k].get(r['unit'], 0), named(r, k), -r['unit'])))
-                pending.append((u, mi, method, path, rule, dict(sorted(per.items()))))
+                pending.append((u, mi, method, path, rule, dict(sorted(per.items())), 'prefix'))
                 tally(units[u]['sys'], 'pending')
                 taken.add(i)
                 continue
@@ -611,18 +714,22 @@ def resolve_calls(cfg, units, routes, http, hosts):
             rs = votes[k][i]
             best = max(rs, key=lambda r: (home[k].get(r['unit'], 0), named(r, k)))
             sure = len({r['unit'] for r in rs}) == 1 or home[k].get(best['unit'], 0) > 0 or named(best, k) > 0
-            resolved.append((u, mi, rule, best, 'prefix' if sure else 'prefix-guess'))
+            resolved.append((u, mi, rule, best, late.get(i) or ('elsewhere' if lent else 'prefix' if sure else 'prefix-guess')))
             how_n['prefix'] = how_n.get('prefix', 0) + 1
+            if lent:
+                o = shared.setdefault(host, dict(host=host, owners=cl['oid'], also=set(), n=0, open=0))
+                o['n'] += 1
+                o['also'].add(k[1])
             used[k] = used.get(k, 0) + 1
             unsure[k] = unsure.get(k, 0) + (not sure)
             taken.add(i)
             tally(units[u]['sys'], 'linked')
     prefixes = [dict(frm=k[0], to=k[1], kind=k[2], prefix='/' + '/'.join(k[3]), n=n, unsure=unsure.get(k, 0)) for k, n in sorted(used.items(), key=lambda kv: -kv[1])]
-    for i, (u, mi, method, path, rule, host, owner, segs) in enumerate(unmatched):       # 끝내 못 맞춘 호출
+    for i, (u, mi, method, path, rule, host, cl, segs) in enumerate(unmatched):       # 끝내 못 맞춘 호출
         if i in taken:
             continue
         cs = units[u]['sys']
-        if host and not owner and not _NOISE_HOST.match(host):
+        if host and not cl and not _NOISE_HOST.match(host):
             off(host, cs, segs)
         elif not host and not rule.startswith('client-'):
             fh = [h for h in file_hosts.get((cs, units[u]['file']), ()) if not _NOISE_HOST.match(h) and not owner_of(h)]
@@ -650,12 +757,12 @@ def resolve_calls(cfg, units, routes, http, hosts):
         rs, t = [r for r in by_sys.get(y['id'], []) if not r.get('pfx')], stat.get(y['id'], {})
         diag.append(dict(id=y['id'], lang=y.get('lang', ''), units=n_units.get(y['id'], 0), hosts=len(n_hosts.get(y['id'], ())), routes=len(rs),
                          open=sum(1 for r in rs if (r['unit'], r['member'], r['method'], r['path']) not in called), route_ex=[f"{r['method']} {r['path']}" for r in rs[:5]],
-                         calls=t.get('calls', 0), linked=t.get('linked', 0), pending=t.get('pending', 0), external=t.get('external', 0), unmatched=t.get('unmatched', 0), call_ex=t.get('ex', []), maybe=t.get('maybe', 0), maybe_ex=t.get('maybe_ex', [])))
+                         calls=t.get('calls', 0), linked=t.get('linked', 0), pending=t.get('pending', 0), external=t.get('external', 0), unmatched=t.get('unmatched', 0), call_ex=t.get('ex', []), maybe=t.get('maybe', 0), maybe_ex=t.get('maybe_ex', []), weak=t.get('weak', 0), weak_ex=t.get('weak_ex', [])))
     # 같은 서버를 두 번 넣은 것으로 보이는 쌍: 라우트 목록이 통째로 같다
     sets = {sid: frozenset((r['method'], tuple(':' if g.startswith(':') else g for g in r['segs'])) for r in rs if not r.get('pfx')) for sid, rs in by_sys.items()}
     ids = sorted(sid for sid, v in sets.items() if len(v) >= 3)
     twins = [[a, b] for i, a in enumerate(ids) for b in ids[i + 1:] if sets[a] == sets[b]]
-    return dict(resolved=resolved, pending=pending, external=external, how=how_n, twins=twins, diag=dict(systems=diag, prefixes=prefixes), learned=learned,
+    return dict(resolved=resolved, pending=pending, external=external, how=how_n, twins=twins, diag=dict(systems=diag, prefixes=prefixes, shared=[dict(o, also=sorted(o['also'])) for _, o in sorted(shared.items())]), learned=learned,
                 offmap=sorted(offmap.values(), key=lambda o: -o['n']), hosts_seen=sorted(seen_hosts.values(), key=lambda e: (not e['owner'], e['host'])))
 
 
@@ -663,7 +770,7 @@ def pattern_id(sid, kind, name, argi):
     return f'{sid}|{kind}|{name}|{argi}'
 
 
-def self_repair(cfg, units, routes, http, hosts, sites, api):
+def self_repair(cfg, units, routes, http, hosts, sites, api, alts=None, doubt=None):
     """자가 수리: 읽지 못한 꼴을 스스로 채택한다.
 
     규칙이 없는 방식으로 쓴 코드는 읽히지 않는다. 그런 자리(경로처럼 생긴 문자열이 어노테이션·호출 인자로 놓인 곳)를 꼴별로 묶어,
@@ -699,8 +806,8 @@ def self_repair(cfg, units, routes, http, hosts, sites, api):
             pid = pattern_id(*key)
             if len(S) < 3 or pid in off or pid in done:
                 continue
-            gain_p = len(resolve_calls(cfg, units, routes + as_routes(pid, S), http, hosts)['resolved']) - base
-            gain_c = len(resolve_calls(cfg, units, routes, http + as_calls(pid, key[2], S), hosts)['resolved']) - base if routes else 0
+            gain_p = len(resolve_calls(cfg, units, routes + as_routes(pid, S), http, hosts, alts, doubt)['resolved']) - base
+            gain_c = len(resolve_calls(cfg, units, routes, http + as_calls(pid, key[2], S), hosts, alts, doubt)['resolved']) - base if routes else 0
             role, gain = ('provide', gain_p) if gain_p > gain_c or (gain_p == gain_c and key[1] == 'ann') else ('consume', gain_c)
             if gain >= 3 or (gain >= 2 and gain * 2 >= len(S)):
                 picked.append((key, pid, S, role, gain))
@@ -715,13 +822,48 @@ def self_repair(cfg, units, routes, http, hosts, sites, api):
                     x = units[r['unit']]
                     if r['member'] is not None and r['member'] < len(x.get('m', [])):
                         x['m'][r['member']].setdefault('route', f"ALL {r['path']}")
-                    if x.get('kind') not in ('table', 'enum'):
+                    if x.get('kind') not in ('table', 'enum', 'proc'):
                         x['kind'] = 'controller'
             else:
                 http = http + as_calls(pid, key[2], S)
             adopted.append(dict(id=pid, sys=key[0], kind=key[1], name=key[2], argi=key[3], role=role, n=len(S), gain=gain))
-        api = resolve_calls(cfg, units, routes, http, hosts)
+        api = resolve_calls(cfg, units, routes, http, hosts, alts, doubt)
     return api, adopted, routes, http
+
+
+UNREAD_WHY = dict(value='주소를 실행할 때 정해지는 값에서 받습니다', caller='주소를 넘겨받는 함수인데 부르는 곳을 찾지 못했습니다', deep='함수를 너무 여러 겹 거칩니다',
+                  part='갈래에 따라 주소가 다른데 일부 갈래의 주소를 읽지 못했습니다', many='고를 수 있는 주소가 너무 많아 일부만 읽었습니다', which='이름이 같은 함수가 여럿이라 어느 것을 부르는지 정하지 못했습니다',
+                  maybe='주소를 읽지 못했습니다. 이름이 흔해 요청인지도 확실하지 않습니다')
+
+
+def note_unread_calls(units, diag, missed):
+    """요청을 내보내는 것은 분명한데 주소를 읽지 못한 호출(engine/trace.py)을 시스템마다 세고, 그 메서드에 표시한다(u: [[줄, 부른 꼴, 까닭]]).
+    이어진 것만 세면 못 읽은 앱이 다 이어진 것처럼 보인다."""
+    by = {}
+    for u, mi, line, call, why in missed:
+        by.setdefault(units[u]['sys'], []).append((u, mi, line, call, why))
+        if mi is not None:
+            units[u]['m'][mi].setdefault('ur', []).append([line, call, why])
+    for x in diag['systems']:
+        rows = by.get(x['id'], [])
+        x['unread_calls'] = len(rows)
+        x['unread_ex'] = [dict(u=units[u]['id'], m=units[u]['m'][mi]['n'] if mi is not None else '', file=units[u]['file'], line=line, call=call, why=why) for u, mi, line, call, why in rows[:40]]
+
+
+def note_screens(cfg, units, routes, api, screens):
+    """화면 경로와 같은 글이라 호출로 보지 않은 것(engine/trace.py 의 screen_lits) 가운데 다른 시스템의 API 와도 맞는 것을 시스템마다 센다.
+    요청이었다면 선이 빠진 것이므로, 개수와 자리를 알려 사람이 가릴 수 있게 한다. 같은 경로가 이미 이어졌으면 세지 않는다."""
+    by_sys, tied, by = {}, {(units[u]['sys'], r['unit'], r['member'], r['path']) for u, _, _, r, _ in api['resolved']}, {}
+    for r in routes:
+        by_sys.setdefault(units[r['unit']]['sys'], []).append(r)
+    index, never = {sid: RouteIndex(rs) for sid, rs in by_sys.items()}, cfg.get('link', {}).get('never', {})
+    for u, mi, method, path, rule, pos, line in screens:
+        cs, segs = units[u]['sys'], norm_path(path)
+        hits = [r for sid, ix in index.items() if sid != cs and sid not in never.get(cs, []) for r in [ix.match(method, segs)] if r]
+        if len(segs) > 1 and hits and not any((cs, r['unit'], r['member'], r['path']) in tied for r in hits):      # 한 조각 경로는 어디에나 있다
+            by.setdefault(cs, []).append(dict(u=units[u]['id'], m=units[u]['m'][mi]['n'] if mi is not None else '', file=units[u]['file'], line=line, path='/' + '/'.join('{' + g[1:] + '}' if g.startswith(':') else g for g in segs)))
+    for x in api['diag']['systems']:
+        x['screens'], x['screen_ex'] = len(by.get(x['id'], [])), by.get(x['id'], [])[:12]
 
 
 def data_flow(units, n_code, resolved):
@@ -795,13 +937,65 @@ def data_flow(units, n_code, resolved):
     return n
 
 
-def link(cfg, results, sources, rules):
-    """묶음 결과들을 하나로 합치고 시스템 사이의 선을 만든다. results: [(묶음, 결과)] (설정 순서)."""
+def same_table_pairs(cfg, units, groups, qualified, roots):
+    """시스템마다 따로 생긴 같은 이름의 테이블(groups: [[유닛, …]])을 어떻게 이을지: ([(a, b, 'same' | None)], 셈).
+    같은 DB 로 확인되면 잇고, 다른 DB 로 확인되면 잇지 않고, 모르면 이어 두되 추정으로 표시한다(None). 판정은 atlas/dbid.py 가 하고 접속 정보는 받아 오지 않는다.
+    설정의 시스템에 database 를 적었으면(사람이 붙인 이름) 그것끼리는 이름이 같은지로 정한다."""
+    by_id, memo, used = {s['id']: s for s in cfg['systems']}, {}, {}
+    for u in units:
+        for m in u.get('m', []) if groups else ():
+            for x in m.get('sql', []):
+                for t, _ in x[4]:
+                    used.setdefault((u['sys'], t.upper()), set()).add((x[0].rsplit('.', 1)[0] if x[0].count('.') > 1 else os.path.dirname(x[1]).replace('/', '.').split('java.')[-1].split('kotlin.')[-1], x[1]))
+
+    def source(sid):
+        if sid not in memo:
+            s, root = by_id[sid], (roots or {}).get(by_id[sid]['source'])
+            try:
+                memo[sid] = DBID.Sources(root, s) if root else None
+            except Exception as e:                        # 설정 파일 하나를 읽지 못했다고 분석이 멈추지 않게 한다. 모르는 것으로 둔다
+                log_error(cfg['_dir'], 'cli', 'sync:dbid', e) if cfg.get('_dir') else None
+                memo[sid] = None
+        return memo[sid]
+
+    def verdict(a, b):
+        sa, sb = units[a]['sys'], units[b]['sys']
+        da, db = by_id[sa].get('database'), by_id[sb].get('database')
+        if da and db:
+            return 'same' if da == db else 'other'
+        A, B = source(sa), source(sb)
+        if not A or not B:
+            return None
+        got = DBID.verdict(A, sorted(used.get((sa, units[a]['name'].upper()), ())), B, sorted(used.get((sb, units[b]['name'].upper()), ())))
+        return None if got == 'other' and (a in qualified or b in qualified) else got
+    out, n = [], dict(same=0, other=0, unknown=0)
+    for tabs in groups:
+        said = {(a, b): verdict(a, b) for i, a in enumerate(tabs) for b in tabs[i + 1:]}
+        root = {t: t for t in tabs}
+
+        def top(t):
+            while root[t] != t:
+                t = root[t]
+            return t
+        for want in ('same', None):                       # 확인된 것부터 잇고, 모르는 것은 아직 이어지지 않은 것끼리만 잇는다
+            for (a, b), v in said.items():
+                if v == want and top(a) != top(b) and not any(w == 'other' and {top(x), top(y)} == {top(a), top(b)} for (x, y), w in said.items()):
+                    root[top(b)] = top(a)
+                    out.append((a, b, v))
+        n['same'] += sum(v == 'same' for v in said.values())
+        n['other'] += sum(v == 'other' for v in said.values())
+        n['unknown'] += sum(v is None for v in said.values())
+    return out, n
+
+
+def link(cfg, results, sources, rules, roots=None):
+    """묶음 결과들을 하나로 합치고 시스템 사이의 선을 만든다. results: [(묶음, 결과)] (설정 순서). roots: 소스 이름 → 폴더(같은 테이블이 같은 DB 의 것인지 볼 때 설정 파일을 읽는다)."""
     L = cfg.get('link', {})
     sysmap = {s['id']: s for s in cfg['systems']}
     lang_of = lambda u: sysmap[u['sys']]['lang'] if u['sys'] in sysmap else '-'
     ns_of = lambda u: sysmap[u['sys']].get('ns', u['sys']) if u['sys'] in sysmap else u['sys']
-    units, edges, routes, http, dbacc, tables, others, svc, mtok, hosts, unread, sites = [], [], [], [], [], [], [], {}, {}, [], [], []
+    units, edges, routes, http, dbacc, tables, others, svc, mtok, hosts, unread, sites, alts, missed, qualified = [], [], [], [], [], [], [], {}, {}, [], [], [], {}, [], set()
+    doubt, screens = {}, []
     for group, res in results:
         off = len(units)
         for u in res['units']:
@@ -810,6 +1004,8 @@ def link(cfg, results, sources, rules):
             for m in r.get('m', []):
                 if m.get('c'):
                     m['c'] = [[t + off, tm] for t, tm in m['c']]
+                if m.get('cc'):
+                    m['cc'] = [[t + off, tm] for t, tm in m['cc']]
                 if m.get('nav'):
                     m['nav'] = [[x[0] + off, *x[1:]] for x in m['nav']]
             if r.get('nav'):
@@ -827,18 +1023,25 @@ def link(cfg, results, sources, rules):
         mtok.update({int(u) + off: t for u, t in P['mtok'].items()})
         hosts += [[u + off, h] for u, h in P.get('hosts', [])]
         unread += P.get('unread', [])
+        qualified |= {t + off for t in P.get('qualified', [])}
+        alts.update({(u + off, pos): hs for u, pos, hs in P.get('alts', [])})
+        doubt.update({(u + off, pos): why for u, pos, why in P.get('doubt', [])})
+        screens += [[u + off, *x] for u, *x in P.get('screens', [])]
+        missed += [[u + off, mi, *x] for u, mi, *x in P.get('unread_calls', [])]
         sites += [[kind, name, argi, u + off, mi, v, above] for kind, name, argi, u, mi, v, above in P.get('unread_sites', [])]
     n_code = len(units)
 
     # API: 호출 후보 ↔ 제공 라우트. 한 지도에 서버가 여럿이면 경로만으로는 대상을 정할 수 없어, 근거가 강한 순서로 가린다 (resolve_calls 설명 참고)
     ext_cfg = cfg.get('external', [])
-    api = resolve_calls(cfg, units, routes, http, hosts)
-    api, adopted, routes, http = self_repair(cfg, units, routes, http, hosts, sites, api)
+    api = resolve_calls(cfg, units, routes, http, hosts, alts, doubt)
+    api, adopted, routes, http = self_repair(cfg, units, routes, http, hosts, sites, api, alts, doubt)
+    note_unread_calls(units, api['diag'], missed)
+    note_screens(cfg, units, routes, api, screens)
     agg = {}
     for u, mi, rule, r, how in api['resolved']:
-        a = agg.setdefault((u, r['unit']), dict(w=0, routes=[], rules=[], sure=0))
+        a = agg.setdefault((u, r['unit']), dict(w=0, routes=[], rules=[], sure=0, how=how))
         a['w'] += 1
-        a['sure'] += how not in ('affinity', 'prefix-guess')
+        a['sure'] += how not in GUESS_HOW
         label = f"{r['method']} {r['path']}"
         if label not in a['routes']:
             a['routes'].append(label)
@@ -850,10 +1053,12 @@ def link(cfg, results, sources, rules):
                 lst.append([r['unit'], r['member'], label])
     flow_n = data_flow(units, n_code, api['resolved'])
     # DB: 접근 ↔ 테이블 (스키마 어댑터가 만든 테이블 유닛 + 규칙이 낸 테이블 제공 접점)
-    table_idx = {}
+    table_idx, proc_idx = {}, {}
     for i, u in enumerate(units):
         if u['kind'] == 'table':
             table_idx.setdefault((u['sys'], norm_table(u['name'])), i)
+        elif u['kind'] == 'proc':
+            proc_idx.setdefault((u['sys'], u['name'].upper()), i)
     for i, name, rule in tables:
         table_idx.setdefault((units[i]['sys'], norm_table(name)), i)
     db_edges = {}
@@ -861,11 +1066,13 @@ def link(cfg, results, sources, rules):
         want = sysmap.get(units[u]['sys'], {}).get('db')
         key = norm_table(name)
         cand = [t for (sid, k), t in table_idx.items() if (k == key or k == key.rstrip('s') or k.rstrip('s') == key) and (not want or sid == want)]
+        if style == 'proc':           # 저장 프로시저: 테이블과 이름이 같아도 다른 것이다
+            cand = [t for t in [proc_idx.get((units[u]['sys'], name.upper()))] if t is not None]
         cand.sort(key=lambda t: units[t]['sys'] != units[u]['sys'])        # 이름이 같은 테이블이 여러 서버에 있으면 자기 서버의 것 (매퍼 SQL 에서 만든 테이블)
         if not cand or cand[0] == u:
             continue
         t = cand[0]
-        d = db_edges.setdefault((u, t), dict(r=0, w=0, rules=[]))
+        d = db_edges.setdefault((u, t), dict(r=0, w=0, x=0, rules=[]))
         if rule not in d['rules']:
             d['rules'].append(rule)
         for ch in op:                 # 'rw' 는 읽기와 쓰기 둘 다
@@ -897,7 +1104,7 @@ def link(cfg, results, sources, rules):
         hits = []
         for i in range(n_code):
             u = units[i]
-            if not u['file'] or u['kind'] in ('table', 'enum'):
+            if not u['file'] or u['kind'] in ('table', 'enum', 'proc'):
                 continue
             n = svc.get(S['id'], {}).get(i, 0) + (1 if S['id'] in name_rules and re.search(name_rules[S['id']], u['name']) else 0)
             if n:
@@ -990,7 +1197,8 @@ def link(cfg, results, sources, rules):
                     if (i, t) not in mirror and (t, i) not in mirror:
                         mirror[(i, t)] = 'name'
     # 같은 이름의 테이블이 여러 시스템 아래에 따로 생긴 것(두 서버의 SQL 이 같은 테이블 이름을 쓴다): 합치지 않고 대응 관계로 잇는다.
-    # 코드만으로는 두 서버가 같은 DB 에 붙는지 알 수 없고(설정이 환경마다 다르거나 밖에서 들어온다), 서버마다 SQL 에 나온 컬럼이 달라 따로 보는 편이 낫다.
+    # 접속 설정을 견줘 다른 DB 로 확인되면 잇지 않고, 알 수 없으면(설정이 환경마다 다르거나 밖에서 들어온다) 추정으로 표시한다(same_table_pairs).
+    # 같은 DB 여도 서버마다 SQL 에 나온 컬럼이 달라 합치지 않고 따로 보인다.
     # 매퍼 SQL 에서 만든 테이블(decl 'table')만 잇는다. Prisma 모델처럼 스키마가 자기 DB 를 따로 밝힌 것은 서비스마다 다른 DB 라 잇지 않는다.
     # 이름은 대소문자만 가리지 않고 그대로 견준다(LOAN_RECORD 와 LOANRECORD 는 다른 테이블). 대응 관계를 보는 시스템(link.mirror_systems)만,
     # link.same_tables 가 false 면 잇지 않는다.
@@ -998,26 +1206,30 @@ def link(cfg, results, sources, rules):
     for i in range(n_code):
         if units[i]['kind'] == 'table' and units[i].get('decl') == 'table' and units[i]['sys'] in MS and L.get('same_tables', True) is not False:
             same_tab.setdefault(units[i]['name'].upper(), []).append(i)
+    tab_groups = []
     for key, idx in same_tab.items():
         first = {}
         for i in idx:
             first.setdefault(units[i]['sys'], i)
-        tabs = list(first.values())
-        for t in tabs[1:]:
-            mirror.setdefault((tabs[0], t), 'table')
+        if len(first) > 1:
+            tab_groups.append(list(first.values()))
+    pairs, same_n = same_table_pairs(cfg, units, tab_groups, qualified, roots)
+    unsure_tab = {(a, b) for a, b, v in pairs if v is None}
+    for a, b, _ in pairs:
+        mirror.setdefault((a, b), 'table')
 
     for (s, t), a in agg.items():
-        edges.append(dict(s=s, t=t, k='http', w=a['w'], routes=a['routes'], by=a['rules'], **({} if a['sure'] else {'guess': 1})))
+        edges.append(dict(s=s, t=t, k='http', w=a['w'], routes=a['routes'], by=a['rules'], **({} if a['sure'] else {'guess': 1, 'why': a['how']})))
     for (s, t), d in ext_edges.items():
         edges.append(dict(s=s, t=t, k='http', w=d['w'], routes=d['routes'], by=d['rules']))
     for (s, t), d in db_edges.items():
-        edges.append(dict(s=s, t=t, k='db', w=d['r'] + d['w'], ops=('r' if d['r'] else '') + ('w' if d['w'] else ''), by=d['rules']))
+        edges.append(dict(s=s, t=t, k='db', w=d['r'] + d['w'] + d['x'], ops=''.join(ch for ch in 'rwx' if d[ch]), by=d['rules']))
     for (s, t), d in msg.items():
         edges.append(dict(s=s, t=t, k='msg', w=d['w'], keys=d['keys'], topic=d['kind'], by=d['rules']))
     for (s, t), w in svc_edges.items():
         edges.append(dict(s=s, t=t, k='svc', w=w))
     for (s, t), how in mirror.items():
-        edges.append(dict(s=s, t=t, k='mirror', w=1, how=how))
+        edges.append(dict(s=s, t=t, k='mirror', w=1, how=how, **({'guess': 1} if how == 'table' and (s, t) in unsure_tab else {})))
 
     # 요청이 어느 길(웹서버 → WAS → …)로 들어가는가. 부르는 시스템의 코드에 그 길 위 항목의 주소가 적혀 있으면 그 길이고,
     # 적힌 것이 없으면 그 서버로 들어가는 길이 하나뿐일 때만 그 길로 본다. 서버 자신의 주소를 적어 둔 시스템은 거치지 않고 바로 부르는 것으로 본다.
@@ -1058,12 +1270,14 @@ def link(cfg, results, sources, rules):
                + [dict(id=nid, name=n.get('name', nid), sub=sub_of(n), source='', infra=n.get('kind', 'web')) for nid, n in iv['nodes'].items()] + [p for p in PSEUDO])
     sys_name = {s['id']: s['name'] for s in systems}
     pending = [dict(u=u, m=mi, call=f"{method} /" + '/'.join('{' + g[1:] + '}' if g.startswith(':') else g for g in norm_path(path)),
-                    cands=[[sid, r['unit'], r['member'], f"{r['method']} {r['path']}"] for sid, r in per.items()]) for u, mi, method, path, rule, per in api['pending']]
+                    cands=[[sid, r['unit'], r['member'], f"{r['method']} {r['path']}"] for sid, r in per.items()], **(dict(why=why) if why else {})) for u, mi, method, path, rule, per, why in api['pending']]
     first = sources[0] if sources else {}
     meta = dict(rt='meta', repo=cfg.get('name', ''), systems=systems, sources=sources, analyzed=datetime.date.today().isoformat(),
                 commit=first.get('commit', ''), branch=first.get('branch', ''), commit_date=first.get('commit_date', ''), dirty=first.get('dirty', False))
     if pending:
         meta['pending'] = pending[:300]          # 대상을 정하지 못한 호출. 틀린 선을 긋지 않고 사람이 고르게 둔다
+    if api['diag']['prefixes']:
+        meta['prefixes'] = api['diag']['prefixes'][:60]      # 코드 연결에서 추정한 앞 경로. 접속 로그의 경로를 맞출 때도 쓴다(ingest)
     if api['offmap']:
         meta['offmap'] = api['offmap'][:60]      # 지도에 없는 주소로 가는 호출. 레거시로 등록할 후보
     if api['hosts_seen']:
@@ -1086,7 +1300,9 @@ def link(cfg, results, sources, rules):
                    flow=dict(flow_n, sql_missing=sum(res.get('stats', {}).get('dataflow', {}).get('unmatched_sql_ids', 0) for _, res in results),
                              missing_ns=sorted({ns for _, res in results for ns, _ in res.get('stats', {}).get('dataflow', {}).get('missing_ns', [])})[:6]),
                    tables=sum(1 for u in units if u['kind'] == 'table'),
-                   unmatched_db=sum(1 for x in dbacc if not any(k[1] == norm_table(x[3]) for k in table_idx)))
+                   same_tables=same_n,
+                   procs=sum(1 for u in units if u['kind'] == 'proc'),
+                   unmatched_db=sum(1 for x in dbacc if x[2] != 'proc' and not any(k[1] == norm_table(x[3]) for k in table_idx)))
     # 민감값 가리기: 코드에서 나온 경로 · 주소 · 예시에 섞인 값(IP, 계정, 키)을 결과에 싣기 전에 가린다. 맞추는 일은 위에서 원래 글로 끝났다.
     # 설정에 사람이 적은 것(시스템 이름, 서버 구성의 주소)은 가리지 않는다.
     mk = MASKING.Masker(cfg.get('mask', True))
@@ -1113,6 +1329,8 @@ def link(cfg, results, sources, rules):
                 kept.append(o)
             if key in meta:
                 meta[key] = kept
+        if meta.get('prefixes'):
+            meta['prefixes'] = mk.deep(meta['prefixes'])
         if meta.get('pending'):
             meta['pending'] = mk.deep(meta['pending'])
         names = ('id', 'sys', 'mod', 'name', 'kind', 'decl', 'file', 'src', 'n', 'conf', 'nested', 'exports', 'tests')      # 이름 · 경로는 값이 아니다
@@ -1246,7 +1464,7 @@ def cmd_sync(cfg, args):
             report.append(dict(id=g['id'], systems=[s['id'] for s in g['systems']], files=nfiles, units=len(res['units']), status=status, ms=int((time.time() - t1) * 1000),
                                parser='tree-sitter' if parsers and all(v == 'tree-sitter' for v in parsers.values()) else '일부 tree-sitter' if 'tree-sitter' in parsers.values() else '내장'))
         # 데이터에는 '어느 커밋인가'만 넣는다. 직전 커밋은 실행할 때마다 달라질 수 있어 목록표에만 둔다
-        records, summary = link(cfg, results, [{k: v for k, v in x.items() if k != 'prev_commit'} for x in sources], rules)
+        records, summary = link(cfg, results, [{k: v for k, v in x.items() if k != 'prev_commit'} for x in sources], rules, roots)
         fp = fingerprints(records)
         fpath = os.path.join(store, 'fingerprints.json')
         old = json.load(open(fpath, encoding='utf-8')) if os.path.exists(fpath) else None
@@ -1290,13 +1508,20 @@ def cmd_sync(cfg, args):
         print(f"  건너뜀 {x['id']}: {x['lang']} 문법이 없습니다. 설치: pip install tree-sitter {x['need']}  (requirements-parsers.txt 참고)")
     print(f"결과: 유닛 {summary['units']} · 메서드 {summary['members']} · 연결 {summary['edges']} {summary['by_kind']}")
     print(f"접점: 제공 API {summary['routes']}개 중 호출자 없는 것 {summary['open_routes']}개 · 호출 후보 {summary['http_candidates']}개")
-    how, names = summary.get('resolved', {}), dict(unique='맞는 서버가 하나', host='주소', calls='설정', self='자기 시스템', mention='코드에 적힌 주소', source='같은 저장소', affinity='주로 부르는 서버(추정)', prefix='접두어를 맞춰서', external='레거시')
+    n_miss = sum(x.get('unread_calls', 0) for x in summary['diag']['systems'])
+    if n_miss:
+        print(f"읽지 못한 호출 {n_miss}개: 요청을 보내지만 주소를 읽지 못했습니다. 그 주소로 가는 선은 지도에 없습니다. 자리는 아래 연결 진단에 있습니다.")
+    how, names = summary.get('resolved', {}), dict(unique='맞는 서버가 하나', host='주소', calls='설정', self='자기 시스템', mention='코드에 적힌 주소', source='같은 저장소', affinity='주로 부르는 서버(추정)', **{'one-word': '한 조각 경로(추정)', 'elsewhere': '같은 주소를 쓰는 다른 서버(추정)', 'screen': '화면 경로와 같은 글(추정)', 'page': '브라우저가 옮겨 가는 주소(추정)', 'verb': '메서드를 모르는 호출(추정)'}, prefix='접두어를 맞춰서', external='레거시')
     if how:
         print('호출 대상: ' + ' · '.join(f'{names[k]} {how[k]}' for k in names if how.get(k)) + (f" · 확인 필요 {summary['pending']}" if summary.get('pending') else ''))
     fl = summary.get('flow') or {}
-    if summary.get('tables') or fl.get('apis'):
-        print(f"데이터 흐름: 테이블 {summary.get('tables', 0)}개 · 필드를 맞춘 API 호출 {fl.get('apis', 0)}개(맞은 필드 {fl.get('fields', 0)})"
+    if summary.get('tables') or summary.get('procs') or fl.get('apis'):
+        print(f"데이터 흐름: 테이블 {summary.get('tables', 0)}개 · " + (f"저장 프로시저 {summary['procs']}개 · " if summary.get('procs') else '') + f"필드를 맞춘 API 호출 {fl.get('apis', 0)}개(맞은 필드 {fl.get('fields', 0)})"
               + (f" · 400 가능 호출 {fl['risky']}곳 (서버가 필수로 보는 값을 채우지 않고 보냅니다)" if fl.get('risky') else ''))
+    st = summary.get('same_tables') or {}
+    if any(st.values()):
+        print('  두 시스템에 같은 이름으로 있는 테이블: ' + ' · '.join(x for x in (f"같은 DB 로 확인 {st['same']}" if st['same'] else '', f"다른 DB 라 잇지 않음 {st['other']}" if st['other'] else '',
+              f"같은 DB 인지 알 수 없어 추정으로 이음 {st['unknown']} (설정의 시스템에 database 이름을 적으면 정해집니다)" if st['unknown'] else '') if x))
     if fl.get('sql_missing'):
         print(f"  매퍼 XML 을 찾지 못한 SQL 호출 {fl['sql_missing']}곳 (이름공간 예: {', '.join(fl.get('missing_ns', [])[:3])}). 매퍼가 라이브러리 안에 있거나 다른 폴더에 있으면 시스템 설정의 mapper_roots 에 그 폴더를 적어 주세요.")
     for a in summary.get('auto', []):
@@ -1562,14 +1787,25 @@ def diag_findings(summary, names):
         out.append(('prefix', p['frm'], f"{nm(p['frm'])} → {nm(p['to'])}: " + (f"호출 경로 앞의 {p['prefix']} 를 떼면 맞아서 {p['n']}개를 이었습니다." if p['kind'] == 'strip'
                                                                               else f"호출에는 없는 {p['prefix']} 가 API 경로 앞에 붙어 있어, 붙여서 {p['n']}개를 이었습니다.")
                     + (f" 그중 {p['unsure']}개는 같은 경로가 여러 클래스에 있어 어느 클래스인지 추정했습니다." if p.get('unsure') else '')))
+    for o in d.get('shared', []):
+        who = ' · '.join(nm(s) for s in dict.fromkeys(o['owners'] + o['also']))
+        out.append(('shared-host', o['also'][0] if o['also'] else '', f"주소 {o['host']} 을(를) {who} 이(가) 함께 쓰는 것으로 보입니다. 이 주소로 가는 호출 {o['n']}개 가운데 "
+                    + (f"{o['open']}개는 어느 서비스의 것인지 가르지 못해 잇지 않았습니다. " if o['open'] else '') + (f"{o['n'] - o['open']}개는 경로를 보고 추정으로 이었습니다. " if o['n'] > o['open'] else '')
+                    + '함께 쓰는 서비스마다 주소(hosts)와 앞 경로(prefix)를 적으면 가릅니다.'))
     for x in S:
+        if x.get('unread_calls'):
+            out.append(('unread-calls', x['id'], f"{nm(x['id'])}: 요청을 보내는 코드 가운데 {x['unread_calls']}곳은 주소를 읽지 못했습니다. 읽지 못한 주소로 가는 선은 지도에 없습니다. "
+                        + ', '.join(f"{e['file'].split('/')[-1]}:{e['line']}" for e in x['unread_ex'][:3]) + (' 등' if x['unread_calls'] > 3 else '')))
+        if x.get('screens'):
+            out.append(('screen-lits', x['id'], f"{nm(x['id'])}: 화면 경로로도 쓰는 글 {x['screens']}개가 다른 서버의 API 경로와도 같습니다. 화면 이동으로 보고 잇지 않았습니다. 요청이라면 선이 빠진 것이니 확인하세요. "
+                        + ', '.join(f"{e['file'].split('/')[-1]}:{e['line']}" for e in x['screen_ex'][:3]) + (' 등' if x['screens'] > 3 else '')))
         if x['routes'] >= 3 and x.get('open') == x['routes'] and len(S) >= 2:      # 요청을 처리하는 곳은 있는데 거기로 들어오는 연결이 하나도 없다
             out.append(('no-callers', x['id'], f"{nm(x['id'])}: API {x['routes']}개를 내주는데 부르는 곳을 하나도 찾지 못했습니다. 이 서버를 부르는 앱의 호출을 읽지 못했거나 그 앱이 지도에 없습니다."))
         if x['calls'] >= 3 and not x['linked'] and not x['pending'] and not x['external']:
             out.append(('mismatch', x['id'], f"{nm(x['id'])}: 호출 {x['calls']}개를 읽었지만 어느 API 와도 경로가 맞지 않습니다. 호출 예와 API 예를 견줘 보세요."))
         elif not x['routes'] and not x['linked'] and not x['pending'] and not x['external'] and x.get('maybe', 0) >= 3 and x['lang'] in APP_LANGS and sum(y['routes'] for y in S):
             out.append(('maybe', x['id'], f"{nm(x['id'])}: 경로로 보이는 문자열이 {x['maybe']}개 있지만 어느 API 와도 맞지 않습니다. 이 앱이 부르는 서버가 지도에 없거나 경로가 다를 수 있습니다. 문자열 예와 API 예를 견줘 보세요."))
-        elif not x['routes'] and not x['calls'] and x.get('hosts') and x['lang'] in APP_LANGS:      # 코드에 서버 주소는 적혀 있는데 호출이 하나도 안 잡혔다
+        elif not x['routes'] and not x['calls'] and not x.get('unread_calls') and x.get('hosts') and x['lang'] in APP_LANGS:      # 코드에 서버 주소는 적혀 있는데 호출이 하나도 안 잡혔다
             out.append(('silent', x['id'], f"{nm(x['id'])}: 코드에 서버 주소가 {x['hosts']}개 적혀 있는데 API 호출은 하나도 잡히지 않았습니다. 호출 방식을 아직 읽지 못하는 것으로 보입니다."))
     return out
 
@@ -1584,7 +1820,7 @@ def print_diag(summary, names, full=False):
         if not (x['routes'] or x['calls'] or full or x['id'] in flagged):
             continue
         parts = ([f"내주는 API {x['routes']}개" + (f" (부르는 곳 없는 것 {x['open']})" if x.get('open') else '')] if x['routes'] else []) + ([f"부르는 호출 {x['calls']}개 중 이어진 것 {x['linked']}" + (f" · 확인 필요 {x['pending']}" if x['pending'] else '')
-                 + (f" · 레거시 {x['external']}" if x['external'] else '') + (f" · 못 이은 것 {x['unmatched']}" if x['unmatched'] else '')] if x['calls'] else [])
+                 + (f" · 레거시 {x['external']}" if x['external'] else '') + (f" · 못 이은 것 {x['unmatched']}" if x['unmatched'] else '')] if x['calls'] else []) + ([f"읽지 못한 호출 {x['unread_calls']}"] if x.get('unread_calls') else [])
         print(f"  {names.get(x['id'], x['id'])}: " + (' · '.join(parts) or '내주는 API 도, 부르는 호출도 없음'))
         if x['routes'] and (full or any(k in ('mismatch', 'maybe') for k, _, _ in finds)):
             print('      API 예: ' + ', '.join(x['route_ex']))
@@ -1592,6 +1828,14 @@ def print_diag(summary, names, full=False):
             print('      못 이은 호출 예: ' + ', '.join(x['call_ex']))
         if x.get('maybe') and (full or x['id'] in flagged) and not x['linked']:
             print(f"      경로로 보이는 문자열 {x['maybe']}개 · 예: " + ', '.join(x['maybe_ex']))
+        if x.get('unread_calls'):
+            for e in x['unread_ex'][:40 if full else 3]:
+                print(f"      읽지 못한 호출: {e['file']}:{e['line']} {e['call']}(…) · {UNREAD_WHY.get(e['why'], e['why'])}")
+        if x.get('screens'):
+            for e in x['screen_ex'][:12 if full else 3]:
+                print(f"      화면 경로와 같은 글이라 잇지 않음: {e['file']}:{e['line']} {e['path']}")
+        if x.get('weak') and (full or x['id'] in flagged):
+            print(f"      한 조각뿐이라 잇지 않은 경로 {x['weak']}개 · 예: " + ', '.join(x['weak_ex']))
     for kind, sid, text in finds:
         print('  → ' + text)
     if any(k in ('no-routes', 'silent') for k, _, _ in finds):
@@ -2970,8 +3214,11 @@ def ingest_files(cfg, args):
         if not rec['host']:                                # 주소가 없던 줄은 알려 준 주소로 서버를 가린다
             rec['host'] = inst
         return rec
-    prefixes = sorted({p for s in cfg['systems'] for p in s.get('prefix', [])} | {p for ps in iv['prefix'].values() for p in ps}, key=len, reverse=True)
-    prefixes = [[x for x in p.strip('/').split('/') if x] for p in prefixes]
+    # 앞 경로: 설정에 적은 것(시스템의 prefix · 서버 구성의 붙는 경로)과, 적지 않았으면 코드 연결에서 추정한 것(분석 결과의 prefixes). (붙는 방식, 조각들, 그 서버, 부르는 쪽 | None)
+    cut = lambda p: [x for x in p.strip('/').split('/') if x]
+    told = sorted({(p, s['id']) for s in cfg['systems'] for p in s.get('prefix', []) + iv['prefix'].get(s['id'], [])}, key=lambda x: (-len(x[0]), x))
+    told = [('strip', cut(p), sid, None) for p, sid in told if cut(p)]
+    learned_pre = [(p['kind'], cut(p['prefix']), p['to'], p['frm']) for p in next((r for r in records if r.get('rt') == 'meta'), {}).get('prefixes', []) if cut(p['prefix'])]
 
     by_word = {}
     for s_ in cfg['systems']:                              # 시스템의 id 나 이름 → id. 둘 이상이 같은 글자를 쓰면 가리지 않는다
@@ -2996,24 +3243,74 @@ def ingest_files(cfg, args):
             cands = [s for s, c in classes.items() if c == cls]
         return cands[0] if len(cands) == 1 else None
 
+    def one(cands):
+        """후보가 한 API 를 가리키면 그 라우트, 아니면 None. 같은 서버의 같은 라우트가 여러 메서드에 있으면(파라미터로 가르는 처리기) 코드에서 부르는 것이 하나일 때 그것, 아니면 처음 것."""
+        if len({(c['sys'], c['method'], tuple(':' if g.startswith(':') else g for g in c['segs'])) for c in cands}) != 1:
+            return None
+        used = [c for c in cands if code_callers.get((c['id'], c['m']))]
+        return used[0] if len(used) == 1 else cands[0]
+
     def event(rec):
         segs = log_segments(rec['path'], strip)
         scope = scope_of(rec['host'])
         if scope not in tables:
             tables[scope] = [r for r in table if r['sys'] in scope] if scope else table
         tab = tables[scope]
-        cands = match_log(tab, rec['method'], segs, every=True)
-        for pre in prefixes if not cands else ():          # 웹서버·WAS 가 앞에 붙이는 경로(서버 구성의 '붙는 경로')를 떼고도 맞춰 본다
-            if pre and segs[:len(pre)] == pre:
-                cands = match_log(tab, rec['method'], segs[len(pre):], every=True)
-                if cands:
-                    break
-        who = known(rec)
+        cands, who, inferred = match_log(tab, rec['method'], segs, every=True), known(rec), False
+
+        def through(rows):
+            """앞 경로를 떼거나 붙여 맞는 라우트. 여러 앞 경로에 맞으면 길게 뗀 것이 먼저이고, 길이가 같으면 모두 후보다."""
+            got = {}
+            for kind, pre, sid, frm in rows:
+                own = [r for r in tab if r['sys'] == sid]
+                if kind == 'strip' and segs[:len(pre)] == pre and len(segs) > len(pre):
+                    hit, n = match_log(own, rec['method'], segs[len(pre):], every=True), len(pre)
+                elif kind == 'add':
+                    hit, n = match_log(own, rec['method'], pre + segs, every=True), 0
+                else:
+                    continue
+                for r in hit:
+                    if any(a == b and not a.startswith(':') for a, b in zip(r['segs'][::-1], segs[::-1])):       # 무엇이든 받는 라우트(/{a}/{b})에는 붙이지 않는다
+                        got.setdefault(n, {})[id(r)] = r
+            return list(got[max(got)].values()) if got else []
+        if not cands:
+            cands = through(told)
+        if not cands and learned_pre:                      # 설정에 적지 않은 앞 경로: 코드 연결에서 추정한 것을 쓴다. 부른 쪽을 알면 그 시스템에서 추정한 것부터
+            cands = through([x for x in learned_pre if who and x[3] == who]) or through(learned_pre)
+            inferred = bool(cands)
         if len(cands) > 1 and who:                         # 같은 경로가 여러 서버에 있다: 부른 쪽이 코드에서 부르는 서버의 것을 고른다
             cands = [r for r in cands if who in code_callers.get((r['id'], r['m']), ())] or cands
-        r = cands[0] if cands else None
+        r = one(cands)                                     # 서로 다른 API 여럿에 똑같이 맞으면 고르지 않는다. 서버가 여럿이면 settle 이 같은 주소의 다른 요청을 보고 정한다
         return dict(r=r, shape=None if r else shape_of(rec['method'], segs), code=rec['code'], ms=rec['ms'], by=who or guess(rec, r), t=rec['t'], host=rec['host'],
-                    at=rec.get('inst') or '', rec=rec, cands=cands if len(cands) > 1 else None, n=rec.get('n', 1))
+                    at=rec.get('inst') or '', rec=rec, cands=cands if len(cands) > 1 else None, n=rec.get('n', 1), inferred=inferred)
+
+    def settle(events):
+        """같은 경로가 여러 서버에 있어 고르지 못한 요청은, 같은 주소로 간 다른 요청들이 닿은 서버의 것으로 본다. 두 서버로 똑같이 갔으면 고르지 않는다.
+        주소가 없는 접속 로그는 기록 전체를 한 곳의 것으로 보고 센다."""
+        votes = {}
+        for e in events:
+            if e['r'] and not e['cands']:
+                votes.setdefault(e['host'], collections.Counter())[e['r']['sys']] += e['n']
+        for e in events:
+            v = votes.get(e['host']) if e['cands'] and not e['r'] else None
+            if v:
+                rows = {sid: [c for c in e['cands'] if c['sys'] == sid] for sid in {c['sys'] for c in e['cands']}}
+                top = max(v.get(sid, 0) for sid in rows)
+                best = [sid for sid in rows if v.get(sid, 0) == top]
+                r = one(rows[best[0]]) if top and len(best) == 1 else None
+                if r is not None:
+                    e['r'], e['shape'], e['by'] = r, None, known(e['rec']) or guess(e['rec'], r)
+        return events
+
+    def open_note(doc, events):
+        """여러 API 에 똑같이 맞아 고르지 않은 요청을 요약에 따로 적는다. 못 맞춘 것과 까닭이 다르다."""
+        n = sum(e['n'] for e in events if e['cands'] and not e['r'])
+        if n:
+            doc['ambiguous'] = dict(n=n, ex=list(dict.fromkeys(f"{e['shape']} → {' · '.join(sorted({name_of.get(c['sys'], c['sys']) for c in e['cands']}))}" for e in events if e['cands'] and not e['r']))[:5])
+        k = sum(e['n'] for e in events if e['inferred'] and e['r'])
+        if k:
+            doc['inferred'] = k
+        return doc
 
     def report(doc, skipped):
         bad = sum(n for r in doc['routes'] for c, n in r['codes'].items() if is_bad(int(c), args.abnormal))
@@ -3039,6 +3336,11 @@ def ingest_files(cfg, args):
         if doc.get('off_hosts'):
             print(f"  지도에 없는 주소로 간 요청 {sum(n for _, n in doc['off_hosts'])}건은 뺐습니다: " + ', '.join(f'{h} ×{n}' for h, n in doc['off_hosts'][:5]))
             print("  우리 서버의 주소라면 화면의 '서버 주소 묶기'로 그 서버에 붙이세요.")
+        if doc.get('inferred'):
+            print(f"  앞 경로를 맞춘 요청 {doc['inferred']}건: 설정에 없는 앞 경로를, 코드 연결에서 추정한 대로 떼거나 붙여 맞췄습니다.")
+        if doc.get('ambiguous'):
+            print(f"  여러 API 에 똑같이 맞아 고르지 않은 요청 {doc['ambiguous']['n']}건: " + ', '.join(doc['ambiguous']['ex']))
+            print('  받은 주소를 알면 --instance <주소>, 부른 앱을 알면 --from <시스템> 을 주세요. 서버마다 앞 경로(prefix)를 설정에 적어도 갈라집니다.')
         if doc['unmatched'] and doc['matched'] < doc['total']:
             print('  라우트를 찾지 못한 경로(상위): ' + ', '.join(f'{k} ×{n}' for k, n in doc['unmatched'][:5]))
             print('  경로 앞에 게이트웨이 접두어가 붙어 있으면 --strip-prefix /접두어 를 주세요.')
@@ -3117,15 +3419,7 @@ def ingest_files(cfg, args):
                     skipped += 1 if line.strip() else 0
                 else:
                     recs.append(rec)
-        events, off, votes = [event(rec) for rec in recs], [], {}
-        for e in events:                                   # 같은 경로가 여러 서버에 있어 고르지 못한 요청은, 같은 주소로 간 다른 요청들이 닿은 서버의 것으로 본다
-            if e['r'] and not e['cands']:                  # 주소가 없는 접속 로그는 파일 전체를 한 곳의 기록으로 보고 센다
-                votes.setdefault(e['host'], collections.Counter())[e['r']['sys']] += e['n']
-        for e in events:
-            v = votes.get(e['host']) if e['cands'] else None
-            r = max(e['cands'], key=lambda c: v.get(c['sys'], 0)) if v else None
-            if r is not None and v.get(r['sys'], 0) and r is not e['r']:
-                e['r'], e['by'] = r, known(e['rec']) or guess(e['rec'], r)
+        events, off = settle([event(rec) for rec in recs]), []
         if capture:                                        # 기기의 통신을 통째로 잡은 기록에는 남의 서버(분석 도구, 광고, OS)로 간 요청이 섞여 있다
             hit = {}
             for e in events:
@@ -3138,6 +3432,7 @@ def ingest_files(cfg, args):
         if args.last:
             events = events[-args.last:]
         doc = runtime_summary(len(table), events, source, f"{sum(e['n'] for e in events)}건" + (' (마지막)' if args.last else ''), args.abnormal, steps=capture, off_hosts=off)
+        open_note(doc, events)
         if any(tables_.values()):
             doc['aggregated'] = True                       # 건수로 받은 기록이 들어 있다: 걸린 시간과 요청의 순서는 없다
         write_atomic(rpath, json.dumps(doc, ensure_ascii=False, indent=1))
@@ -3293,7 +3588,8 @@ def ingest_files(cfg, args):
                 adoc = applog_doc(True)
             vdoc = None
             if count_srcs:
-                doc = runtime_summary(len(table), [e for _, e in recent], source, f'최근 {args.window}초', args.abnormal)
+                doc = runtime_summary(len(table), settle([e for _, e in recent]), source, f'최근 {args.window}초', args.abnormal)
+                open_note(doc, [e for _, e in recent])
                 if cmds:
                     doc['live'] = live_note(True)          # 명령마다 지금 받고 있는지. 화면이 요약에 보여 준다
                 write_atomic(rpath, json.dumps(doc, ensure_ascii=False, indent=1))
@@ -3545,6 +3841,7 @@ def cmd_doctor(args):
     no_tests = None if os.path.isdir(os.path.join(REPO, 'tests')) and os.path.isdir(fx) else 'tests · fixtures 폴더가 없습니다'
     plan = [] if args.env else [
         ('연결 시험', [py, 'tests/link_check.py'], no_tests),
+        ('연결 정확도 시험', [py, 'tests/calls_check.py'], no_tests),
         ('화면 연결 · 가리기 시험', [py, 'tests/screens_check.py'], no_tests),
         ('로컬 서버 시험', [py, 'tests/server_check.py'], no_tests),
         ('반출 검사 시험', [py, 'tests/leak_check_test.py'], no_tests or (None if shutil.which('git') else 'git 이 없습니다')),

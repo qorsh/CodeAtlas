@@ -18,6 +18,7 @@ OUT = os.path.join(ROOT, 'tests', 'TESTCASES.md')
 # 시험 파일: 열쇠 → (경로, 무엇을 보는가, 묶음 제목을 찾는 꼴, 확인 항목을 찾는 꼴)
 FILES = {
     'link': ('tests/link_check.py', '분석 · 실측 (명령줄)', re.compile(r"\s*print\('([^'%]+)'\)\s*$"), re.compile(r"\bcheck\(\s*f?(['\"])((?:\\.|(?!\1).)*)\1")),
+    'calls': ('tests/calls_check.py', '연결 정확도 (지어낸 프로젝트)', re.compile(r"\s*print\('([^'%]+)'\)\s*$"), re.compile(r"\bcheck\(\s*f?(['\"])((?:\\.|(?!\1).)*)\1")),
     'screens': ('tests/screens_check.py', '화면과 코드 잇기 · 가리기 (지어낸 앱)', re.compile(r"\s*print\('([^'%]+)'\)\s*$"), re.compile(r"\bcheck\(\s*f?(['\"])((?:\\.|(?!\1).)*)\1")),
     'server': ('tests/server_check.py', '로컬 서버 (설정용 주소)', re.compile(r"\s*print\('([^'%]+)'\)\s*$"), re.compile(r"\bcheck\(\s*f?(['\"])((?:\\.|(?!\1).)*)\1")),
     'leak': ('tests/leak_check_test.py', '반출 검사 (임시 git 저장소)', re.compile(r"\s*print\('([^'%]+)'\)\s*$"), re.compile(r"\bcheck\(\s*f?(['\"])((?:\\.|(?!\1).)*)\1")),
@@ -26,6 +27,7 @@ FILES = {
 
 # 기능 → 그 기능을 보는 묶음들 (시험 파일 열쇠, 묶음 제목의 앞부분). 새 묶음을 만들면 여기에 적는다.
 FEATURES = [
+    ('연결 정확도: 화면 이동과 호출 가르기 · 감싼 호출 · 갈래 · 함께 쓰는 주소 · 앞 경로 · 구현 클래스 · 프로시저 · 어느 DB 인지', [('calls', '화면 이동:'), ('calls', '감싼 호출:'), ('calls', '갈래:'), ('calls', '화면인지 요청인지:'), ('calls', '분석 시간:'), ('calls', '같은 주소:'), ('calls', '접속 로그:'), ('calls', '인터페이스:'), ('calls', '저장 프로시저:'), ('calls', '같은 테이블:')]),
     ('호출과 API 잇기: 여러 제품을 한 지도에', [('link', '1) '), ('link', '3) '), ('link', '5) '), ('link', '7) '), ('link', '9) '), ('link', '더해 이은 경로'), ('link', 'Objective-C:'), ('link', '접두어 동점:'), ('ui', '5) ')]),
     ('데이터 흐름: 서버 코드에서 DB 테이블 · 컬럼까지, 보내는 값과 400 가능', [('link', '데이터 흐름:'), ('link', '데이터 흐름 · ')]),
     ('메서드 간 호출 · 화면 파일의 동작 연결 · 민감값 가리기', [('link', 'Objective-C 메서드 간 호출'), ('link', 'Objective-C 호출: 잘못 잇지'), ('link', '민감값 가리기: 내보내는'), ('link', '민감값 가리기 규칙'), ('ui', '7o) ')]),

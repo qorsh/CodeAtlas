@@ -5,6 +5,8 @@
        문자열로 부르는 꼴 → 부르는 메서드: dao.insertBySqlId(NAMESPACE + "id", vo) · sqlSession.selectList("ns.id")
          (상수는 같은 파일에 적힌 문자열이면 풀고, 매퍼에 있는 문장 id 와 맞을 때만 잇는다)
        SQL 의 FROM · JOIN · INTO · UPDATE · DELETE FROM 테이블 → 읽기 / 쓰기
+       저장 프로시저를 부르는 문장({call X(…)} · CALL X · EXEC X · BEGIN X(…); END;)은 테이블이 아니라 프로시저 유닛으로 잇는다.
+         코드에 문자열로 적은 것(prepareCall("{call X}") · withProcedureName("X") · @Procedure)도 같다
        매퍼 인터페이스의 @Select("…") 같은 어노테이션 SQL 도 같은 방법으로 읽는다
   2) 컬럼 ↔ 필드 표
        INSERT (컬럼) VALUES (#{필드}) · UPDATE SET 컬럼 = #{필드} · WHERE 컬럼 = #{필드} · SELECT 컬럼 AS 별칭 · resultMap
@@ -25,8 +27,22 @@ register_language('mybatis', exts=[], schema=True, parse=None)       # 매퍼 XM
 
 DF_SQL_KW = {'SELECT', 'WHERE', 'SET', 'VALUES', 'DUAL', 'LATERAL', 'ONLY', 'TABLE', 'AS', 'ON', 'AND', 'OR', 'NOT', 'NULL', 'GROUP', 'ORDER', 'BY',
              'LIMIT', 'UNION', 'INNER', 'LEFT', 'RIGHT', 'OUTER', 'CROSS', 'FULL', 'NATURAL', 'IGNORE', 'LOW_PRIORITY', 'DELAYED', 'HIGH_PRIORITY', 'QUICK',
-             'IF', 'EXISTS', 'WITH', 'JOIN', 'STRAIGHT_JOIN', 'FOR', 'HAVING', 'WINDOW', 'NOWAIT', 'SKIP', 'LOCKED', 'OF', 'UNNEST', 'IN', 'INTO', 'USING', 'WHEN', 'THEN', 'ELSE', 'END', 'CASE', 'DISTINCT'}
-DF_TABLE_AT = re.compile(r'\b(DELETE\s+FROM|DELETE|MERGE\s+INTO|INSERT\s+(?:IGNORE\s+)?INTO|REPLACE\s+INTO|FROM|JOIN|UPDATE|INTO|USING)\s+([A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)?)', re.I)
+             'IF', 'EXISTS', 'WITH', 'JOIN', 'STRAIGHT_JOIN', 'FOR', 'HAVING', 'WINDOW', 'NOWAIT', 'SKIP', 'LOCKED', 'OF', 'UNNEST', 'IN', 'INTO', 'USING', 'WHEN', 'THEN', 'ELSE', 'END', 'CASE', 'DISTINCT', 'INSERTED', 'DELETED', 'SYSDUMMY1', 'ROWNUM'}      # INSERTED · DELETED: SQL Server 가 바뀐 줄을 담아 주는 임시 이름
+DF_TABLE_AT = re.compile(r'\b(DELETE\s+FROM|DELETE|MERGE\s+INTO|INSERT\s+(?:IGNORE\s+)?INTO|REPLACE\s+INTO|FROM|JOIN|UPDATE|INTO|USING)\s+([A-Za-z_][\w$]*(?:\.{1,2}[A-Za-z_][\w$]*){0,3})', re.I)
+DF_HINT = re.compile(r'\s*\(\s*(?:NOLOCK|ROWLOCK|UPDLOCK|HOLDLOCK|READPAST|TABLOCKX?|XLOCK|READUNCOMMITTED|READCOMMITTED|INDEX|FORCESEEK|FORCESCAN|NOEXPAND|NOWAIT|PAGLOCK|SNAPSHOT|SERIALIZABLE|REPEATABLEREAD|READCOMMITTEDLOCK|KEEPIDENTITY|KEEPDEFAULTS|IGNORE_CONSTRAINTS|IGNORE_TRIGGERS)\b', re.I)      # FROM T (NOLOCK): 함수가 아니라 잠금 힌트
+DF_TEMP = re.compile(r'\b(?:CREATE|DECLARE)\s+(?:OR\s+REPLACE\s+)?(?:(?:GLOBAL|LOCAL|PRIVATE)\s+)?TEMP(?:ORARY)?\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][\w$.]*)', re.I)
+DF_QUALIFIED = set()        # DB · 스키마를 앞에 적어 부른 테이블(OTHER.T): 접속 설정의 DB 와 다른 곳의 것일 수 있다
+DF_PROC_NAME = r'((?:\$\{[^}]*\}\s*\.\s*)?[A-Za-z_][\w$]*(?:\.{1,2}[A-Za-z_][\w$]*){0,3})(?![\w$]*\{)'
+DF_PROC = [re.compile(p + DF_PROC_NAME, re.I) for p in (
+    r'\{\s*(?:(?:\?|#\{[^}]*\}|:\w+)\s*=\s*)?call\s+',                       # {call X(…)} · {? = call X(…)}
+    r'(?:^|;|\bBEGIN\b|\bTHEN\b|\bELSE\b)\s*CALL\s+',                     # CALL X(…)
+    r'(?:^|;|\)|\s)EXEC(?:UTE)?\s+(?:PROCEDURE\s+)?(?:@\w+\s*=\s*)?')]      # EXEC X @a = … · EXECUTE X
+DF_BLOCK = re.compile(r'\bBEGIN\b(.*)\bEND\b', re.I | re.S)      # 오라클의 BEGIN PKG.X(…); PKG.Y(…); END; 블록 안의 문장마다 본다
+DF_BLOCK_LEAD = re.compile(r'\s*(?:(?:IF|ELSIF|WHEN)\b.*?\bTHEN\b|(?:FOR|WHILE)\b.*?\bLOOP\b|ELSE\b|BEGIN\b|LOOP\b)\s*', re.I | re.S)
+DF_BLOCK_CALL = re.compile(r'\s*(?:(?:#\{[^}]*\}|:\w+|\?)\s*:=\s*)?' + DF_PROC_NAME + r'\s*(\(.*\))?\s*', re.I | re.S)
+DF_BUILTIN = re.compile(r'(?:DBMS_\w+|UTL_\w+|OWA\w*|HTP|APEX_\w+)\.|RAISE_APPLICATION_ERROR$|(?:COMMIT|ROLLBACK|NULL|RETURN|EXIT|CONTINUE|OPEN|CLOSE|FETCH|RAISE|SAVEPOINT|VALUES|END|TRY|CATCH|TRAN|TRANSACTION)$', re.I)
+DF_SELF = []                # 방금 읽은 문장에서, 재귀인지 같은 이름의 실제 테이블인지 문장만 보고는 가를 수 없던 이름
+DF_NOT_PROC = {'IMMEDIATE', 'SP_EXECUTESQL', 'FUNCTION', 'PROCEDURE', 'AS', 'FOR', 'ON', 'TO', 'IF', 'SELECT', 'INSERT', 'UPDATE', 'DELETE', 'WITH', 'SET', 'BEGIN'}
 DF_PARAM = re.compile(r'#\{\s*([A-Za-z_][\w.]*)[^}]*\}|\$\{\s*([A-Za-z_][\w.]*)[^}]*\}|#([A-Za-z_][\w.]*)(?::\w+)?#')
 DF_STMT = re.compile(r'<(select|insert|update|delete|statement|procedure)\b([^>]*)>(.*?)</\1\s*>', re.S | re.I)
 DF_SQL_CALL = re.compile(r'(?:^|\.)(select\w*|insert\w*|update\w*|delete\w*|query\w*|queryFor\w*|\w*BySqlId|execute\w*)$', re.I)
@@ -157,11 +173,14 @@ def df_paren_owner(sql, pos):
 def df_tables(sql, tag):
     """SQL 한 문장의 (테이블, 'r'|'w', 위치) 목록과 별칭 표. 함수 안의 FROM(EXTRACT(YEAR FROM x), TRIM(… FROM …))은 테이블이 아니다."""
     s = df_blank_quotes(sql)
-    found, alias, del_alias = [], {}, ''
+    found, alias, del_alias, target = [], {}, '', set()
+    DF_SELF.clear()
     for m in DF_TABLE_AT.finditer(s):
         word, name = re.sub(r'\s+', ' ', m.group(1).upper()), m.group(2)
-        if name.upper() in DF_SQL_KW:
+        if name.upper() in DF_SQL_KW or name.split('.')[-1].upper() in DF_SQL_KW:
             continue
+        if word in ('FROM', 'JOIN', 'USING') and re.match(r'\s*\(', s[m.end():]) and not DF_HINT.match(s[m.end():]):
+            continue                                    # FROM fn_list(…) · TABLE(…): 테이블을 돌려주는 함수
         if word == 'DELETE' and re.match(r'\s+FROM\b', s[m.end():], re.I):
             del_alias = name.upper()
             continue                                    # DELETE a FROM … (MySQL 여러 테이블 꼴): a 는 별칭이다
@@ -178,6 +197,10 @@ def df_tables(sql, tag):
             continue                                    # SELECT … INTO 변수
         short = name.split('.')[-1]
         found.append((short, op, m.start()))
+        if '.' in name and name.split('.')[0].lower() != 'dbo':
+            DF_QUALIFIED.add(short.upper())
+        if word in ('UPDATE', 'DELETE', 'DELETE FROM'):
+            target.add(m.start())
         am = re.match(r'\s+(?:AS\s+)?([A-Za-z_]\w*)', s[m.end():], re.I)
         if word != 'FROM' and am and am.group(1).upper() not in DF_SQL_KW:
             alias[am.group(1).upper()] = short
@@ -188,7 +211,7 @@ def df_tables(sql, tag):
                 if am2 and am2.group(1).upper() not in DF_SQL_KW:
                     alias[am2.group(1).upper()] = cur
                     k += am2.end()
-                cm = re.match(r'\s*,\s*([A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)?)', s[k:])
+                cm = re.match(r'\s*,\s*([A-Za-z_][\w$]*(?:\.{1,2}[A-Za-z_][\w$]*){0,3})(?!\s*\()', s[k:])
                 if not cm or cm.group(1).upper() in DF_SQL_KW:
                     break
                 cur = cm.group(1).split('.')[-1]
@@ -198,7 +221,18 @@ def df_tables(sql, tag):
     if re.search(r'\bWITH\b', s, re.I):
         for x in re.finditer(r'(?:\bWITH\s+(?:RECURSIVE\s+)?|,\s*)([A-Za-z_]\w*)\s*(?:\([^()]*\)\s*)?AS\s*\(', s, re.I):
             cte.setdefault(x.group(1).upper(), []).append((x.end() - 1, close_paren(s, x.end() - 1)))
+        told = re.search(r'\bWITH\s+RECURSIVE\b', s, re.I)
+        for name, spans in cte.items():                 # 재귀: 본문에서 UNION ALL 뒤에 자기를 부르는 것은 WITH 로 만든 이름이다. 그 밖에는 같은 이름의 실제 테이블이다
+            for k, (a, b) in enumerate(spans):          # RECURSIVE 를 적지 않는 SQL Server · 오라클의 재귀는 UNION ALL 만 된다
+                un = re.search(r'\bUNION\b' if told else r'\bUNION\s+ALL\b', s[a:b], re.I)
+                spans[k] = (a, a + un.start() if un else b)
+                if un and not told and any(f[0].upper() == name and a + un.start() < f[2] < b for f in found):
+                    DF_SELF.append(name)
     found = [f for f in found if f[0].upper() not in cte or any(a < f[2] < b for a, b in cte[f[0].upper()])]
+    temp = {x.group(1).split('.')[-1].upper() for x in DF_TEMP.finditer(s)}
+    found = [f for f in found if f[0].upper() not in temp]
+    # UPDATE a SET … FROM T a (SQL Server · PostgreSQL): a 는 별칭이다
+    found = [(alias[f[0].upper()], f[1], f[2]) if f[2] in target and alias.get(f[0].upper(), f[0]).upper() != f[0].upper() else f for f in found]
     if del_alias:               # DELETE a FROM t a …: 별칭 a 의 테이블은 쓰기다
         for k, f in enumerate(found):
             if alias.get(del_alias) == f[0] or (f[0].upper() == del_alias):
@@ -206,6 +240,31 @@ def df_tables(sql, tag):
     for t, _, _ in found:
         alias.setdefault(t.upper(), t)
     return found, alias
+
+
+def df_proc_name(name):
+    """보일 이름. DB · 소유자를 적은 것(DB.dbo.X · dbo.X)은 떼고, 오라클 패키지(PKG.X)는 남긴다."""
+    parts = [p for p in re.sub(r'^\$\{[^}]*\}\s*\.\s*', '', name).split('.') if p]
+    if len(parts) > 1 and parts[-2].lower() == 'dbo' or '..' in name or len(parts) > 2:
+        return parts[-1]
+    return '.'.join(parts)
+
+
+def df_procs(sql):
+    """SQL 글이 부르는 저장 프로시저 이름들. 이름을 실행할 때 붙이는 것(EXEC (@sql) · sp_executesql · call ${name})은 모르는 것으로 둔다."""
+    s, out = df_blank_quotes(sql), []
+    names = [m.group(1) for rx in DF_PROC for m in rx.finditer(s)]
+    for b in DF_BLOCK.finditer(s):
+        for part in b.group(1).split(';'):
+            while DF_BLOCK_LEAD.match(part):
+                part = part[DF_BLOCK_LEAD.match(part).end():]
+            m = DF_BLOCK_CALL.fullmatch(part)
+            if m and (m.group(2) or '.' in m.group(1)) and not DF_BUILTIN.match(m.group(1)):
+                names.append(m.group(1))
+    for n in map(df_proc_name, names):
+        if n.split('.')[-1].upper() not in DF_NOT_PROC and n not in out:
+            out.append(n)
+    return out
 
 
 def df_columns(sql, tag, tables, alias, camel, rmap):
@@ -308,6 +367,19 @@ def df_table_unit(sys_id, name, rel, pos):
     return df_table_units[key]
 
 
+df_proc_units = {}          # (시스템, 프로시저 이름 대문자) → 유닛 번호
+
+
+def df_proc(i, mi, name, rel, pos, rule):
+    """유닛 i 의 멤버가 프로시저 name 을 부른다."""
+    key = (units[i]['sys'], name.upper())
+    if key not in df_proc_units:
+        df_proc_units[key] = add_unit(units[i]['sys'], name, 'proc', rel, [(pos, pos)], 'DB 프로시저', decl='procedure', doc='코드가 부르는 저장 프로시저. 본문은 DB 에 있어 어떤 테이블을 쓰는지는 보이지 않는다.')
+        df_stats['procedures'] += 1
+    db_access.append([i, mi, 'proc', name, 'x', rule])
+    rule_hits[rule] += 1
+
+
 for s in SYSTEMS:
     if s['lang'] not in ('java', 'kotlin'):
         continue
@@ -343,16 +415,21 @@ for s in SYSTEMS:
             for _ in range(3):
                 body = re.sub(r'<include\b[^>]*refid="([^"]+)"[^>]*/>', lambda x: frags.get(x.group(1).split('.')[-1], ' '), body)
             sql = df_mapper_sql(body)
-            if tag in ('statement', 'procedure'):
+            procs = df_procs(sql)
+            if not procs and (tag == 'procedure' or df_attr(attrs, 'statementType').upper() == 'CALLABLE'):
+                df_stats['dynamic_procs'] += 1            # 프로시저 이름을 실행할 때 붙인다
+            if procs:
+                tag = 'call'
+            elif tag in ('statement', 'procedure'):
                 w = re.match(r'\s*(\w+)', sql)
                 tag = w.group(1).lower() if w and w.group(1).lower() in ('select', 'insert', 'update', 'delete') else 'select'
             tables, alias = df_tables(sql, tag)
             rmap = rmaps.get(df_attr(attrs, 'resultMap'), {})
-            cols = df_columns(sql, tag, tables, alias, camel, rmap)
+            cols = df_columns(sql, tag, tables, alias, camel, rmap) if tag != 'call' or tables else []
             full = f'{ns}.{sid}' if ns else sid
             st = dict(id=full, short=sid, ns=ns, file=rel, pos=m.start(), line=lines.line(m.start()), tag=tag, sys=s['id'],
                       ptype=df_attr(attrs, 'parameterType', 'parameterClass').split('.')[-1], rtype=(df_attr(attrs, 'resultType', 'resultClass') or '').split('.')[-1],
-                      tables=[], cols=cols)
+                      tables=[], cols=cols, procs=procs, selfs=list(DF_SELF))
             seen_t = set()
             for t, op, p in tables:
                 if (t.upper(), op) not in seen_t:
@@ -377,15 +454,24 @@ for i, u in enumerate(units):
             if not tag or not an['pos']:
                 continue
             sql = df_unquote_ids(df_strip_comments(' '.join(an['pos'])))
+            procs = df_procs(sql)
+            tag = 'call' if procs else tag
             tables, alias = df_tables(sql, tag)
             fi = file_info[u['file']]
             st = dict(id=f"{u['name']}.{m['n']}", short=m['n'], ns='', file=u['file'], pos=m['a'], line=fi['lines'].line(m['a']), tag=tag, sys=u['sys'],
-                      ptype='', rtype='', tables=[], cols=df_columns(sql, tag, tables, alias, DF_CAMEL.get(u['sys'], False), {}))
+                      ptype='', rtype='', tables=[], cols=df_columns(sql, tag, tables, alias, DF_CAMEL.get(u['sys'], False), {}) if tag != 'call' or tables else [], procs=procs, selfs=list(DF_SELF))
             for t, op, p in tables:
                 if [t, op] not in st['tables']:
                     st['tables'].append([t, op])
             df_ann_stmts.append((i, mi, st))
             df_stats['annotation_sql'] += 1
+
+
+# WITH T AS (… UNION ALL … FROM T): 재귀로 두되, 다른 문장이 T 를 테이블로 쓰면 실제 테이블이다
+_all = list(DF_STATEMENTS.values()) + [st for _, _, st in df_ann_stmts]
+_real = {(st['sys'], t.upper()) for st in _all for t, _ in st['tables']}
+for st in _all:
+    st['tables'] += [[n, 'r'] for n in dict.fromkeys(st.pop('selfs')) if (st['sys'], n) in _real and not any(t.upper() == n for t, _ in st['tables'])]
 
 
 # ── 2) 문장 → 부르는 메서드 ──
@@ -396,6 +482,8 @@ def df_attach(i, mi, st, rule):
     if any(x['id'] == st['id'] for x in lst):
         return
     lst.append(st)
+    for p in st.get('procs', ()):
+        df_proc(i, mi, p, st['file'], st['pos'], rule)
     for t, op in st['tables']:
         tu = df_table_unit(st['sys'] if st['sys'] == units[i]['sys'] else units[i]['sys'], t, st['file'], st['pos'])
         db_access.append([i, mi, 'sql', t, op, rule])
@@ -467,6 +555,34 @@ for i, u in enumerate(units):
             df_attach(i, sc['mi'], DF_STATEMENTS[full], 'mybatis#sql-id')
             sc['_used'] = 1
             df_stats['string_calls'] += 1
+
+# 코드에 문자열로 적은 프로시저 호출: prepareCall("{call X(?)}") · execute("EXEC X") · withProcedureName("X") · @Procedure("X") · callproc("X")
+DF_PROC_API = re.compile(r'(?:^|\.)(withProcedureName|createStoredProcedureQuery|callproc|callProcedure|execProcedure|executeProcedure)$')
+DF_DB_API = re.compile(r'(?i)(?:query|execute|exec|prepare|call|sql|raw|statement|update)\w*$')
+for i, u in enumerate(list(units)):
+    if not u['file'] or is_schema(u) or file_info[u['file']]['lang'] in ('swift', 'objc', 'dart', 'mybatis'):
+        continue
+    fi = file_info[u['file']]
+    for sc in u.get('scalls', []):
+        lit, last = sc['lit'].strip(), (sc['chain'] or '').split('.')[-1]
+        names = []
+        if re.match(r'\{\s*(?:\?\s*=\s*)?call\b', lit, re.I):
+            names = df_procs(df_unquote_ids(lit))
+        elif re.match(r'(?:CALL|EXEC(?:UTE)?|BEGIN)\s', lit, re.I) and (DF_DB_API.search(last) or re.match(r'(?:CALL|EXEC(?:UTE)?|BEGIN)\b', lit) and re.search(r'[(@?_]', lit)):
+            names = df_procs(df_unquote_ids(lit))
+        elif DF_PROC_API.search(sc['chain'] or '') and re.fullmatch(r'[A-Za-z_][\w$.]*', lit) and (sc['argi'] or 0) == 0:
+            names = [df_proc_name(lit)]
+            pk = re.search(r'withCatalogName\s*\(\s*"(\w+)"', fi['live'][max(0, sc['q'] - 300):sc['end'] + 200])
+            if pk and '.' not in names[0]:
+                names = [pk.group(1) + '.' + names[0]]
+        for n in names:
+            df_proc(i, sc['mi'], n, u['file'], sc['q'], 'sql#procedure')
+            sc['_used'] = 1
+    for mi, m in enumerate(u['members']):
+        for an in m.get('anns', []):
+            if an['name'].split('.')[-1] == 'Procedure' and fi['lang'] in ('java', 'kotlin'):
+                for n in (an['kw'].get('procedureName') or an['kw'].get('value') or an['pos'])[:1]:
+                    df_proc(i, mi, df_proc_name(n), u['file'], m['a'], 'sql#procedure')
 
 # 테이블 유닛의 멤버: SQL 에 나온 컬럼. 줄은 처음 나온 매퍼의 자리
 for tu, cols in df_col_rows.items():
@@ -863,12 +979,12 @@ for i, u in enumerate(units):
         fi = file_info[u['file']]
         # moved: 요청 VO 자신 안에서 옮겨 담은 것(vo.setB(vo.getA())). 요청 객체가 그대로 SQL 로 가므로 어디서든 쓴다.
         # 다른 객체(맵 · 다른 VO)에 옮긴 것은 그 메서드 안에서 그 객체를 SQL 에 넘길 때만 쓴다(ctx).
-        req, flow, moved, filled, seen, todo = list(body['req']), [], {}, set(), set(), [(i, mi, 0, 'req')]
+        req, flow, moved, filled, seen, todo = list(body['req']), [], {}, set(), set(), [(i, mi, 0, 'req', 0)]
         fields = set(body['f']) | set(body['names'])
         to_key = lambda f: body['names'].get(f, f)
         low = lambda x: x[:1].lower() + x[1:]
         while todo:
-            t, tm, d, ctx = todo.pop(0)
+            t, tm, d, ctx, maybe = todo.pop(0)            # maybe: 구현 후보 가운데 하나로 들어왔다. 거기서 읽은 것은 추정이다
             if (t, tm, str(ctx)) in seen or d > 4:
                 continue
             seen.add((t, tm, str(ctx)))
@@ -884,11 +1000,11 @@ for i, u in enumerate(units):
                     if f not in fields or not callee or var not in vs:          # 다른 객체의 같은 이름 getter 는 요청 값이 아니다
                         continue
                     tgt = calls.get(callee)
-                    if tgt and DF_REQ_FAIL(units[tgt[0]]['members'][tgt[1]].get('st')):
+                    if tgt and not maybe and list(tgt) not in mm.get('_cand', ()) and DF_REQ_FAIL(units[tgt[0]]['members'][tgt[1]].get('st')):
                         if not any(r[0] == to_key(f) for r in req):
                             req.append([to_key(f), callee, tf['lines'].line(mm['a'] + pos)])
                 for cm in re.finditer(r'\bif\s*\(([^{};]*?)\)\s*\{?\s*throw\b', text):
-                    if not DF_REQ_FAIL(mm.get('st')):
+                    if maybe or not DF_REQ_FAIL(mm.get('st')):
                         continue
                     for var, f, callee, pos in df_getter_calls(cm.group(1)):
                         if f in fields and var in vs and re.search(r'==\s*null|isEmpty|isBlank|hasText|null\s*==', cm.group(1)) and not any(r[0] == to_key(f) for r in req):
@@ -928,21 +1044,22 @@ for i, u in enumerate(units):
                         continue
                     if isinstance(c_, dict):           # 맵 · 다른 VO: 그 객체에 옮겨 담은 것만
                         if field in c_:
-                            flow.append([to_key(c_[field]), tab, col, how, field if c_[field] != field else '', st['short'], 0])
+                            flow.append([to_key(c_[field]), tab, col, how, field if c_[field] != field else '', st['short'], maybe])
                         continue
                     if c_ == 'none':
                         continue
                     src_f = moved.get(field, field)
                     if src_f in fields:
-                        guess = int(c_ != 'req' and other and field not in moved)       # 무엇을 넘겼는지 모르고, 이름만 같다
+                        guess = int(maybe or c_ != 'req' and other and field not in moved)       # 무엇을 넘겼는지 모르고, 이름만 같다
                         flow.append([to_key(src_f), tab, col, how, field if src_f != field else '', st['short'], guess])
             for c, cm_ in mm.get('c', []):
-                todo.append((c, cm_, d + 1, ctx_of(args.get(units[c]['members'][cm_]['n'].split('.')[-1])) if tf and not is_schema(units[t]) else None))
+                if (c, cm_) not in mm.get('_via', ()):        # 구현으로 이은 인터페이스 호출은 그 구현만 따라간다
+                    todo.append((c, cm_, d + 1, ctx_of(args.get(units[c]['members'][cm_]['n'].split('.')[-1])) if tf and not is_schema(units[t]) else None, int(maybe or [c, cm_] in mm.get('_cand', []))))
             if units[t].get('decl') == 'interface' and not mm.get('sql'):
                 for x in df_impls.get((NS[units[t]['sys']], units[t]['name']), []):
                     for xm, mem in enumerate(units[x]['members']):
                         if mem['n'] == mm['n']:
-                            todo.append((x, xm, d + 1, ctx))
+                            todo.append((x, xm, d + 1, ctx, int(maybe or len(df_impls[(NS[units[t]['sys']], units[t]['name'])]) > 1)))
         seen_f, rows = set(), []
         for r in sorted(flow, key=lambda r: r[6]):          # 같은 칸이면 확실한 것을 남긴다
             if tuple(r[:4]) not in seen_f:
