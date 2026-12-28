@@ -833,7 +833,7 @@ def self_repair(cfg, units, routes, http, hosts, sites, api, alts=None, doubt=No
 
 UNREAD_WHY = dict(value='주소를 실행할 때 정해지는 값에서 받습니다', caller='주소를 넘겨받는 함수인데 부르는 곳을 찾지 못했습니다', deep='함수를 너무 여러 겹 거칩니다',
                   part='갈래에 따라 주소가 다른데 일부 갈래의 주소를 읽지 못했습니다', many='고를 수 있는 주소가 너무 많아 일부만 읽었습니다', which='이름이 같은 함수가 여럿이라 어느 것을 부르는지 정하지 못했습니다',
-                  maybe='주소를 읽지 못했습니다. 이름이 흔해 요청인지도 확실하지 않습니다')
+                  maybe='주소를 읽지 못했습니다. 이름이 흔해 요청인지도 확실하지 않습니다', nav='이름은 화면 이동 같은데 경로나 이름이 통신 같습니다. 어느 쪽인지 몰라 잇지 않았습니다')
 
 
 def note_unread_calls(units, diag, missed):

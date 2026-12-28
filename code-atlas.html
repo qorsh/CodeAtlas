@@ -1940,7 +1940,7 @@ function dataBlocks(u, m){
 const NAVK = {show:'show', push:'push', modal:'modal', presentation:'present', presentModally:'present', showDetail:'show detail', popoverPresentation:'popover', embed:'안에 넣기', open:'화면 만들어 열기'};
 const navRow = (t, tm, lab, id, k, f) => `<button class="xrow" data-u="${t}"${tm != null ? ` data-um="${tm}"` : ''} style="--c:${EK.nav.c}"><span class="k">${lab}</span><span class="n">${esc(UNITS[t].name)}${tm != null ? '.' + esc(UNITS[t].m[tm].n) : ''}<span class="r">${[id, NAVK[k] || k, f].filter(Boolean).map(esc).join(' · ')}</span></span></button>`;
 const UNREADW = {value:'주소를 실행할 때 정해지는 값에서 받습니다', caller:'주소를 넘겨받는 함수인데 부르는 곳을 찾지 못했습니다', deep:'함수를 너무 여러 겹 거칩니다',
-  part:'갈래에 따라 주소가 다른데 일부 갈래의 주소를 읽지 못했습니다', many:'고를 수 있는 주소가 너무 많아 일부만 읽었습니다', which:'이름이 같은 함수가 여럿이라 어느 것을 부르는지 정하지 못했습니다', maybe:'주소를 읽지 못했습니다. 이름이 흔해 요청인지도 확실하지 않습니다'};
+  part:'갈래에 따라 주소가 다른데 일부 갈래의 주소를 읽지 못했습니다', many:'고를 수 있는 주소가 너무 많아 일부만 읽었습니다', which:'이름이 같은 함수가 여럿이라 어느 것을 부르는지 정하지 못했습니다', maybe:'주소를 읽지 못했습니다. 이름이 흔해 요청인지도 확실하지 않습니다', nav:'이름은 화면 이동 같은데 경로나 이름이 통신 같습니다. 어느 쪽인지 몰라 잇지 않았습니다'};
 const GUESSW = {affinity:'같은 경로가 다른 서버에도 있어, 이 시스템의 다른 호출이 몰리는 서버로 골랐습니다.', 'one-word':'경로가 한 조각뿐이고(/main 같은 흔한 이름), 이 시스템이 그 서버를 부른다는 다른 근거를 찾지 못했습니다.',
   elsewhere:'이 주소는 다른 서버의 것으로 등록돼 있는데, 그 서버에는 이 경로가 없고 이쪽에는 있습니다. 한 주소를 여러 서비스가 함께 쓰는 것으로 보았습니다. 두 서버의 주소와 앞 경로를 설정에 적으면 정해집니다.', 'prefix-guess':'앞 경로를 떼거나 붙여 맞췄는데, 같은 경로가 여러 클래스에 있어 그중 하나를 골랐습니다.',
   screen:'이 글은 화면 경로로도 쓰입니다. 요청으로 보이는 자리에 있어 이었지만, 화면 이동일 수도 있습니다.', page:'요청을 보내는 코드가 아니라 브라우저가 이 주소로 옮겨 가는 코드입니다. 서버가 내주는 주소와 같아 이었습니다.', verb:'이 호출의 메서드(GET·POST 등)를 읽지 못했는데, 같은 경로에 메서드가 다른 API 가 여럿이라 그중 하나를 골랐습니다.'};
@@ -1960,7 +1960,7 @@ function memberDetail(u, m){
     ${m.nav ? `<div><h3>여는 화면 <em>화면 전환</em></h3><div class="xlink">${m.nav.map(([t, id, k, f]) => navRow(t, null, '여는 화면', id, k, f)).join('')}</div></div>` : ''}
     ${m.open ? `<p class="note">분석 범위 안에는 이 API를 부르는 곳이 없습니다(열린 접점). 브라우저나 아직 분석하지 않은 다른 시스템이 호출자일 수 있고, 그 저장소를 분석하면 여기에 이어집니다.</p>` : ''}
     ${http ? `<div class="xlink">${http}</div>` : ''}
-    ${m.ur ? `<div><h3 style="color:#FFB454">읽지 못한 호출 <em>요청을 보내지만 주소를 모름</em></h3><p class="note">${m.ur.map(([l, c, w]) => `L${l} ${esc(c)}(…) · ${UNREADW[w] || ''}`).join('<br>')}<br>읽지 못한 주소로 가는 선은 지도에 없습니다.</p></div>` : ''}
+    ${m.ur ? `<div><h3 style="color:#FFB454">읽지 못한 호출 <em>${m.ur.every(x => x[2] === 'nav') ? '요청인지 화면 이동인지 모름' : '요청을 보내지만 주소를 모름'}</em></h3><p class="note">${m.ur.map(([l, c, w]) => `L${l} ${esc(c)}(…) · ${UNREADW[w] || ''}`).join('<br>')}<br>읽지 못한 주소로 가는 선은 지도에 없습니다.</p></div>` : ''}
     ${dataBlocks(u, m)}
     ${callers ? `<div><h3>이 메서드를 부르는 곳</h3><div class="chips">${callers}</div></div>` : ''}
     ${calls ? `<div><h3>이 메서드가 부르는 곳</h3><div class="chips">${calls}</div></div>` : ''}
