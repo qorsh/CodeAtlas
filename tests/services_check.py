@@ -2,7 +2,7 @@
 """서비스 묶음 · 결과 코드 시험: 서비스 설정이 지도 데이터에 바르게 풀리고, HTTP 200 안의 실패를 설정대로만 세는지 본다.
 
   python3 tests/services_check.py            # 묶음들을 나눠 동시에 돌린다
-  python3 tests/services_check.py codes      # 고른 묶음만 (group codes applog secret lines same lost)
+  python3 tests/services_check.py codes      # 고른 묶음만 (group codes applog secret lines same lost live)
 
 이름과 기록은 모두 지어낸 것이다(찻집 · 책방 · 함께 쓰는 허브). 화면에 어떻게 보이는지는 tests/ui-check.js 가 본다.
 """
@@ -278,7 +278,7 @@ def lost():
         one = lambda *rows: next(iter(ingest(m, fine + list(rows))['lost']['rows']))
         x = one(*row('POST', '/api/tea/unknown', 500, 30))
         check('맞추지 못한 요청: 앞 경로가 한 서버의 것이면 그 서버와 서비스를 적는다', (x['codes'], x.get('sys'), x.get('svc')) == ({'500': 30}, ['tea-server'], ['tea']), x)
-        check('맞추지 못한 요청: 터미널에 종류와 건수가 나온다', '맞추지 못한 비정상 요청 30건 (서버 오류 30건)' in m.out and '/api/tea/unknown 500×30' in m.out, m.out)
+        check('맞추지 못한 요청: 터미널에 종류와 건수가 나온다', '맞추지 못한 비정상 요청 30건 (서버 오류 30건)' in m.out and 'POST /api/tea/* 500×30' in m.out, m.out)
         x = one(*row('PUT', '/api/book/lend', 502, 4))
         check('맞추지 못한 요청: 메서드만 다른 것도 적는다', (x['codes'], x['svc']) == ({'502': 4}, ['book']), x)
         x = one(*row('GET', '/ping', 500, 2))
@@ -291,6 +291,34 @@ def lost():
         check('맞추지 못한 요청: 부른 앱이 기록에 있으면 적는다(응답 없음도 센다)', x.get('by') == 'book-app' and x['codes'] == {'0': 2}, x)
         d = ingest(m, fine + [z for i in range(30) for z in row('GET', f'/scan{"x" * i}', 404)] + row('GET', '/api/tea/none', 500, 5))['lost']
         check('맞추지 못한 요청: 가짓수가 많아도 건수는 모두 남고 5xx 가 먼저다', (d['n'], d['hard'], sum(r['n'] for r in d['rows'])) == (35, 5, 35) and d['rows'][0]['codes'] == {'500': 5} and len(d['rows']) <= 14, d)
+        # 주소의 마디에 든 토큰 · 이름 · 메일 · 전화: 지도에 있는 앞 경로까지만 내보낸다
+        bad = ['sk-' + 'live-' + 'Ab12Cd34Ef', 'kim.' + 'someone', 'kim' + '@' + 'mail.example', '010-' + '1234-' + '5678', '홍' + '길동', 'AB' + '12']
+        rows = [r for i, b in enumerate(bad) for code in (500, 404, 200) for r in row('GET', f'/zz/{b}/x', code) + row('GET', f'/api/tea/{b}?tok={b}', code) + row(b, f'/api/tea/{b}/list', code) + row('GET', f'/hub/tea/pay/{b}', code)]
+        har = lambda rows: [json.dumps(dict(log=dict(entries=[dict(startedDateTime='2026-12-01T10:00:00Z', time=5, request=dict(method=r['method'], url='https://x.example' + r['path'], headers=[]), response=dict(status=r['status'], content=dict(text='{}'))) for r in rows])))]
+        site = os.path.join(m.ws, 'site')
+        for name, text in (('b.log', fine + rows), ('b.har', har(fine[:2] + rows))):
+            d = ingest(m, text, name=name)
+            m.run('site', os.path.join(base.REPO, 'code-atlas.html'), site)
+            away = m.out + ''.join(open(os.path.join(site, f), encoding='utf-8').read() for f in os.listdir(site))
+            left = [b for b in bad if b in away or b in json.dumps(d['lost'], ensure_ascii=False)]
+            check(f'맞추지 못한 요청: 주소 속의 토큰과 이름이 터미널 · 반출본에 나가지 않는다 ({name})', not left and 'GET /*/*/*' in away and 'GET /api/tea/*' in away, left)
+        x = dict(runtime=dict(results=dict(applog=r'(?P<method>[A-Z]+) (?P<path>/\S+) st=(?P<status>\d+) rc=(?P<result>\w+)', success=['0000'])))
+        ingest(m, [f'2026-12-01 10:00:00.000 INFO  [main] tea.Filter - GET /zz/{b} st=500 rc=0000' for b in bad], x['runtime']['results'], '--applog', name='b2.log')
+        away = m.out + open(os.path.join(m.ws, 'atlas-applog.json'), encoding='utf-8').read()
+        m.run('site', os.path.join(base.REPO, 'code-atlas.html'), site)
+        away += m.out + open(os.path.join(site, 'atlas-applog.json'), encoding='utf-8').read()
+        check('맞추지 못한 요청: 앱 로그에서 온 주소는 결과 파일에서부터 가린다', 'GET /*/*' in away and not any(b in away for b in bad), away[:600])
+        os.remove(os.path.join(m.ws, 'atlas-applog.json'))
+        # 시스템을 정해 둔 규칙: 어느 서버의 요청인지 모르면 쓸 수 있는지도 모른다
+        rc = lambda v, path='/elsewhere/x': row('GET', path, 200, 9, resultCode=v)
+        R = dict(systems=['tea-server'], fields=['resultCode'], success=['0000'], failure=['E1'])
+        for name, rows, rule, want in (('실패 값', rc('E1'), R, {'200?E1': 9}), ('모르는 값', rc('Z'), R, {'200?*': 9}), ('성공 값', rc('0000'), R, None), ('앞 경로가 규칙의 서버', rc('E1', '/api/tea/none'), R, {'200!E1': 9}), ('앞 경로가 다른 서버', rc('E1', '/api/book/none'), R, {'200?E1': 9}),
+                                       ('규칙이 여럿이고 뒤의 것에만 실패', rc('E1'), [dict(R, failure=[], success=['E1', '0000']), dict(R, systems=['book-server'])], {'200?E1': 9}), ('나머지는 실패', rc('Q'), dict(R, others='failure'), {'200?*': 9})):
+            d = ingest(m, row('GET', '/api/tea/list', 200, 3, resultCode='0000') + rows, rule)
+            got = d['lost']['rows'][0]['codes'] if 'lost' in d else None
+            check(f'시스템을 정해 둔 규칙: 서버를 모르는 요청을 말없이 버리지 않는다 ({name})', got == want and (want is None or '맞추지 못한' in m.out), (got, m.out))
+        d = ingest(m, [z for h, n in (('h1', 2), ('h2', 4)) for z in row('GET', '/api/tea/list', 200, 3, host=h) + row('GET', '/elsewhere/x', 500, n, host=h)] + row('GET', '/elsewhere/x', 500, 1))['lost']
+        check('맞추지 못한 요청: 받은 주소를 알면 주소별로 나눠 적고, 터미널에는 한데 적는다', {r.get('at'): r['n'] for r in d['rows']} == {'h1': 2, 'h2': 4, None: 1} and 'GET /*/* 500×7' in m.out, (d, m.out))
         ua = row('GET', '/hub/notice', 500, 4, user_agent='okhttp/4.9') + row('GET', '/hub/notice', 500, 2, client='book-app')
         m.doc['systems'][3]['sub'] = 'Android'
         m.sync()
@@ -301,7 +329,36 @@ def lost():
         check('부른 앱: 서비스 설정이 없으면 결과 파일에 아무것도 더하지 않는다', '"ug"' not in json.dumps(ingest(m, ua)))
 
 
-GROUPS = dict(group=group, codes=codes_, applog=applog, secret=secret, lines=lines, same=same, lost=lost)
+def live():
+    print('실시간의 원본: 명령마다 이어져 있는지와 어느 서버의 기록인지 적는다')
+    with tempfile.TemporaryDirectory() as tmp:
+        m = Map(tmp, FILES, SYSTEMS, services=SERVICES)
+        one = lambda path: json.dumps(dict(method='GET', path=path, status=200))
+        for n, p in (('a', '/api/tea/list'), ('b', '/api/book/list')):
+            open(os.path.join(m.ws, n), 'w').write(one(p) + '\n')
+        m.doc['runtime'] = dict(live=[dict(name='찻집 기록', command=f"cat {os.path.join(m.ws, 'a')}"), dict(name='책방 기록', command=f"cat {os.path.join(m.ws, 'b')}; sleep 60"), dict(name='못 붙는 기록', command='sleep 0.2; exit 255')])
+        json.dump(m.doc, open(m.cfg, 'w', encoding='utf-8'), ensure_ascii=False)
+        pr, seen = subprocess.Popen([sys.executable, base.ATLAS, '--config', m.cfg, 'ingest', '--live', '--every', '0.2'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL), []
+        try:
+            end = time.time() + 30
+            while time.time() < end and len(seen) < 25:
+                time.sleep(0.2)
+                try:
+                    d = json.load(open(os.path.join(m.ws, 'atlas-runtime.json'), encoding='utf-8'))
+                except (OSError, ValueError):
+                    continue
+                s = {x['name']: x for x in d['live']['sources']}
+                if s['찻집 기록'].get('sys') and s['책방 기록'].get('sys') and (seen or s['못 붙는 기록']['state'] == 'retry'):
+                    seen.append(s)
+        finally:
+            pr.terminate()
+            pr.communicate(timeout=10)
+        check('실시간의 원본: 끝난 명령은 다시 잇는 중, 이어진 명령은 받는 중이다', seen and sum(s['찻집 기록']['state'] == 'retry' for s in seen) > len(seen) * 0.6 and all(s['책방 기록']['state'] == 'up' for s in seen), [(s['찻집 기록']['state'], s['책방 기록']['state']) for s in seen])
+        check('실시간의 원본: 줄을 받지 못한 채 되풀이해 끝나면 이어졌다고 하지 않는다', seen and all(s['못 붙는 기록']['state'] == 'retry' and 'sys' not in s['못 붙는 기록'] for s in seen), [s['못 붙는 기록'] for s in seen][:4])
+        check('실시간의 원본: 그 기록에 나온 서버를 적는다', seen and seen[-1]['찻집 기록']['sys'] == ['tea-server'] and seen[-1]['책방 기록']['sys'] == ['book-server'], seen[-1:])
+
+
+GROUPS = dict(live=live, group=group, codes=codes_, applog=applog, secret=secret, lines=lines, same=same, lost=lost)
 
 if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == '--one':

@@ -130,8 +130,8 @@ async function main(){
   if (only === 'lost'){
   const note = () => ev(`document.querySelector('#svcnote').innerText`);
   A.show([...fine, ...req('POST /api/tea/unknown', 500, 30)]); await open(A); r = await rows();
-  ok('지도에 없는 주소의 5xx: 앞 경로가 가리키는 서비스를 정상이라 하지 않고 건수와 주소를 알린다', r['찻집'][0] === '! 확인 필요' && /지도에 없는 주소의 오류 30건.*POST \/api\/tea\/unknown 500×30/.test(r['찻집'][1]) && r['책방'][0] === '✓ 정상' && !(await red()).length, r);
-  ok('지도에 없는 주소의 5xx: 전달용 글에도 나온다', /맞추지 못한 비정상 요청 30건/.test(await ev('__T.handoffAll()')) && /unknown 500×30/.test(await ev('__T.handoffAll()')), await ev('__T.handoffAll()'));
+  ok('지도에 없는 주소의 5xx: 앞 경로가 가리키는 서비스를 정상이라 하지 않고 건수와 주소를 알린다', r['찻집'][0] === '! 확인 필요' && /지도에 없는 주소의 오류 30건.*POST \/api\/tea\/\* 500×30/.test(r['찻집'][1]) && r['책방'][0] === '✓ 정상' && !(await red()).length, r);
+  ok('지도에 없는 주소의 5xx: 전달용 글에도 나온다', /맞추지 못한 비정상 요청 30건/.test(await ev('__T.handoffAll()')) && /tea\/\* 500×30/.test(await ev('__T.handoffAll()')), await ev('__T.handoffAll()'));
   await look('지도에 없는 주소의 5xx'); await snap('11-lost');
   A.show([...fine, ...req('PUT /api/book/lend', 503, 4)]); await open(A); r = await rows();
   ok('메서드만 다른 5xx 도 알린다', r['책방'][0] === '! 확인 필요' && /오류 4건/.test(r['책방'][1]) && r['찻집'][0] === '✓ 정상', r);
@@ -139,8 +139,23 @@ async function main(){
   ok('두 서버에 똑같이 맞는 5xx: 두 서비스 모두 정상이라 하지 않고, 어느 쪽 고장이라고도 하지 않는다', ['찻집', '책방'].every(k => r[k][0] === '! 확인 필요' && /고르지 못한 오류 9건\(다른 서비스의 것일 수도/.test(r[k][1])) && !(await red()).length, r);
   A.show([...fine, ...req('GET /elsewhere/x', 502, 6)]); await open(A); r = await rows();
   ok('누구의 것인지 모르는 5xx: 첫 줄에 건수가 나오고 비정상 없음이라 하지 않는다', /임자 모를 오류 6건/.test(await sum()) && !/· 비정상 없음/.test(await ev(`document.querySelector('#rtbox').innerText`)), await sum());
-  ok('누구의 것인지 모르는 5xx: 모른다고 따로 보이고, 서비스들은 맞춘 것만 정상이라고 적는다', /임자 모름/.test(r['어느 서비스인지 모르는 오류'][0]) && /elsewhere\/x 502×6/.test(r['어느 서비스인지 모르는 오류'][1]) && ['찻집', '책방'].every(k => r[k][0] === '✓ 맞춘 것만 정상') && /맞춘 것만 정상 2/.test(await sum()), [r, await sum()]);
+  ok('누구의 것인지 모르는 5xx: 모른다고 따로 보이고, 서비스들은 맞춘 것만 정상이라고 적는다', /임자 모름/.test(r['어느 서비스인지 모르는 오류'][0]) && /GET \/\*\/\* 502×6/.test(r['어느 서비스인지 모르는 오류'][1]) && ['찻집', '책방'].every(k => r[k][0] === '✓ 맞춘 것만 정상') && /맞춘 것만 정상 2/.test(await sum()), [r, await sum()]);
   await look('누구의 것인지 모르는 5xx'); await snap('12-lost-unknown');
+  const bad = ['sk-' + 'live-' + 'Ab12Cd34Ef', 'kim.' + 'someone', 'kim' + '@' + 'mail.example', '010-' + '1234-' + '5678'], seen = () => ev(`document.documentElement.outerHTML + __T.handoffAll() + JSON.stringify([__T.RT.lost, __T.RT.steps, __T.RT.amb])`);
+  A.show([...fine, ...bad.flatMap(b => [...req('GET /zz/' + b + '/x', 500, 2), ...req('GET /api/tea/' + b + '?tok=' + b, 500, 2)])]); await open(A); let t = await seen();
+  ok('지도에 없는 주소 속의 토큰 · 이름 · 메일 · 전화는 화면과 전달용 글에 나오지 않는다', !bad.some(b => t.includes(b)) && t.includes('GET /api/tea/*'), bad.filter(b => t.includes(b)));
+  { const p = path.join(A.ws, 'cap.har'), one = (u, s) => ({startedDateTime:'2026-12-01T10:00:00Z', time:5, request:{method:'GET', url:'https://x.example' + u, headers:[]}, response:{status:s, content:{text:'{}'}}}); fs.writeFileSync(p, JSON.stringify({log:{entries:[one('/api/tea/list', 200), ...bad.map(b => one('/zz/' + b, 500))]}})); A.run('ingest', p); A.run('site', path.join(REPO, 'code-atlas.html'), A.site); fs.copyFileSync(path.join(A.ws, 'atlas-runtime.json'), path.join(A.site, 'atlas-runtime.json')); }
+  await open(A); await tap('[data-act="rt-steps"]'); t = await seen();          // 가리지 않은 결과 파일을 읽어도 화면이 다시 가린다
+  ok('동작 따라가기에도 지도에 없는 주소의 마디는 가려서 나온다', !bad.some(b => t.includes(b)) && /GET \/\*\/\*/.test(await ev(`document.querySelector('#trace').innerText`)), bad.filter(b => t.includes(b)));
+  const SR = {systems:['tea-server'], fields:['resultCode'], success:['0000'], failure:['E1']}, good = [...req('GET /api/tea/list', 200, 5, {resultCode:'0000'}), ...req('GET /api/book/list', 200, 5)];
+  A.show([...good, ...req('GET /elsewhere/x', 200, 9, {resultCode:'E1'})], {results:SR}); await open(A); r = await rows();
+  ok('시스템을 정해 둔 규칙: 서버를 모르는 요청의 실패 값을 알리고 정상으로 확정하지 않는다', /실패인지 모르는 요청 9건/.test(await sum()) && ['찻집', '책방'].every(k => r[k][0] === '✓ 맞춘 것만 정상') && /200·E1/.test(r['어느 서비스인지 모르는 요청'][1]), [r, await sum()]); await look('서버를 모르는 결과 코드'); await snap('16-unsure');
+  A.show([...good, ...req('GET /api/tea/none', 200, 9, {resultCode:'E1'})], {results:SR}); await open(A); r = await rows();
+  ok('시스템을 정해 둔 규칙: 앞 경로로 서버가 좁혀지면 그 서비스에 알린다', r['찻집'][0] === '! 확인 필요' && r['책방'][0] === '✓ 정상', r);
+  A.show([...fine.map(x => ({...x, host:'h1'})), ...req('GET /elsewhere/x', 500, 4, {host:'h2'}), ...req('GET /api/tea/list', 200, 2, {host:'h2'})]); await open(A); await tap('[data-act="inst"]');
+  const pickInst = async h => { await ev(`document.querySelector('[data-inst="' + __T.instRows().findIndex(r => r.key === '${h}') + '"]').click()`); await sleep(300); return rows(); };
+  r = await pickInst('h1'); ok('인스턴스를 고르면 다른 주소가 받은 임자 모를 오류는 빠진다', !r['어느 서비스인지 모르는 오류'] && r['찻집'][0] === '✓ 정상', r);
+  r = await pickInst('h2'); ok('오류를 받은 주소를 고르면 임자 모를 오류가 그대로 나온다', /오류 4건/.test((r['어느 서비스인지 모르는 오류'] || [])[1]), r);
   A.show([...fine, ...req('GET /wp-login', 404, 80), ...req('GET /api/tea/scan', 404, 5)]); await open(A); r = await rows();
   ok('지도 밖을 훑는 4xx: 서비스 상태를 바꾸지 않고 수만 알린다', r['찻집'][0] === '✓ 정상' && r['책방'][0] === '✓ 정상' && /요청 오류\(4xx\) 85건/.test(await note()), [r, await note()]);
   A.show([...fine, ...req('GET /old/menu', 404, 5, {client:'tea-app'})]); await open(A); r = await rows();
@@ -219,6 +234,18 @@ async function main(){
   const ID = {applog:'id=(?P<id>\\w+) st=(?P<status>\\d+) path=(?P<path>\\S+) rc=(?P<result>\\w+)', success:['0000'], failure:['E*']}, idl = (st, rc) => line(T, rc, 0).replace('path=', `id=a1 st=${st} path=`);
   A.show(null, {results:ID, applog:[idl(200, '0000'), idl(500, 'E9')]}); await open(A); r = await rows();
   ok('같은 요청 번호가 200 다음 500 으로 남으면 고장이다', r['찻집'][0] === '✕ 고장' && /500 ×1/.test(r['찻집'][1]), r);
+  // 같은 실패가 두 로그에 다 있다
+  const AH = {applog:'(?P<method>[A-Z]+) st=(?P<status>\\d+) path=(?P<path>\\S+) rc=(?P<result>\\w+)', success:['0000'], failure:['E*']}, al = (n, p, st, rc) => Array.from({length:n}, (_, i) => line(p, rc, 0).replace('path=', `GET st=${st} path=`)), hub = n => req('GET /hub/notice', 500, n, {client:'book-app'});
+  A.show([...fine, ...hub(3)], {results:AH, applog:al(3, '/hub/notice', 500, '0000')}); await open(A); r = await rows();
+  ok('같은 실패가 두 로그에 있으면 부른 앱을 아는 쪽으로만 세고, 상관없는 서비스를 끌어들이지 않는다', /오류 3건/.test(r['책방'][1]) && /같은 결과 3건이 있음/.test(r['책방'][1]) && !r['함께 쓰는 허브'] && r['찻집'][0] === '✓ 정상', r);
+  A.show([...fine, ...hub(3)], {results:AH, applog:al(5, '/hub/notice', 500, '0000')}); await open(A); r = await rows();
+  ok('앱 로그의 실패가 더 많으면 같은 것이라 하지 않고 따로 보인다', r['함께 쓰는 허브'][0] === '✕ 고장' && r['찻집'][0] === '! 확인 필요', r);
+  A.show([...fine, ...hub(3)], {results:AH, applog:al(3, '/hub/notice', 200, 'E7')}); await open(A); r = await rows();
+  ok('코드가 다른 실패는 같은 것이라 하지 않는다', r['함께 쓰는 허브'][0] === '✕ 고장' && /E7 ×3/.test(r['함께 쓰는 허브'][1]), r);
+  A.show([...fine, ...req('GET /elsewhere/x', 500, 3)], {results:AH, applog:al(3, '/elsewhere/x', 500, '0000')}); await open(A); r = await rows();
+  ok('임자 모를 오류가 두 로그에 있으면 한 번만 세고 알린다', /오류 3건/.test(r['어느 서비스인지 모르는 오류'][1]) && /3건은 접속 로그의 것과 같을 수 있어/.test(await note()), [r, await note()]);
+  A.show(req('GET /api/tea/list', 200, 3, {resultCode:'Z9'}), {results:{...AH, fields:['resultCode']}, applog:al(3, '/api/tea/list', 200, 'Z9')}); await open(A); r = await rows();
+  ok('모르는 결과 코드가 두 로그에 있으면 한 번만 센다', /모르는 결과 코드 3건/.test(r['찻집'][1]) && /같은 결과 3건이 있음/.test(r['찻집'][1]), r);
   A.show([...req(O, 200, 9, {host:'tea1.example'}), ...req(O, 200, 9, {host:'tea2.example'})], {results:AL, applog:E77(8)}); await open(A); await tap('[data-act="inst"]'); await tap('[data-inst="0"]'); r = await rows();
   ok('인스턴스 하나만 볼 때: 나누지 못한 앱 로그의 실패를 알리고 정상이라 하지 않는다', r['찻집'][0] === '! 확인 필요' && /실패 8건은 받은 주소가 없어/.test(r['찻집'][1]), r);
   A.show(null, {results:AL, applog:[line('/api/tea/order', 'E77', 1), line('/api/tea/order', '0000', 2)]}); await open(A); r = await rows();
@@ -267,6 +294,15 @@ async function main(){
     ok(`실시간이 멈췄으면 정상이라 하지 않는다 (${w})`, r['찻집'][0] === '– 실시간 멈춤' && r['책방'][0] === '✕ 고장' && /실시간 멈춤/.test(await sum()) && !/정상/.test(await sum()), [r, await sum()]); await look(`실시간 멈춤 (${w})`); await snap(`15-stale-${w}`); }
   await size(1440, 900); put(true, 26000); await open(A); const was = (await rows())['찻집'][0]; for (let i = 0; i < 80 && (await rows())['찻집'][0] === '✓ 정상'; i++) await sleep(250);
   ok('열어 둔 채 실시간이 멈추면 새 기록이 없어도 상태가 바뀐다', was === '✓ 정상' && (await rows())['찻집'][0] === '– 실시간 멈춤', [was, await rows()]);
+  // 원본 하나만 끊겼다: 프로세스는 살아 있어 계속 새로 적힌다
+  const S = (name, state, sys, more={}) => ({name, state, lines:3, ...(sys ? {sys} : {}), ...more}), src = async (list, doc=D) => { fs.writeFileSync(f, JSON.stringify({...doc, generated:new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 23), live:{on:true, sources:list}})); await open(A); return rows(); };
+  A.show(fine); const G2 = JSON.parse(fs.readFileSync(f, 'utf8'));
+  r = await src([S('찻집 기록', 'retry', ['tea-server']), S('책방 기록', 'up', ['book-server'])], G2); ok('원본 하나가 끊기면 거기에 기대는 서비스만 정상이라 하지 않는다', r['찻집'][0] === '– 기록 끊김' && /'찻집 기록' 기록이 끊겨/.test(r['찻집'][1]) && r['책방'][0] === '✓ 정상' && /지금 모름 1 .*기록 끊김 1곳/.test(await sum()), [r, await sum()]); await look('원본 하나가 끊김'); await snap('17-cut');
+  r = await src([S('허브 기록', 'retry', ['hub']), S('나머지', 'up', ['tea-server', 'book-server'])], G2); ok('함께 쓰는 서버의 원본이 끊기면 함께 쓰는 서비스 모두 정상이라 하지 않는다', r['찻집'][0] === '– 기록 끊김' && r['책방'][0] === '– 기록 끊김', r);
+  r = await src([S('모르는 기록', 'retry'), S('나머지', 'up', ['tea-server', 'book-server'])], G2); ok('어느 서버의 기록인지 모르는 원본이 끊기면 모두 정상이라 하지 않는다', r['찻집'][0] === '– 기록 끊김' && r['책방'][0] === '– 기록 끊김', r);
+  r = await src([S('값', 'retry', null, {values:1}), S('나머지', 'up', ['tea-server', 'book-server'])], G2); ok('값만 읽는 원본이 끊긴 것은 상태를 바꾸지 않는다', r['찻집'][0] === '✓ 정상' && r['책방'][0] === '✓ 정상', r);
+  r = await src([S('책방 기록', 'retry', ['book-server'])]); ok('끊긴 원본의 고장은 고장 그대로이고, 끊겼다고 함께 적는다', r['책방'][0] === '✕ 고장' && /기록이 끊겨 다시 잇는 중/.test(r['책방'][1]), r);
+  await size(390, 844, true); r = await src([S('기록', 'retry')], G2); ok('휴대폰 폭에서도 기록이 끊겼다고 나온다', /기록 끊김 1곳/.test(await sum()) && r['찻집'][0] === '– 기록 끊김', r); await look('기록 끊김 (390)'); await size(1440, 900);
   put(false, 1000); await open(A); r = await rows(); ok('실시간을 껐으면 지금의 상태라고 하지 않는다', r['찻집'][0] === '– 실시간 꺼짐', r);
   }
 

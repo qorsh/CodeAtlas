@@ -557,12 +557,13 @@ function svcCands(ui, mi){
 /* 서비스 상태(SV)를 다시 센다. API 하나의 오류를 서비스에 붙이는 순서:
      1) 설정에서 한 서비스의 것이면 그 서비스  2) 함께 쓰는 곳이면, 기록에 남은 부른 앱이 한 서비스에만 든 앱일 때 그만큼은 그 서비스
      3) 부른 쪽을 모르면, 코드에서 그 API 를 부르는 앱이 모두 한 서비스의 앱일 때 그 서비스(추정)  4) 그래도 모르면 어느 서비스에도 몰지 않고 공유 서버의 고장으로 따로 보인다 */
-let SV = {cfg:false, groups:[], unit:new Map(), lost:[], stray:0, dead:''};
+let SV = {cfg:false, groups:[], unit:new Map(), lost:[], stray:0, dead:'', cut:[]};
+const lostSum = L => { const n = k => L.reduce((a, x) => a + x[k], 0), h = n('hard'), o = n('odd'); return [h ? `오류 ${h.toLocaleString()}건` : '', o ? `실패인지 모르는 요청 ${o.toLocaleString()}건` : ''].filter(Boolean).join(' · '); };
 const lostText = x => `${x.path || '여러 주소'} ${x.codes.map(([c, n]) => `${codeName(c)}×${n.toLocaleString()}`).join(' ')}${x.app ? ' (앱 로그)' : ''}`;
 const stamp = t => { const d = new Date(t * 1000), z = n => String(n).padStart(2, '0'); return `${z(d.getMonth() + 1)}/${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}`; };
 function computeServices(){
   const groups = [], bySvc = new Map(), loose = new Map(), shared = new Map(), unit = new Map(), from = RT ? RT.from : 400;
-  const blank = (o) => { const g = {n:0, err:0, soft:0, unk:0, lg:0, miss:0, cut:0, lost:[], lostSoft:0, aside:[], apis:new Map(), sys:[], dark:[], pool:0, tied:new Set(), guess:false, ...o}; groups.push(g); return g; };
+  const blank = (o) => { const g = {n:0, err:0, soft:0, unk:0, lg:0, miss:0, cut:0, twice:0, unkAt:new Set(), lost:[], lostSoft:0, aside:[], apis:new Map(), sys:[], dark:[], pool:0, tied:new Set(), guess:false, ...o}; groups.push(g); return g; };
   for (const s of SYSL) s.fault = null;
   for (const g of SVCS) bySvc.set(g, blank({key:g.id, name:g.name, svc:g, sys:g.systems.filter(id => SYS[id] && SYS[id].w)}));
   const real = SCALE === 1 ? SYSL.filter(s => !s.base && !s.infra && s.routes > 0) : [];
@@ -573,7 +574,7 @@ function computeServices(){
   const put = (g, x, codes, how, mis) => {          // mis: 이 가운데 결과 코드가 없는 것을 '읽지 못함'으로 볼 것인가
     if (!codes.length) return; let a = g.apis.get(x.u + ':' + x.mi);
     for (const [c, n] of codes){
-      const app = isAppC(c); if (!app || !x.raw.length) g.n += n; if (isUnk(c)) g.unk += n; if (isMiss(c) && mis) g.miss += n; if (!isBad(c, from)) continue;
+      const app = isAppC(c); if (!app || !x.raw.length) g.n += n; if (isUnk(c)){ g.unk += n; g.unkAt.add(x.u + ':' + x.mi); } if (isMiss(c) && mis) g.miss += n; if (!isBad(c, from)) continue;
       if (!a) g.apis.set(x.u + ':' + x.mi, a = {u:x.u, mi:x.mi, route:x.route, codes:new Map(), h:[0, 0], s:[0, 0], err:0, soft:0, how});
       a.codes.set(c, (a.codes.get(c) || 0) + n); a[hardOf(c) ? 'h' : 's'][app ? 1 : 0] += n; if (hardOf(c) && how === 'code') g.guess = true;
       if (!unit.has(x.u)) unit.set(x.u, new Set()); unit.get(x.u).add(g);
@@ -596,7 +597,8 @@ function computeServices(){
   const sumN = L => L.reduce((a, c) => a + c[1], 0);
   for (const x of RT ? RT.list : []){
     const read = sumN(x.app.filter(c => !isMiss(c[0]))), mis = sumN(x.raw.filter(c => isMiss(c[0]))) > read;          // 접속 로그에 없던 결과 코드를 앱 로그에서 그만큼 읽었으면 본 것이다
-    place(x, x.raw, (x.by || []).map(b => [b.who, b.codes]), x.ug, mis); place(x, x.app, Object.entries(x.appBy || {}).map(([w, cs]) => [w, pairs(cs)]), null, true);
+    place(x, x.raw, (x.by || []).map(b => [b.who, b.codes]), x.ug, mis); for (const [c, n] of x.dup) for (const g of groups)if ((isUnk(c) ? g.unkAt : g.apis).has(x.u + ':' + x.mi)) g.twice += n;
+    place(x, x.app.filter(c => !x.dup.includes(c)), Object.entries(x.appBy || {}).map(([w, cs]) => [w, pairs(cs)]), null, true);
   }
   for (const a of RT ? RT.aside : []){ const cands = svcCands(a.u, a.mi); for (const g of cands.length ? cands.map(c => bySvc.get(c)) : [looseOf(UNITS[a.u].sys)]) g.aside.push({...a, maybe:cands.length > 1}); }
   // 지도의 API 와 짝을 맺지 못한 비정상 요청: 부른 앱이나 앞 경로로 좁혀지는 만큼만 그 서비스에 알리고, 좁혀지지 않으면 누구의 것인지 모른다고 따로 보인다.
@@ -607,7 +609,7 @@ function computeServices(){
     if (mine) gs = [bySvc.get(mine)];
     else if (SVCS.length){ const ids = x.svc.length ? SVCS.filter(g => x.svc.includes(g.id)) : SVCS.filter(g => x.sys.some(id => g.systems.includes(id))); gs = [...ids.map(g => bySvc.get(g)), ...x.sys.filter(id => !svcsOf(id).length).map(looseOf)]; }
     else gs = x.sys.map(looseOf);
-    if (x.hard){ if (gs.length) for (const g of gs) g.lost.push({...x, own:!!mine, maybe:gs.length > 1}); else lost.push(x); }
+    if (x.hard || x.odd){ if (gs.length) for (const g of gs) g.lost.push({...x, own:!!mine, maybe:gs.length > 1}); else lost.push(x); }
     if (x.soft){ if (gs.length && (mine || x.same)) for (const g of gs) g.lostSoft += x.soft; else stray.soft += x.soft; }
   }
   if (LG) for (const u of LG.units) for (const p of u.lg.places) if (p.err){          // 앱 로그의 오류: 그 코드가 든 서비스. 함께 쓰는 곳이면 공유로
@@ -621,7 +623,7 @@ function computeServices(){
     for (const t of g.tied) g.pool += t.n;
     g.dark = g.svc ? g.sys.filter(id => SYS[id].routes > 0 && svcsOf(id).length === 1 && !seen.has(id)) : [];
   }
-  const dead = liveDead(), num = n => n.toLocaleString();
+  const dead = liveDead(), cut = dead && dead !== 'app' ? [] : liveCut(), num = n => n.toLocaleString();
   for (const g of groups){
     const hurt = [...g.tied].some(t => t.err);
     g.state = g.err ? 'bad' : g.soft || g.unk || g.lg || g.miss || g.aside.length || g.lost.length || g.lostSoft || hurt ? 'warn' : g.n ? 'ok' : 'off';
@@ -630,11 +632,12 @@ function computeServices(){
     if (g.soft && g.state !== 'bad') why.push(`요청 오류(4xx) ${g.soft.toLocaleString()}건`);
     if (g.unk) why.push(`모르는 결과 코드 ${g.unk.toLocaleString()}건`);
     if (g.miss) why.push(`결과 코드를 읽지 못한 요청 ${num(g.miss)}건`);
-    if (g.lost.length){ const L = g.lost, sure = L.every(x => x.own), n = L.reduce((a, x) => a + x.hard, 0); why.push(`${L.every(x => x.same) ? '어느 API 인지 고르지 못한' : '지도에 없는 주소의'} 오류 ${num(n)}건${sure ? '' : L.some(x => x.maybe) ? '(다른 서비스의 것일 수도 있음)' : '(앞 경로로 본 것)'}: ${lostText(L[0])}${L.length > 1 ? ` 외 ${L.length - 1}` : ''}`); }
+    if (g.lost.length){ const L = g.lost, sure = L.every(x => x.own); why.push(`${L.every(x => x.same) ? '어느 API 인지 고르지 못한' : '지도에 없는 주소의'} ${lostSum(L)}${sure ? '' : L.some(x => x.maybe) ? '(다른 서비스의 것일 수도 있음)' : '(앞 경로로 본 것)'}: ${lostText(L[0])}${L.length > 1 ? ` 외 ${L.length - 1}` : ''}`); }
     if (g.lostSoft) why.push(`어느 API 인지 모르는 요청 오류(4xx) ${num(g.lostSoft)}건`);
     for (const k of ['old', 'lens']){ const L = g.aside.filter(a => a.why === k); if (!L.length) continue; const n = L.reduce((a, x) => a + x.n, 0), odd = L.reduce((a, x) => a + x.odd, 0), what = [n ? `실패 ${num(n)}건` : '', odd ? `모르는 결과 ${num(odd)}건` : ''].filter(Boolean).join(' · ');
       why.push(k === 'old' ? `옛 앱 로그의 ${what}(마지막 ${stamp(Math.max(...L.map(a => a.at)))}). 접속 로그보다 앞선 때라 지금의 고장으로 세지 않음` : `앱 로그의 ${what}은 받은 주소가 없어 인스턴스로 나누지 못함`); }
     if (g.cut) why.push(`앱 로그의 실패 ${num(g.cut)}건은 같은 요청일 수 있어 더하지 않음`);
+    if (g.twice) why.push(`앱 로그에도 같은 결과 ${num(g.twice)}건이 있음. 같은 요청일 수 있어 더하지 않음`);
     if (g.lg) why.push(`앱 로그 오류 ${g.lg.toLocaleString()}건`);
     if (g.shared) why.push(`공유 서버(${g.shared.map(c => c.name).join(' · ')}). 어느 서비스의 요청인지 기록에 없음`);
     if (g.guess) why.push('부른 앱을 기록에서 가리지 못해 코드의 연결로 본 것(추정)');
@@ -643,6 +646,8 @@ function computeServices(){
     g.label = '';
     if (dead && g.state === 'ok'){ g.state = 'off'; g.label = {stop:'실시간 멈춤', off:'실시간 꺼짐', app:'앱 로그 멈춤'}[dead]; why.unshift(dead === 'app' ? '결과 코드를 읽던 앱 로그가 멈춰 지금은 모름' : '마지막으로 받은 기록에서는 정상. 지금은 모름'); }
     else if (dead && g.state !== 'off') why.push(dead === 'off' ? '실시간을 끄기 전의 기록' : '실시간이 멈추기 전의 기록');
+    const off = cut.filter(x => !x.sys.length || x.sys.some(id => g.sys.includes(id)));          // 이 서비스가 기대는 원본이 끊겼다: 그 뒤의 기록이 없으므로 지금은 모른다
+    if (off.length && g.state !== 'off'){ const names = off.map(x => `'${x.name}'`).join(' · '); if (g.state === 'ok'){ g.state = 'off'; g.label = '기록 끊김'; why.unshift(`${names} 기록이 끊겨 다시 잇는 중. 지금은 모름`); } else why.push(`${names} 기록이 끊겨 다시 잇는 중`); }
     if (g.state === 'ok' && lost.length) g.label = '맞춘 것만 정상';          // 누구의 것인지 모르는 오류가 있다: 이 서비스의 것이 아니라고 할 수 없다
     g.why = why;
     if (g.err) for (const a of g.list) if (a.err){ const s = SYS[UNITS[a.u].sys], f = s.fault || (s.fault = {n:0, groups:new Set(), apis:[]}); f.n += a.err; f.groups.add(g); f.apis.push({...a, g}); }
@@ -651,7 +656,7 @@ function computeServices(){
   const order = {bad:0, warn:1, off:2, ok:3};          // 기록이 없는 것은 정상보다 먼저 보인다: 모르는 것이지 괜찮은 것이 아니다
   groups.forEach((g, i) => { g.i = i; });
   const list = groups.filter(g => !(g.shared && g.state === 'ok')).sort((a, b) => order[a.state] - order[b.state] || (a.state === 'bad' ? b.err - a.err : 0) || !!a.loose - !!b.loose || a.i - b.i);
-  SV = {cfg:SVCS.length > 0, groups:list, unit, lost, stray:stray.soft, dead}; if (state.svc && !list.some(g => g.key === state.svc)) state.svc = null;
+  SV = {cfg:SVCS.length > 0, groups:list, unit, lost, stray:stray.soft, dead, cut}; if (state.svc && !list.some(g => g.key === state.svc)) state.svc = null;
 }
 const SVST = {bad:['✕', '고장'], warn:['!', '확인 필요'], off:['–', '기록 없음'], ok:['✓', '정상']};
 const svcNames = u => { const L = SV.unit.get(u.i); return L ? [...L].filter(g => g.svc || g.shared).map(g => g.svc ? g.name : g.shared.map(c => c.name).join('·') + ' 공유').slice(0, 2).join(' · ') : ''; };
@@ -659,13 +664,13 @@ const apiCodes = a => [...a.codes].filter(([c]) => a.err ? errKind(c) !== 'req' 
 let SVH = 0, STH = 0;
 function renderServices(){
   computeServices();
-  const el = $('#svc'), box = $('#svcbox'), G = SV.groups, cnt = k => G.filter(g => g.state === k).length, any = !!RT || !!LG;
+  const el = $('#svc'), box = $('#svcbox'), G = SV.groups, cnt = k => G.filter(g => k === 'dim' ? g.state === 'off' && g.label : g.state === k && !(k === 'off' && g.label)).length, any = !!RT || !!LG;
   if (box){
     const F = document.activeElement, held = F && box.contains(F) ? F.dataset : null, keep = held && {k:held.k, act:held.act, u:held.u, um:held.um};          // 다시 그려도 키보드 초점은 제자리에 둔다
     const unit = SV.cfg ? '서비스' : '서버', nbad = cnt('bad'), few = nbad <= 3 ? 3 : nbad <= 6 ? 2 : 1, idle = !SV.cfg && !any;
     const lens = state.inst && state.inst.narrow && state.inst.row ? ` · ${esc(instLabel(state.inst.row))} 만` : '';
-    box.innerHTML = !G.length ? '' : `<div class="svc-h"><h2>${unit} 상태</h2><span class="sum">${idle ? `읽은 기록이 없습니다 · 서버 ${G.length}곳` : ['bad','warn','off','ok'].filter(cnt).map(k => k === 'bad' ? `<b>고장 ${cnt(k)}</b>` : `${SV.dead && k === 'off' ? '지금 모름' : k === 'ok' && SV.lost.length ? '맞춘 것만 정상' : SVST[k][1]} ${cnt(k)}`).join(' · ') + (SV.dead ? ` · <b>${{stop:'실시간 멈춤', off:'실시간 꺼짐', app:'앱 로그 멈춤'}[SV.dead]}</b>` : '') + (SV.lost.length ? ` · <b>임자 모를 오류 ${SV.lost.reduce((a, x) => a + x.hard, 0).toLocaleString()}건</b>` : '') + lens}</span></div>
-    <div class="svc-l">${idle ? '' : (SV.lost.length ? `<div class="sv warn who"><div class="svh"><span class="st"><span aria-hidden="true">?</span> 임자 모름</span><span class="nm">어느 ${unit}인지 모르는 오류</span><span class="ct">오류 ${SV.lost.reduce((a, x) => a + x.hard, 0).toLocaleString()}건</span><span class="why">지도에 없는 주소이거나 여러 API 에 맞는 요청: ${esc(SV.lost.slice(0, 3).map(lostText).join(' · '))}${SV.lost.length > 3 ? ` 외 ${SV.lost.length - 3}` : ''}</span></div></div>` : '') + G.map((g, i) => {
+    box.innerHTML = !G.length ? '' : `<div class="svc-h"><h2>${unit} 상태</h2><span class="sum">${idle ? `읽은 기록이 없습니다 · 서버 ${G.length}곳` : ['bad','warn','dim','off','ok'].filter(cnt).map(k => k === 'bad' ? `<b>고장 ${cnt(k)}</b>` : `${k === 'dim' ? '지금 모름' : k === 'ok' && SV.lost.length ? '맞춘 것만 정상' : SVST[k][1]} ${cnt(k)}`).join(' · ') + (SV.dead ? ` · <b>${{stop:'실시간 멈춤', off:'실시간 꺼짐', app:'앱 로그 멈춤'}[SV.dead]}</b>` : '') + (SV.cut.length ? ` · <b>기록 끊김 ${SV.cut.length}곳</b>` : '') + (SV.lost.length ? ` · <b>임자 모를 ${lostSum(SV.lost)}</b>` : '') + lens}</span></div>
+    <div class="svc-l">${idle ? '' : (SV.lost.length ? `<div class="sv warn who"><div class="svh"><span class="st"><span aria-hidden="true">?</span> 임자 모름</span><span class="nm">어느 ${unit}인지 모르는 ${SV.lost.some(x => x.hard) ? '오류' : '요청'}</span><span class="ct">${SV.lost.some(x => x.hard) ? `오류 ${SV.lost.reduce((a, x) => a + x.hard, 0).toLocaleString()}건` : `요청 ${SV.lost.reduce((a, x) => a + x.odd, 0).toLocaleString()}건`}</span><span class="why">지도에 없는 주소이거나 여러 API 에 맞는 요청: ${esc(SV.lost.slice(0, 3).map(lostText).join(' · '))}${SV.lost.length > 3 ? ` 외 ${SV.lost.length - 3}` : ''}</span></div></div>` : '') + G.map((g, i) => {
       const bad = g.state === 'bad', top = bad ? g.list.filter(a => a.err) : [], S = SVST[g.state], on = state.svc === g.key;
       return `<div class="sv ${g.state}${g.label ? ' part' : ''}"><button class="svh" data-act="${bad ? 'sv-go' : 'sv-only'}" data-k="${esc(g.key)}" data-sv="${i}"><span class="st"><span aria-hidden="true">${S[0]}</span> ${g.label || S[1]}</span><span class="nm">${esc(g.name)}${g.loose && SV.cfg ? ' <small style="color:var(--ink-dim);font-weight:400">묶지 않음</small>' : ''}</span><span class="ct">${bad ? `오류 ${g.err.toLocaleString()}건` : g.n ? `요청 ${g.n.toLocaleString()}` : ''}</span>${g.why.length ? `<span class="why">${esc(g.why.join(' · '))}</span>` : ''}</button><button class="svf" data-act="sv-only" data-k="${esc(g.key)}" data-sv="${i}" aria-pressed="${on}" aria-label="${esc(g.name)}만 지도에서 보기">${on ? '전체 보기' : '따로 보기'}</button>`
         + top.slice(0, few).map(a => `<button class="sva" data-k="${esc(g.key)}" data-u="${a.u}" data-um="${a.mi}"><span class="rt">${esc(a.route)}</span><span class="cd">${esc(apiCodes(a))}</span></button>`).join('') + (top.length > few ? `<button class="sva more" data-act="sv-go" data-k="${esc(g.key)}" data-sv="${i}">고장 난 API ${top.length - few}개 더 보기</button>` : '') + `</div>`; }).join('')}</div>`;
@@ -675,6 +680,7 @@ function renderServices(){
     if (any && RT) notes.push(R || RT.app && RT.app.n ? (G.some(g => g.miss) ? '결과 코드를 읽지 못한 요청은 정상으로 보지 않습니다. 원래 결과 코드가 없는 API 면 설정에서 규칙을 쓸 곳을 좁히세요.' : '') : 'HTTP 상태로만 봤습니다. 200 안의 실패는 결과 코드 설정이 있어야 보입니다.');
     if (RT && RT.app && RT.app.n && RT.list.some(x => x.raw.length && x.app.length)) notes.push(`앱 로그의 결과 코드는 접속 로그의 어느 요청인지 몰라 따로 셉니다${RT.app.undated ? '. 시각을 몰라 같은 때의 기록인지도 확인하지 못했습니다' : ''}.`);
     if (RT && RT.app && RT.app.gone) notes.push(`앱 로그에서 지도와 맞추지 못한 비정상 요청 ${RT.app.gone.toLocaleString()}건은 옛 기록이거나 인스턴스로 나누지 못해 뺐습니다.`);
+    if (RT && RT.lost.twice) notes.push(`앱 로그에서 지도와 맞추지 못한 요청 ${RT.lost.twice.toLocaleString()}건은 접속 로그의 것과 같을 수 있어 더하지 않았습니다.`);
     if (SV.stray) notes.push(`지도에 없는 주소의 요청 오류(4xx) ${SV.stray.toLocaleString()}건은 훑는 요청일 수 있어 상태에 넣지 않았습니다.`);
     $('#svcnote').innerHTML = notes.filter(Boolean).length ? `<p class="note">${esc(notes.filter(Boolean).join(' '))}</p>` : '';
     el.hidden = !G.length && $('#rtbox').hidden && $('#pendbox').hidden;
@@ -2201,8 +2207,8 @@ function handoffAll(){
       const near = tr ? tr.ch.map(chgNearText).find(Boolean) : ''; if (near) L.push('  ' + near);
     }
   }
-  if (RT.lost.length){ L.push('', `■ 지도와 맞추지 못한 비정상 요청 ${RT.lost.reduce((a, x) => a + x.n, 0).toLocaleString()}건: 어느 API 인지 몰라 위의 수에 넣지 않았습니다.`); for (const x of RT.lost.slice(0, 10)) L.push('- ' + lostText(x)); }
-  L.push('', '(CodeAtlas 가 코드 구조와 접속 기록의 횟수로 만든 글입니다. 요청 · 응답의 내용은 들어 있지 않습니다.)');
+  if (RT.lost.length){ L.push('', `■ 지도와 맞추지 못한 ${RT.lost.some(x => x.odd) ? '비정상이거나 실패인지 모르는 요청' : '비정상 요청'} ${RT.lost.reduce((a, x) => a + x.n, 0).toLocaleString()}건: 어느 API 인지 몰라 위의 수에 넣지 않았습니다.`); for (const x of RT.lost.slice(0, 10)) L.push('- ' + lostText(x)); }
+  L.push('', '(CodeAtlas 가 코드 구조와 접속 기록의 횟수로 만든 글입니다. 요청 · 응답의 내용은 들어 있지 않습니다. 지도에 없는 주소의 마디는 * 로 가렸습니다.)');
   return L.join('\n');
 }
 function copyText(text){
@@ -2744,7 +2750,7 @@ function applyAppLog(d){
       u.lg.n += x.n; u.lg.err += x.err; u.lg.warn += x.warn; u.lg.places.push(x); for (const [k,n] of x.ex) u.lg.ex.set(k, (u.lg.ex.get(k) || 0) + n);
       list.push(x);
     }
-    const L = d.live && typeof d.live === 'object' && Array.isArray(d.live.sources) ? {on:!!d.live.on, sources:d.live.sources.filter(x => x && typeof x === 'object').slice(0, 12).map(x => ({name:String(x.name||''), state:String(x.state||'')}))} : null;
+    const L = d.live && typeof d.live === 'object' && Array.isArray(d.live.sources) ? {on:!!d.live.on, sources:liveSources(d.live)} : null;
     LG = {list:list.sort((a,b) => b.err-a.err || b.n-a.n), units:units.sort((a,b) => b.lg.err-a.lg.err || b.lg.n-a.lg.n), err:+(d.levels || {}).ERROR || 0, warn:+(d.levels || {}).WARN || 0, matched:+d.matched || 0,
           unmatched:pairs(d.unmatched), source:String(d.source || ''), window:String(d.window || ''), at:String(d.generated || ''), live:L};
   }
@@ -2770,13 +2776,24 @@ function lgMethodBlock(m, u){
 }
 function selExits(){ const s = state.sel; if (!s || s.m == null) return []; return s.exits || (s.exits = responseExits(s.u, s.m).filter(x => x.code >= 400)); }
 /* 지도의 API 와 짝을 맺지 못한 비정상 요청(기록의 lost). 어느 API 인지 몰라 위의 건수에는 없다. 앱 로그의 것은 app 표시를 달아 함께 준다 */
+/* 지도와 맞추지 못한 주소('GET /a/b')를 화면에 적을 글로: 지도의 API 와 글자 그대로 같은 앞부분만 남기고 나머지 마디는 * 로 가린다. 무엇이 들었는지 모르기 때문이다 */
+let FRONT = {meta:null, set:null};
+function maskPath(text){
+  if (FRONT.meta !== META){ const set = new Set(); for (const u of UNITS) for (const m of u.m) if (m.route && m.route.includes(' ')){ let at = ''; for (const s of m.route.split(' ')[1].split('/').filter(Boolean)){ if (/[:*{]/.test(s)) break; at += '/' + s; set.add(at); } } FRONT = {meta:META, set}; }
+  const [verb, path = ''] = String(text).split(' '), segs = path.split('/').filter(Boolean); let at = '', n = 0; while (n < segs.length && FRONT.set.has(at + '/' + segs[n])) at += '/' + segs[n++];
+  return `${/^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|-)$/.test(verb) ? verb : '?'} ${at}${'/*'.repeat(segs.length - n) || (n ? '' : '/')}`;
+}
+/* 앱 로그에서 읽은 것이 접속 로그에 이미 있는 것과 같은 요청일 수 있는가: 같은 때의 기록이고, 같은 코드가 접속 로그에 그만큼 이상 있다. 그러면 접속 로그의 것(부른 앱을 안다)만 세고 그렇다고 알린다 */
+const covered = (c, n, raw) => { const k = String(c).replace(/^a/, ''), bare = /^[!?]/.test(k); return !/^ok$|~$/.test(k) && raw.reduce((a, [r, m]) => a + ((bare ? String(r).replace(/^\d+/, '') : String(r)) === k ? m : 0), 0) >= n; };
 function lostRows(d, codesOf, from){
-  const out = [];
+  const out = [], bare = p => p.replace(/^\S+ /, ''); let twice = 0;
   for (const [L, app] of [[d.lost, false], [d.app && d.app.lost, true]]) for (const r of L && Array.isArray(L.rows) ? L.rows : []){
-    const codes = codesOf(r.codes).filter(c => isBad(c[0], from)), k = kindsOf(codes, from), n = errSum(k); if (!n) continue;
-    out.push({codes, n, hard:n - k.req, soft:k.req, path:String(r.path || ''), by:SYS[r.by] ? r.by : null, sys:(Array.isArray(r.sys) ? r.sys : []).filter(id => SYS[id]), svc:Array.isArray(r.svc) ? r.svc.map(String) : [], same:!!r.same, app});
+    let codes = codesOf(r.codes).filter(c => isBad(c[0], from) || isUnk(c[0]));
+    if (app && L.over){ const here = out.filter(x => !x.app && (String(r.path || '').startsWith('- ') ? bare(x.path) === bare(r.path) : x.path === (r.path || ''))).flatMap(x => x.codes); codes = codes.filter(([c, n]) => { const dup = covered(c, n, here); if (dup) twice += n; return !dup; }); }
+    const k = kindsOf(codes, from), odd = codes.reduce((a, [c, n]) => a + (isUnk(c) ? n : 0), 0), n = errSum(k) + odd; if (!n) continue;
+    out.push({codes, n, hard:n - odd - k.req, odd, soft:k.req, path:String(r.path || ''), by:SYS[r.by] ? r.by : null, sys:(Array.isArray(r.sys) ? r.sys : []).filter(id => SYS[id]), svc:Array.isArray(r.svc) ? r.svc.map(String) : [], same:!!r.same, app});
   }
-  return out.sort((a, b) => b.hard - a.hard || b.n - a.n);
+  out.twice = twice; return out.sort((a, b) => b.hard - a.hard || b.n - a.n);
 }
 function applyRuntime(d){
   for (const u of UNITS){ u.rt = null; for (const m of u.m) m.rt = null; }
@@ -2793,7 +2810,7 @@ function applyRuntime(d){
       const raw = codesOf(r.codes), app = codesOf((r.app || {}).codes), base = tally(raw), n = base.n || tally(app).n; if (!n) continue;
       // 앱 로그의 실패는 접속 로그에 같은 무게의 오류가 없을 때만 오류 수로 센다. 있으면 같은 요청일 수 있어 나란히 적기만 한다
       const kinds = kindsOf(raw, from), ka = kindsOf(app, from), hard = kinds.none + kinds.srv + kinds.biz; if (!hard) for (const k of ['none', 'srv', 'biz']) kinds[k] = ka[k]; if (!kinds.req) kinds.req = ka.req;
-      const x = {u:u.i, mi, route:String(r.route || u.m[mi].n), n, bad:errSum(kinds), codes:[...raw, ...app.filter(c => !raw.length || isBad(c[0], from) || isUnk(c[0]) || isMiss(c[0]))], raw, app, appBy:r.app && r.app.by || null, ug:r.ug || null, kinds, p95:+r.p95 || 0, by:null}, bad = x.bad;
+      const x = {u:u.i, mi, route:String(r.route || u.m[mi].n), n, bad:errSum(kinds), codes:[...raw, ...app.filter(c => !raw.length || isBad(c[0], from) || isUnk(c[0]) || isMiss(c[0]))], raw, app, dup:r.app && r.app.over ? app.filter(([c, n]) => (isBad(c, from) || isUnk(c)) && covered(c, n, raw)) : [], appBy:r.app && r.app.by || null, ug:r.ug || null, kinds, p95:+r.p95 || 0, by:null}, bad = x.bad;
       if (r.by && typeof r.by === 'object'){          // 부르는 쪽별로 나눈 것. 지도에 없는 이름은 '가리지 못한 요청'에 합친다
         const per = new Map();
         for (const [who, cs] of Object.entries(r.by)){ const k = SYS[who] ? who : '', cur = per.get(k) || {}; for (const [c,k2] of codesOf(cs)) cur[c] = (cur[c] || 0) + k2; per.set(k, cur); }
@@ -2825,18 +2842,18 @@ function applyRuntime(d){
       const u = s.id != null ? byId.get(s.id) : null; let mi = u ? u.m.findIndex(m => m.route === s.route) : -1; if (u && mi < 0) mi = u.m.findIndex(m => m.n === s.m);
       const ok = u && mi >= 0;
       return {t:s.t != null && Number.isFinite(+s.t) ? +s.t : null, code:codeKey(String(s.code)) || 0, ms:s.ms != null && Number.isFinite(+s.ms) ? +s.ms : null, by:SYS[s.by] ? s.by : null, at:s.at ? String(s.at) : null,
-              u:ok ? u.i : null, mi:ok ? mi : null, label:String(ok ? (u.m[mi].route || s.route || u.m[mi].n) : (s.shape || s.route || ''))};
+              u:ok ? u.i : null, mi:ok ? mi : null, label:String(ok ? (u.m[mi].route || s.route || u.m[mi].n) : (s.shape ? maskPath(s.shape) : s.route || ''))};
     }) : null;
     RT = {from, kinds:list.reduce((a,x) => { for (const k of KIND_ORDER) a[k] += x.kinds[k]; return a; }, noKinds()), list:list.sort((a,b) => b.bad-a.bad || b.n-a.n), badUnits:badUnits.sort((a,b) => b.rt.bad-a.rt.bad), total:+d.total||0, matched:+d.matched||0,
           callers:d.callers && typeof d.callers === 'object' ? Object.entries(d.callers).map(([k,n]) => [SYS[k] ? SYS[k].name : '가리지 못함', +n || 0]) : null,
           steps:steps && steps.length ? steps : null, stepsTotal:+d.steps_total || 0, off:Array.isArray(d.off_hosts) ? d.off_hosts.filter(x => Array.isArray(x)).slice(0, 8) : [],
-          amb:d.ambiguous && +d.ambiguous.n > 0 ? {n:+d.ambiguous.n, ex:Array.isArray(d.ambiguous.ex) ? d.ambiguous.ex.slice(0, 5).map(String) : []} : null, inferred:+d.inferred || 0,
+          amb:d.ambiguous && +d.ambiguous.n > 0 ? {n:+d.ambiguous.n, ex:Array.isArray(d.ambiguous.ex) ? d.ambiguous.ex.slice(0, 5).map(x => { const [a, ...b] = String(x).split(' → '); return [maskPath(a), ...b].join(' → '); }) : []} : null, inferred:+d.inferred || 0,
           insts:RT_RAW && RT_RAW.instances && typeof RT_RAW.instances === 'object' ? Object.keys(RT_RAW.instances).filter(k => k !== '?' && k !== '*').length : 0,
           results:d.results && typeof d.results === 'object' && ['ok', 'fail', 'unknown', 'missing'].some(k => +d.results[k] > 0) ? {fail:+d.results.fail || 0, unknown:+d.results.unknown || 0, missing:list.reduce((a, x) => a + x.raw.reduce((b, [c, n]) => b + (isMiss(c) ? n : 0), 0), 0), ex:(Array.isArray(d.results.unknown_ex) ? d.results.unknown_ex : []).filter(Array.isArray).map(x => [String(x[0]), +x[1] || 0]), unsure:!!d.results.unsure} : null,
           app:d.app && typeof d.app === 'object' ? d.app : null, aside:(Array.isArray(d.aside) ? d.aside : []).map(a => { const u = byId.get(a.id); let mi = u ? u.m.findIndex(m => m.route === a.route) : -1; if (u && mi < 0) mi = u.m.findIndex(m => m.n === a.m); return u && mi >= 0 ? {...a, u:u.i, mi} : null; }).filter(Boolean),
           lost:lostRows(d, codesOf, from),
           source:String(d.source||''), window:String(d.window||''), at:String(d.generated||''),
-          live:d.live && typeof d.live === 'object' && Array.isArray(d.live.sources) ? {on:!!d.live.on, sources:d.live.sources.filter(x => x && typeof x === 'object').slice(0, 12).map(x => ({name:String(x.name||''), state:String(x.state||''), lines:+x.lines||0}))} : null};
+          live:d.live && typeof d.live === 'object' && Array.isArray(d.live.sources) ? {on:!!d.live.on, sources:liveSources(d.live)} : null};
   }
   if (state.cap){ capStop(); if (RT && RT.steps) state.cap.cur = null; else state.cap = null; computeFocus(); renderTrace(); }   // 기록이 바뀌면 따라가던 자리는 처음으로
   computeRows(); renderRuntime(); renderServices(); if (state.sel) renderInspector(); invalidate();
@@ -2848,6 +2865,12 @@ function liveDead(){
   const old = at => { const t = Date.parse(at); return Number.isFinite(t) && Date.now() - t > LIVE_STALE; };
   if (RT && RT.live && (!RT.live.on || old(RT.at))) return RT.live.on ? 'stop' : 'off';
   return RT && RT.live && LG && LG.live && LG.live.on && LG_RAW.results && old(LG.at) ? 'app' : '';
+}
+/* 실시간 원본 가운데 지금 끊겨 다시 잇는 중인 것. 그 원본의 기록에 나왔던 시스템(sys)을 모르면 어느 것이든 거기에 기댈 수 있다. 값만 읽는 원본은 상태에 쓰지 않는다 */
+const liveSources = L => L.sources.filter(x => x && typeof x === 'object').slice(0, 40).map(x => ({name:String(x.name || ''), state:String(x.state || ''), lines:+x.lines || 0, values:!!x.values, sys:Array.isArray(x.sys) ? x.sys.map(String) : []}));
+function liveCut(){
+  const all = new Map(); for (const L of [LG && LG.live, RT && RT.live]) if (L && L.on) for (const x of L.sources) all.set(x.name, x);
+  return [...all.values()].filter(x => x.state === 'retry' && !x.values);
 }
 const liveTick = () => { renderRuntime(); if (liveDead() !== SV.dead) renderServices(); };          // 새로 적힌 것이 없어도 멈췄는지는 다시 본다
 function liveLine(){
@@ -2872,7 +2895,7 @@ function renderRuntime(){
   el.innerHTML = `실측 응답 · ${esc(RT.source)} · ${esc(RT.window)}<br>${liveLine()}${lens ? `<span class="lens">인스턴스 · ${esc(instLabel(lens))} 만 보는 중</span><br>` : ''}요청 ${RT.matched.toLocaleString()}건 · ${bad ? `<b>비정상 ${bad.toLocaleString()}건 · ${nb}곳</b>` : RT.lost.length ? '맞춘 요청에는 비정상 없음' : '<span class="ok">비정상 없음</span>'}<br>${bad ? `<span class="kinds">${esc(kindText(RT.kinds))}</span><br>` : ''}`
     + (RT.results && (RT.results.unknown || RT.results.unsure) ? `<span style="color:#FFB454">모르는 결과 코드 ${RT.results.unknown.toLocaleString()}건${RT.results.ex.some(x => x[0] !== '*') ? ` (${esc(RT.results.ex.filter(x => x[0] !== '*').slice(0, 4).map(([k, n]) => `${k}×${n}`).join(' '))})` : ''} · 정상으로도 오류로도 세지 않음${RT.results.unsure ? '. 설정의 칸 이름을 확인하세요' : ''}</span><br>` : '')
     + (RT.app && RT.app.n ? `앱 로그의 결과 코드 ${RT.app.n.toLocaleString()}건 · 실패 ${RT.app.fail.toLocaleString()}건 (따로 셈)<br>` : '')
-    + (RT.lost.length ? `<span style="color:#FFB454" title="${esc(RT.lost.slice(0, 8).map(lostText).join('\n'))}">지도와 맞추지 못한 비정상 요청 ${RT.lost.reduce((a, x) => a + x.n, 0).toLocaleString()}건</span><br>` : '')
+    + (RT.lost.length ? `<span style="color:#FFB454" title="${esc(RT.lost.slice(0, 8).map(lostText).join('\n'))}">지도와 맞추지 못한 ${RT.lost.some(x => x.odd) ? '비정상 · 실패인지 모르는 요청' : '비정상 요청'} ${RT.lost.reduce((a, x) => a + x.n, 0).toLocaleString()}건</span><br>` : '')
     + (RT.callers ? `부르는 쪽 · ${RT.callers.slice(0,4).map(([k,n]) => `${esc(k)} ${n.toLocaleString()}`).join(' · ')}${RT.callers.length > 4 ? ' …' : ''}<br>` : '')
     + (RT.amb ? `<span style="color:#FFB454" title="${esc(RT.amb.ex.join('\n'))}">여러 API 에 똑같이 맞아 고르지 않은 요청 ${RT.amb.n.toLocaleString()}건</span><br>` : '') + (RT.inferred ? `추정한 앞 경로로 맞춘 요청 ${RT.inferred.toLocaleString()}건<br>` : '')
     + lg + tr + lgBtn + (lens ? `<button class="mini-act" data-act="inst-all" style="color:var(--trace);border-color:var(--trace)">전체 보기</button>` : '')
@@ -2991,7 +3014,7 @@ function narrowRuntime(d, keys, skip){          // 기록 전체에서 고른 �
     if (hit) routes.push({id:r.id, m:r.m, route:r.route, codes, by, ug, ...(p95 ? {p95} : {})});
   }
   const steps = Array.isArray(d.steps) ? d.steps.filter(s => keys.has(s.at)) : [], n = Object.values(callers).reduce((a,b) => a + b, 0);
-  const out = {...d, routes, total:n, matched:n, unmatched:[], off_hosts:[], steps_total:steps.length, lens_skip:skip};
+  const out = {...d, routes, total:n, matched:n, unmatched:[], ...(d.lost ? {lost:{...d.lost, rows:(d.lost.rows || []).filter(r => !r.at || r.at === '*' || keys.has(r.at))}} : {}), off_hosts:[], steps_total:steps.length, lens_skip:skip};
   delete out.callers; delete out.steps; delete out.ambiguous; delete out.inferred;      // 인스턴스마다 나눠 세지 않은 수다
   if (Object.keys(callers).some(k => k !== '?')) out.callers = callers;
   if (steps.length) out.steps = steps;
@@ -3010,10 +3033,10 @@ function withAppResults(d, lens){
     const why = lens ? 'lens' : t0 && r.bad_at && +r.bad_at < t0 ? 'old' : ''; if (why){ if (fail || odd) aside.push({id:r.id, m:r.m, route:r.route, n:fail, odd, why, at:+r.bad_at || 0}); continue; }
     if (t0 && !(fail || odd) && Array.isArray(R.span) && +R.span[1] < t0) continue;          // 옛 기록의 성공은 지금의 근거가 아니다
     info.n += +r.n || 0; info.fail += fail; if (d && (fail || odd) && !(t0 && r.bad_at)) info.undated = true;
-    const app = {codes:tag(r.codes), by:r.by ? Object.fromEntries(Object.entries(r.by).map(([w, cs]) => [w, tag(cs)])) : null}, i = at.get(key(r));
+    const app = {codes:tag(r.codes), by:r.by ? Object.fromEntries(Object.entries(r.by).map(([w, cs]) => [w, tag(cs)])) : null, over:!!(t0 && r.bad_at && +r.bad_at <= +d.span[1] + 60)}, i = at.get(key(r));
     if (i == null) routes.push({id:r.id, m:r.m, route:r.route, codes:{}, app}); else routes[i] = {...routes[i], app};
   }
-  if (R.lost && !lens && !(t0 && Array.isArray(R.span) && +R.span[1] < t0)) info.lost = R.lost; else if (R.lost) info.gone = +R.lost.n || 0;
+  if (R.lost && !lens && !(t0 && Array.isArray(R.span) && +R.span[1] < t0)) info.lost = {...R.lost, over:!!(t0 && R.lost.last && +R.lost.last <= +d.span[1] + 60)}; else if (R.lost) info.gone = +R.lost.n || 0;
   if (d) return {...d, routes, app:info, aside, results:d.results || (info.n ? {ok:0, fail:0, unknown:0, missing:0, ...R} : null)};
   return {generated:LG_RAW.generated, source:`${LG_RAW.source || ''} (앱 로그의 결과 코드)`, window:LG_RAW.window || '', abnormal_from:from, total:R.total, matched:R.matched, routes, results:R, app:info, ...(LG_RAW.live ? {live:LG_RAW.live} : {})};
 }

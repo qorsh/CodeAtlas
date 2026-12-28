@@ -165,29 +165,49 @@ class Results:
         return dict(method=verb if verb in VERBS else '', path=str(got['path']), code=int(st) if re.fullmatch(r'0|[1-5]\d{2}', st) else None, id=got.get('id') or '', rv=rv)
 
     # ── 가르기 ──
-    def judge(self, values, route, path, code=None, verb='', app=False):
-        """(규칙 번호, 'ok' · 'fail' · 'unknown' · 'missing', 값, 맞은 꼴). 이 요청에 쓸 규칙이 없으면 None."""
+    def judge(self, values, route, path, code=None, verb='', app=False, near=None):
+        """(규칙 번호, 'ok' · 'fail' · 'unknown' · 'missing', 값, 맞은 꼴). 이 요청에 쓸 규칙이 없으면 None.
+        near: 지도의 API 와 짝을 맺지 못한 요청이 닿았을 만한 시스템들을 묻는 함수. 시스템을 정해 둔 규칙은 그 시스템들이 모두 규칙 안에 있을 때만 쓰고,
+        그렇지 않으면 쓸 수 있는지 모른다. 그 규칙들로 보아 성공이 아닌 값은 버리지 않고 모르는 값으로 둔다."""
+        maybe = None
         for i, r in enumerate(self.rules):
-            if r['systems'] and (not route or route['sys'] not in r['systems']):
-                continue
+            loose = False
+            if r['systems'] and route:
+                if route['sys'] not in r['systems']:
+                    continue
+            elif r['systems']:
+                ids = near() if near else []
+                loose = not ids or not set(ids) <= r['systems']
             if r['paths'] and not (self.path_match(path, r['paths']) or route and self.path_match(route['route'].split(' ', 1)[-1], r['paths'])):
                 continue
             v = (values or [None] * len(self.rules))[i]
+            if loose:
+                st, pat = self.sort(r, v) if v is not None else ('ok', '')
+                maybe = maybe or (None if st == 'ok' else (i, 'unknown', v, pat))
+                continue
+            if maybe:
+                break                                     # 앞의 규칙이 맞는 것인지 모르므로 뒤의 규칙으로 정하지 않는다
             if v is None:
                 if code is not None and (code in NO_BODY or not 200 <= code < 300) or verb == 'HEAD':
                     return None                           # 본문이 없는 응답(204 · 304)과 다른 주소로 보내는 응답(302)에는 결과 코드가 없다
                 if not app and r['applog'] and not r['fields'] and not r['regex']:
                     continue                              # 앱 로그에서만 찾는 규칙이다. 접속 로그에 값이 없다고 알리지 않는다
                 return i, 'missing', '', ''
-            for st, pats in (('fail', r['failure']), ('ok', r['success'])):
-                if v in pats:
-                    return i, st, v, v
-            for st, pats in (('fail', r['failure']), ('ok', r['success'])):
-                hit = next((p for p in pats if '*' in p and fnmatch.fnmatchcase(v, p)), None)
-                if hit:
-                    return i, st, v, hit
-            return i, dict(failure='fail', success='ok', unknown='unknown')[r['others']], v, ''
-        return None
+            st, pat = self.sort(r, v)
+            return i, st, v, pat
+        return maybe
+
+    @staticmethod
+    def sort(r, v):
+        """규칙 하나로 값을 가른다: ('ok' · 'fail' · 'unknown', 맞은 꼴)."""
+        for st, pats in (('fail', r['failure']), ('ok', r['success'])):
+            if v in pats:
+                return st, v
+        for st, pats in (('fail', r['failure']), ('ok', r['success'])):
+            hit = next((p for p in pats if '*' in p and fnmatch.fnmatchcase(v, p)), None)
+            if hit:
+                return st, hit
+        return dict(failure='fail', success='ok', unknown='unknown')[r['others']], ''
 
     def shown(self, i, v, pat):
         """이 값을 그대로 적어도 되는가. 설정에 글자 그대로 적은 값이거나, 적은 꼴(E*)의 * 자리가 짧은 숫자뿐이고 그런 값의 가짓수가 많지 않을 때만."""
