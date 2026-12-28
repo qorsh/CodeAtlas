@@ -124,7 +124,7 @@ with tempfile.TemporaryDirectory() as ws:
     meta, units, http = load(ws)
     check('쇼핑 웹 → 주문 서버 (주로 부르는 서버로 판단)', 'GET /api/orders/{id}' in http.get(('web', 'order-service'), []) and ('web', 'booking-server') not in http, sorted(http))
     check('예약 웹 → 예약 서버 (주로 부르는 서버로 판단)', 'GET /api/orders/{order_id}' in http.get(('booking-web', 'booking-server'), []) and ('booking-web', 'order-service') not in http, sorted(http))
-    check('판단 근거가 실행 결과에 나온다', '주로 부르는 서버(추정) 2' in out, out[-500:])
+    check('판단 근거가 실행 결과에 나온다', '코드에 적힌 주소 1 · 주로 부르는 서버(추정) 1' in out, out[-1500:])      # 예약 웹은 주소를 골라 쓰는 호출에서 자기 서버의 주소를 알 수 있다
 
 def web(folder, name, body):
     os.makedirs(os.path.join(folder, name, 'src'))
@@ -162,16 +162,17 @@ export const a = () => axios.get('/aaa');
 export const b = () => axios.get('/bbb');
 export const c = () => axios.get('/ccc');
 """)
-    # 서버 주소는 적혀 있는데 호출 방식을 읽지 못하는 앱
-    os.makedirs(os.path.join(src, 'quiet-app', 'src', 'main', 'kotlin', 'quiet'))
-    open(os.path.join(src, 'quiet-app', 'build.gradle.kts'), 'w').write('')
-    open(os.path.join(src, 'quiet-app', 'src', 'main', 'kotlin', 'quiet', 'Net.kt'), 'w', encoding='utf-8').write(
-        'package quiet\n\nclass Net {\n    val base = "https://api.shop.example"\n    fun orders() = Request.Builder().url(base + path()).build()\n    fun path() = listOf("orders").joinToString("/")\n}\n')
+    # 서버 주소는 적혀 있는데 호출 방식을 읽지 못하는 앱(quiet) · 요청을 보내는 꼴은 알지만 주소를 읽지 못하는 앱(vague)
+    for name, call in (('quiet', 'Courier.dispatch(base, path())'), ('vague', 'Request.Builder().url(base + path()).build()')):
+        os.makedirs(os.path.join(src, f'{name}-app', 'src', 'main', 'kotlin', name))
+        open(os.path.join(src, f'{name}-app', 'build.gradle.kts'), 'w').write('')
+        open(os.path.join(src, f'{name}-app', 'src', 'main', 'kotlin', name, 'Net.kt'), 'w', encoding='utf-8').write(
+            'package %s\n\nclass Net {\n    val base = "https://api.shop.example"\n    fun orders() = %s\n    fun path() = listOf("orders").joinToString("/")\n}\n' % (name, call))
     cfg = os.path.join(ws, 'atlas.config.json')
     atlas(cfg, 'init', 'link-check-diag')
     atlas(cfg, 'add', os.path.join(REPO, 'fixtures', 'shop', 'order-service'))
     atlas(cfg, 'add', os.path.join(REPO, 'fixtures', 'shop', 'payment-service'))
-    for name in ('gw-web', 'short-web', 'lost-web', 'junk-web', 'quiet-app'):
+    for name in ('gw-web', 'short-web', 'lost-web', 'junk-web', 'quiet-app', 'vague-app'):
         atlas(cfg, 'add', os.path.join(src, name))
     out = atlas(cfg, 'sync')
     meta, units, http = load(ws)
@@ -184,6 +185,7 @@ export const c = () => axios.get('/ccc');
           and 'GET /v9/alpha/list' in by['lost-web']['call_ex'], by.get('lost-web'))
     check('무엇이든 받는 라우트에는 접두어를 붙여 맞추지 않는다', not any(a == 'junk-web' for a, _ in http) and not any(p['frm'] == 'junk-web' for p in diag['prefixes']), ([k for k in http if k[0] == 'junk-web'], diag['prefixes']))
     check('주소는 적혀 있는데 호출이 안 잡힌 앱을 알린다', by['quiet-app']['calls'] == 0 and by['quiet-app']['hosts'] == 1 and '호출 방식을 아직 읽지 못하는 것으로 보입니다' in out, (by.get('quiet-app'), out[-600:]))
+    check('요청을 보내는데 주소를 읽지 못한 호출은 개수와 자리를 알린다', by['vague-app']['calls'] == 0 and by['vague-app']['unread_calls'] == 1 and by['vague-app']['unread_ex'][0]['line'] == 5 and '읽지 못한 호출 1' in out, (by.get('vague-app'), out[-600:]))
     check('시스템별 집계가 맞다', by['order-service']['routes'] == 3 and by['gw-web']['linked'] == 3 and by['short-web']['linked'] == 3, by)
     check('실행 결과에 진단이 나온다', '연결 진단' in out and '어느 API 와도 경로가 맞지 않습니다' in out and '/gw 를 떼면' in out, out[-700:])
     full = atlas(cfg, 'diagnose')
@@ -815,8 +817,8 @@ with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as src:
 
     i = inst()
     check('등록하지 않은 주소도, 그 주소로 보낸 호출이 한 서버로만 갔으면 그 서버의 주소로 적는다(등록 전)',
-          list(i) == ['api.booking.example'] and i['api.booking.example'].get('loose') == 1 and i['api.booking.example']['sys'] == 'booking-server'
-          and i['api.booking.example']['said'] == ['booking-web', 'booking_app'], i)
+          sorted(i) == ['api.booking.example', 'dev-api.booking.example'] and all(x.get('loose') == 1 and x['sys'] == 'booking-server' for x in i.values())
+          and i['api.booking.example']['said'] == ['booking-web', 'booking_app'] and i['dev-api.booking.example']['said'] == ['booking-web'], i)      # 개발 · 운영 주소를 골라 쓰는 호출이면 두 주소 모두 그 서버의 것이다
     edit(cfg, lambda c: [y.update(hosts=['api.booking.example', 'dev-api.booking.example'], host_info={'api.booking.example': {'env': '운영'}, 'dev-api.booking.example': {'env': '개발', 'note': '사내망'}})
                          for y in c['systems'] if y['id'] == 'booking-server'])
     atlas(cfg, 'sync', '--no-fetch')

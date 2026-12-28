@@ -384,7 +384,8 @@ const KIND = {view:['VIEW','화면',0,'#8BEBFF'],page:['PAGE','웹 화면',0,'#8
   reducer:['STATE','상태·액션 허브',1,'#6FB6FF'],logic:['LOGIC','로직',2,'#6FB6FF'],service:['SERVICE','서비스',2,'#6FB6FF'],ext:['EXT','확장 파일',2,'#6FB6FF'],
   client:['NET','네트워크 클라이언트',3,'#FFD27A'],store:['STORE','저장소',3,'#C9A0FF'],protocol:['PROTO','인터페이스',3,'#9DB4D6'],
   model:['MODEL','데이터 모델',4,'#5E9FB8'],config:['CONFIG','설정·규칙',4,'#5E9FB8'],util:['UTIL','유틸',4,'#5E9FB8'],module:['MODULE','모듈 조립',5,'#5E9FB8'],
-  table:['TABLE','DB 테이블',0,'#D7A6FF'],enum:['ENUM','DB 열거형',1,'#9E86C9'],external:['SVC','외부·기기 서비스',0,'#5EEAD4'],infra:['INFRA','웹서버·WAS',0,'#C8D98A']};
+  table:['TABLE','DB 테이블',0,'#D7A6FF'],proc:['PROC','저장 프로시저',0,'#F0A6E0'],enum:['ENUM','DB 열거형',1,'#9E86C9'],external:['SVC','외부·기기 서비스',0,'#5EEAD4'],infra:['INFRA','웹서버·WAS',0,'#C8D98A']};
+const OPKO = ops => [...(ops || '')].map(o => ({r:'읽기', w:'쓰기', x:'실행'}[o] || o)).join('·');
 const INFRA = {web:'웹서버', was:'WAS', gw:'게이트웨이·L4'}, INFRAC = '#C8D98A', ENVS = ['', '운영', '검증', '개발', 'DR'];
 const EK = {use:{c:'#5AD7FF',ko:'코드 참조'},http:{c:'#FFD166',ko:'API 호출'},db:{c:'#D7A6FF',ko:'DB'},svc:{c:'#5EEAD4',ko:'외부·기기 서비스'},mirror:{c:'#E8F4FF',ko:'플랫폼 간 대응 구현'},msg:{c:'#FF9EC4',ko:'메시지·이벤트'}, nav:{c:'#9BE564',ko:'화면 전환'}};
 const egroup = k => k==='ext' ? 'use' : k==='rel' ? 'db' : k;
@@ -451,7 +452,8 @@ function prepare(recs){
   for (const u of UNITS){ if (u.decl==='external') u.kind = 'external'; if (u.decl==='infra') u.kind = 'infra'; if (!KIND[u.kind]) u.kind = 'logic'; u.m = u.m||[]; u.out = []; u.in = []; byId.set(u.id, u); for (const m of u.m) m.callers = []; }
   EDGES.forEach((e,i) => { e.i = i; e.g = egroup(e.k); UNITS[e.s].out.push(e); UNITS[e.t].in.push(e); });
   for (const u of UNITS) u.m.forEach((m,mi) => {
-    (m.c||[]).forEach(([t,tm]) => UNITS[t].m[tm] && UNITS[t].m[tm].callers.push([u.i,mi]));
+    if (m.cc){ m.maybe = new Set(m.cc.map(x => x[0] + ':' + x[1])); }          // 구현이 여럿인데 가르지 못한 호출
+    (m.c||[]).forEach(([t,tm]) => UNITS[t].m[tm] && UNITS[t].m[tm].callers.push(m.maybe && m.maybe.has(t + ':' + tm) ? [u.i,mi,0,1] : [u.i,mi]));
     (m.h||[]).forEach(([t,tm]) => UNITS[t].m[tm] && UNITS[t].m[tm].callers.push([u.i,mi,1]));
     for (const x of m.nav || []) if (UNITS[x[0]]) (UNITS[x[0]].navIn = UNITS[x[0]].navIn || []).push([u.i, mi, ...x.slice(1)]);      // 이 화면을 여는 메서드
   });
@@ -483,8 +485,8 @@ function prepare(recs){
   const via = new Map(SCALE === 1 ? (META.via || []).map(v => [v[0]+'|'+v[1], v[2].filter(id => SYS[id] && SYS[id].units.length)]) : []);
   /* 선의 숫자(w)는 서로 다른 것의 수다: API 선은 그 사이로 오가는 고유 API(메서드 + 경로) 수, DB 선은 테이블 수, 나머지는 유닛끼리의 선 수.
      유닛끼리의 선을 세면 한 인터페이스가 API 셋을 부를 때 1, 화면 넷이 같은 API 를 부를 때 4 가 되어 실제와 어긋난다. */
-  const trunk = (a, b, g, keys, hop) => { const k = a+'|'+b+'|'+g; let x = sa.get(k); if (!x){ x = {a:SYS[a],b:SYS[b],g,w:0,keys:new Set(),n:0}; sa.set(k,x); } for (const t of keys) x.keys.add(t); x.n += keys.length ? 1 : 0; x.tab = (x.tab || 0) + keys.filter(t => t.startsWith('tab ')).length; x.w = x.keys.size; if (hop) x.hop = true; };
-  const keysOf = e => e.g === 'mirror' && e.how === 'table' ? ['tab ' + e.s] : e.g === 'http' ? (e.routes && e.routes.length ? e.routes.map(r => UNITS[e.t].sys + ' ' + r) : ['#' + e.i]) : e.g === 'db' ? ['t' + e.t] : ['#' + e.i];
+  const trunk = (a, b, g, keys, hop) => { const k = a+'|'+b+'|'+g; let x = sa.get(k); if (!x){ x = {a:SYS[a],b:SYS[b],g,w:0,keys:new Set(),n:0}; sa.set(k,x); } for (const t of keys) x.keys.add(t); x.n += keys.length ? 1 : 0; x.tab = (x.tab || 0) + keys.filter(t => t.startsWith('tab ')).length; x.tabq = (x.tabq || 0) + keys.filter(t => t.startsWith('tab ?')).length; x.proc = (x.proc || 0) + keys.filter(t => t.startsWith('p')).length; x.w = x.keys.size; if (hop) x.hop = true; };
+  const keysOf = e => e.g === 'mirror' && e.how === 'table' ? [(e.guess ? 'tab ?' : 'tab ') + e.s] : e.g === 'http' ? (e.routes && e.routes.length ? e.routes.map(r => UNITS[e.t].sys + ' ' + r) : ['#' + e.i]) : e.g === 'db' ? [(UNITS[e.t].kind === 'proc' ? 'p' : 't') + e.t] : ['#' + e.i];
   for (const e of EDGES){
     const a = UNITS[e.s], b = UNITS[e.t];
     if (a.module !== b.module){ const k = a.module.idx+'|'+b.module.idx+'|'+e.g; let x = ma.get(k); if (!x){ x = {a:a.module,b:b.module,g:e.g,w:0,cross:a.sys!==b.sys}; ma.set(k,x); } x.w += 1; }
@@ -499,7 +501,7 @@ function prepare(recs){
 }
 
 /* 시스템 사이 선의 이름표: 무엇을 세었는지 함께 적는다 */
-function trunkLabel(e){ return e.g === 'http' ? `API ${e.w}개` : e.g === 'db' ? `DB 테이블 ${e.w}개` : e.g === 'mirror' && e.tab === e.n ? `같은 테이블 ${e.w}개` : `${EK[e.g].ko} ${e.w}`; }
+function trunkLabel(e){ return e.g === 'http' ? `API ${e.w}개` : e.g === 'db' ? (e.proc === e.n ? `저장 프로시저 ${e.w}개` : e.proc ? `DB ${e.w}개` : `DB 테이블 ${e.w}개`) : e.g === 'mirror' && e.tab === e.n ? `같은 테이블 ${e.w}개${e.tabq === e.n ? ' (추정)' : ''}` : `${EK[e.g].ko} ${e.w}`; }
 
 function packColumns(items, aspect, gx, gy){
   const total = items.reduce((s,i) => s+i.h+gy, 0); let best = null;
@@ -1438,11 +1440,12 @@ function unitCard(u, maxM, kw){
     if (m.d) s += ` // ${m.d.slice(0,130)}`;
     const ex = [];
     if (m.h) ex.push('API→ ' + m.h.map(([t,tm,lab]) => `${lab} (#${t} ${UNITS[t].name}.${UNITS[t].m[tm].n})`).join(', '));
-    if (m.c && m.c.length) ex.push('호출→ ' + m.c.slice(0,8).map(([t,tm]) => `#${t} ${UNITS[t].name}.${UNITS[t].m[tm].n}`).join(', '));
-    if (m.db) ex.push('DB→ ' + m.db.map(([t,op]) => `#${t} ${UNITS[t].name}(${op === 'w' ? '쓰기' : '읽기'})`).join(', '));
+    if (m.c && m.c.length) ex.push('호출→ ' + m.c.slice(0,8).map(([t,tm]) => `#${t} ${UNITS[t].name}.${UNITS[t].m[tm].n}${m.maybe && m.maybe.has(t + ':' + tm) ? '(구현 후보)' : ''}`).join(', '));
+    if (m.db) ex.push('DB→ ' + m.db.map(([t,op]) => `#${t} ${UNITS[t].name}(${OPKO(op)})`).join(', '));
     if (m.warn) ex.push('400 가능: ' + m.warn.map(w => `${w.route} 에 ${w.miss.join(', ')} 없이 보냄(서버 ${w.by.join(', ')} 이 필수로 봄)`).join('; '));
     if (m.send) ex.push('보내는 값→컬럼: ' + m.send.map(x => x.rows.map(([f, s, g, req, cols]) => `${s ? f : '-'}→${g ? f : '-'}${req ? '(필수)' : ''}${cols.length ? '→' + colsText(cols) : ''}`).join(', ')).join('; '));
     if (m.sql) ex.push('SQL: ' + m.sql.map(([id, f, l, tag, tabs]) => `${id.split('.').pop()} ${tag} ${tabs.map(([t, op]) => t + (op === 'w' ? '(쓰기)' : '(읽기)')).join(' ')}`).join(', '));
+    if (m.ur) ex.push('읽지 못한 호출: ' + m.ur.map(([l, c]) => `L${l} ${c}`).join(', '));
     if (m.lit) ex.push('문자열: ' + m.lit.slice(0,6).join(' | '));
     if (m.open) ex.push('분석 범위 안에 호출자 없음');
     if (m.lg && LG) ex.push('앱 로그: ' + lgText(m.lg) + (m.lg.ex.length ? ' · 예외 ' + lgEx(m.lg.ex, 3) : ''));
@@ -1745,14 +1748,16 @@ function renderNav(el){
 }
 /* 연결을 찾지 못한 시스템. 요청을 처리하는 곳(API)은 있는데 부르는 곳이 하나도 없는 서버는 화면이 직접 가리고,
    호출을 읽지 못한 앱은 분석기의 연결 진단(atlas-manifest.json 의 summary.findings)에서 가져온다. 지도에 주황 점선과 '연결을 찾지 못함'으로 표시한다. */
-const CUT_SHORT = {'no-callers':'API 를 부르는 곳이 없음', mismatch:'호출 경로가 어느 API 와도 안 맞음', maybe:'경로 문자열이 어느 API 와도 안 맞음', silent:'서버 호출을 읽지 못함'};
+const CUT_SHORT = {'no-callers':'API 를 부르는 곳이 없음', mismatch:'호출 경로가 어느 API 와도 안 맞음', maybe:'경로 문자열이 어느 API 와도 안 맞음', silent:'서버 호출을 읽지 못함', 'unread-calls':'주소를 읽지 못한 호출이 있음'};
+const diagOf = id => ((((MAN && MAN.summary) || {}).diag || {}).systems || []).find(x => x.id === id);
+const unreadOnly = id => { const x = diagOf(id); return !!x && x.unread_calls > 0 && !x.linked && !x.routes; };      // 일부만 못 읽은 시스템까지 '연결을 찾지 못함'으로 보이지 않게, 이어진 것이 하나도 없는 앱만
 function applyFindings(){
   for (const s of SYSL) s.cut = null;
   if (SCALE !== 1) return;
   const real = SYSL.filter(s => !s.base && !s.ext && !s.infra && s.id !== 'device' && s.id !== 'cloud');
   if (real.length >= 2) for (const s of real) if (s.routes >= 3 && s.open === s.routes)
     s.cut = {kind:'no-callers', short:CUT_SHORT['no-callers'], text:`${s.name}: API ${s.routes}개를 내주는데 부르는 곳을 하나도 찾지 못했습니다. 이 서버를 부르는 앱의 호출을 읽지 못했거나 그 앱이 지도에 없습니다.`};
-  for (const f of (MAN && MAN.summary && MAN.summary.findings) || []){ const s = SYS[f.id]; if (s && CUT_SHORT[f.kind] && !s.cut) s.cut = {kind:f.kind, short:CUT_SHORT[f.kind], text:f.text}; }
+  for (const f of (MAN && MAN.summary && MAN.summary.findings) || []){ const s = SYS[f.id]; if (s && CUT_SHORT[f.kind] && !s.cut && !(f.kind === 'unread-calls' && !unreadOnly(f.id))) s.cut = {kind:f.kind, short:CUT_SHORT[f.kind], text:f.text}; }
 }
 const cutSystems = () => SYSL.filter(s => s.cut);
 function showOpen(){        // 부르는 곳 없는 API 가 있는 유닛 목록
@@ -1766,18 +1771,19 @@ const pendingCount = () => SCALE === 1 ? UNITS.reduce((a,u) => a + (u.pend ? u.p
 function renderPending(){
   const el = $('#pendbox'); if (!el) return;
   const n = pendingCount(), off = SCALE === 1 && META.offmap ? META.offmap.length : 0, cuts = cutSystems().length;
-  const sum = (SCALE === 1 && MAN && MAN.summary) || {}, none = (sum.findings || []).some(f => f.kind === 'no-routes'), un = (sum.unread || []).filter(x => !x.weak).length, auto = (sum.auto || []).length;      // 서버 API 를 통째로 못 읽은 경우, 규칙이 없는 방식, 스스로 읽은 꼴
-  if (!n && !off && !cuts && !none && !un && !auto){ el.hidden = true; el.innerHTML = ''; return; }
+  const sum = (SCALE === 1 && MAN && MAN.summary) || {}, none = (sum.findings || []).some(f => f.kind === 'no-routes'), un = (sum.unread || []).filter(x => !x.weak).length, miss = ((sum.diag || {}).systems || []).reduce((a, x) => a + (x.unread_calls || 0), 0), auto = (sum.auto || []).length;      // 서버 API 를 통째로 못 읽은 경우, 규칙이 없는 방식, 스스로 읽은 꼴
+  if (!n && !off && !cuts && !none && !un && !auto && !miss){ el.hidden = true; el.innerHTML = ''; return; }
   el.innerHTML = (none ? `<b>서버 API 를 하나도 읽지 못했습니다</b><br>` : '') + (cuts ? `<b>연결을 찾지 못한 시스템 ${cuts}곳</b><br>` : '') + (un ? `<b>읽지 못한 꼴 ${un}가지</b> · 규칙으로 만들 수 있습니다<br>` : '')
+    + (miss ? `<b>읽지 못한 호출 ${miss}</b> · 선이 없는 요청입니다<br>` : '')
     + (auto ? `<span class="ok">스스로 읽은 꼴 ${auto}가지</span><br>` : '')
     + (n ? `<b>확인이 필요한 호출 ${n}</b><br>` : '') + (off ? `지도에 없는 주소로 가는 호출 ${off}곳<br>` : '')
-    + (cuts || none || un ? `<button class="mini-act" data-act="cuts" style="color:#FFB454;border-color:#FFB454">이유 보기</button>` : '')
+    + (cuts || none || un || miss ? `<button class="mini-act" data-act="cuts" style="color:#FFB454;border-color:#FFB454">이유 보기</button>` : '')
     + (n ? `<button class="mini-act" data-act="pending" style="color:#FFB454;border-color:#FFB454">목록 보기</button>` : '') + (API.ok ? `<button class="mini-act" data-act="cfg">설정</button>` : '');
   el.hidden = false;
 }
 function showPending(){
   const by = new Map();
-  for (const u of UNITS) for (const p of u.pend || []){ let x = by.get(u.i); if (!x){ x = {u:u.i, s:0, why:[], m:p.m}; by.set(u.i, x); } x.s++; x.why.push(`${p.call} → 후보: ${p.cands.map(c => SYS[c[0]] ? SYS[c[0]].name : c[0]).join(' · ')}`); }
+  for (const u of UNITS) for (const p of u.pend || []){ let x = by.get(u.i); if (!x){ x = {u:u.i, s:0, why:[], m:p.m}; by.set(u.i, x); } x.s++; x.why.push(`${p.call} → 후보: ${p.cands.map(c => SYS[c[0]] ? SYS[c[0]].name : c[0]).join(' · ')}${p.why === 'shared-host' ? ' (한 주소를 함께 씀)' : ''}`); }
   const list = [...by.values()]; if (!list.length) return;
   cancelAI(); state.trace = null; state.impact = null; state.sel = null; state.edge = null;
   state.hits = {q:'확인이 필요한 호출', kind:'연결 판단', note:'같은 경로가 여러 서버에 있어 어느 서버로 가는 호출인지 정하지 못했습니다. 틀린 선을 긋지 않고 남겨 둔 것이니, 유닛을 고르면 후보가 주황 점선으로 보입니다. 설정에서 부르는 서버를 정하면 다음 분석부터 이어집니다.', list:list.slice(0,80), units:new Set(list.map(x => x.u)), edges:new Set()};
@@ -1829,7 +1835,7 @@ function renderInspector(){
   for (const e of u.out) if (e.g !== 'use') cross.push([e, UNITS[e.t], '→']);
   for (const e of u.in) if (e.g !== 'use') cross.push([e, UNITS[e.s], '←']);
   const xr = cross.sort((a,b) => 'http db msg svc mirror'.indexOf(a[0].g) - 'http db msg svc mirror'.indexOf(b[0].g)).slice(0,14).map(([e,t,dir]) => {
-    const lab = e.g === 'http' ? 'API' : e.g === 'db' ? (e.k === 'rel' ? '관계' : 'DB ' + ({r:'읽기', w:'쓰기', rw:'읽기·쓰기'}[e.ops]||'')) : e.g === 'svc' ? '서비스' : e.g === 'msg' ? '메시지' : e.how === 'table' ? '같은 테이블' : '대응 구현';
+    const lab = e.g === 'http' ? 'API' : e.g === 'db' ? (e.k === 'rel' ? '관계' : 'DB ' + OPKO(e.ops)) : e.g === 'svc' ? '서비스' : e.g === 'msg' ? '메시지' : e.how === 'table' ? (e.guess ? '같은 테이블(추정)' : '같은 테이블') : '대응 구현';
     return `<button class="xrow" data-u="${t.i}" style="--c:${EK[e.g].c}"><span class="k">${lab}</span><span class="n">${dir} ${esc(SYS[t.sys].name)} · ${esc(t.name)}${e.routes ? `<span class="r">${e.routes.slice(0,4).map(esc).join('<br>')}${e.routes.length > 4 ? ` 외 ${e.routes.length-4}` : ''}</span>` : ''}</span></button>`; }).join('');
   const auto = `${K[1]}. ${inUse.length ? `${inUse.length}곳에서 사용하고 ` : ''}${outUse.length ? `${outUse.length}곳에 의존합니다.` : '다른 유닛에 의존하지 않습니다.'}`;
   const sm = state.sel.m, an = AI.notes[u.id], busy = AI.noteBusy === u.i;
@@ -1928,18 +1934,21 @@ function dataBlocks(u, m){
     for (const [fd, tab, col, op, via, sid, guess] of f.cols) (cols[fd] = cols[fd] || []).push([tab, col + (via ? ` ← ${via}` : '') + (guess ? ' (이름만 같음)' : ''), op]);
     out.push(`<div><h3>받는 값 → 컬럼 <em>${f.how === 'body' ? '본문' : f.how === 'model' ? '쿼리 · 폼' : '요청 인자'}${f.t ? ' · ' + esc(f.t) : ''}</em></h3><table class="ftab"><tr><th>필드</th><th>필수 검사</th><th>컬럼</th></tr>${f.f.filter(x => req.has(x) || cols[x]).map(x => `<tr><td>${brk(x)}</td><td>${req.has(x) ? `<b>${brk(req.get(x)[1])}</b>${req.get(x)[2] ? ' L' + req.get(x)[2] : ''}` : ''}</td><td>${cols[x] ? brk(colsText(cols[x])) : '—'}</td></tr>`).join('')}</table>${f.f.some(x => !req.has(x) && !cols[x]) ? `<p class="note">컬럼에 닿지 않는 필드 ${f.f.filter(x => !req.has(x) && !cols[x]).length}개: ${f.f.filter(x => !req.has(x) && !cols[x]).slice(0, 12).map(esc).join(', ')}</p>` : ''}${f.srv.length ? `<p class="note">서버가 채우는 필드: ${f.srv.map(esc).join(', ')}</p>` : ''}</div>`); }
   if (m.risk) out.push(`<div><h3 style="color:${RED}">필수 값 없이 부르는 곳 <em>400 가능</em></h3><div class="xlink">${m.risk.map(([cu, cmi, miss]) => `<button class="xrow" data-u="${cu}" data-um="${cmi}" style="--c:${RED}"><span class="k">400 가능</span><span class="n">${esc(UNITS[cu].name)}.${esc(UNITS[cu].m[cmi].n)}<span class="r">${esc(SYS[UNITS[cu].sys].name)} · 빠진 값 ${miss.map(esc).join(', ')}</span></span></button>`).join('')}</div></div>`);
-  if (m.sql) out.push(`<div><h3>SQL 문장 <em>매퍼 · 컬럼 ↔ 필드</em></h3>${m.sql.map(([id, file, line, tag, tabs, cols]) => `<p class="path">${esc(id.split('.').slice(-2).join('.'))} · ${esc(tag)} · ${tabs.map(([t, op]) => esc(t) + ' ' + FOP[op]).join(', ')}${API.ok && u.file ? `<button class="mini-act open-src" data-act="open-src" data-ou="${u.i}" data-line="${line}" data-file="${esc(file)}" title="${OPEN_TIP}">L${line} 열기</button>` : ''}</p>${cols.length ? `<table class="ftab sqlt"><tr><th>컬럼</th><th>필드</th><th></th></tr>${cols.map(([c, f, op, t]) => `<tr><td>${brk(c ? (t ? t + '.' : '') + c : '(식)')}</td><td>${brk(f || '(식)')}</td><td>${FOP[op] || ''}</td></tr>`).join('')}</table>` : ''}`).join('')}</div>`);
+  if (m.sql) out.push(`<div><h3>SQL 문장 <em>매퍼 · 컬럼 ↔ 필드</em></h3>${m.sql.map(([id, file, line, tag, tabs, cols]) => `<p class="path">${esc(id.split('.').slice(-2).join('.'))} · ${esc(tag)} · ${tag === 'call' ? '저장 프로시저 실행' : ''}${tabs.map(([t, op]) => esc(t) + ' ' + FOP[op]).join(', ')}${API.ok && u.file ? `<button class="mini-act open-src" data-act="open-src" data-ou="${u.i}" data-line="${line}" data-file="${esc(file)}" title="${OPEN_TIP}">L${line} 열기</button>` : ''}</p>${cols.length ? `<table class="ftab sqlt"><tr><th>컬럼</th><th>필드</th><th></th></tr>${cols.map(([c, f, op, t]) => `<tr><td>${brk(c ? (t ? t + '.' : '') + c : '(식)')}</td><td>${brk(f || '(식)')}</td><td>${FOP[op] || ''}</td></tr>`).join('')}</table>` : ''}`).join('')}</div>`);
   return out.join('');
 }
 const NAVK = {show:'show', push:'push', modal:'modal', presentation:'present', presentModally:'present', showDetail:'show detail', popoverPresentation:'popover', embed:'안에 넣기', open:'화면 만들어 열기'};
 const navRow = (t, tm, lab, id, k, f) => `<button class="xrow" data-u="${t}"${tm != null ? ` data-um="${tm}"` : ''} style="--c:${EK.nav.c}"><span class="k">${lab}</span><span class="n">${esc(UNITS[t].name)}${tm != null ? '.' + esc(UNITS[t].m[tm].n) : ''}<span class="r">${[id, NAVK[k] || k, f].filter(Boolean).map(esc).join(' · ')}</span></span></button>`;
+const UNREADW = {value:'주소를 실행할 때 정해지는 값에서 받습니다', caller:'주소를 넘겨받는 함수인데 부르는 곳을 찾지 못했습니다', deep:'함수를 너무 여러 겹 거칩니다'};
+const GUESSW = {affinity:'같은 경로가 다른 서버에도 있어, 이 시스템의 다른 호출이 몰리는 서버로 골랐습니다.', 'one-word':'경로가 한 조각뿐이고(/main 같은 흔한 이름), 이 시스템이 그 서버를 부른다는 다른 근거를 찾지 못했습니다.',
+  elsewhere:'이 주소는 다른 서버의 것으로 등록돼 있는데, 그 서버에는 이 경로가 없고 이쪽에는 있습니다. 한 주소를 여러 서비스가 함께 쓰는 것으로 보았습니다. 두 서버의 주소와 앞 경로를 설정에 적으면 정해집니다.', 'prefix-guess':'앞 경로를 떼거나 붙여 맞췄는데, 같은 경로가 여러 클래스에 있어 그중 하나를 골랐습니다.'};
 function memberDetail(u, m){
-  const ref = ([t,tm]) => `<button class="chip" data-u="${t}" data-um="${tm}"><i style="--c:${KIND[UNITS[t].kind][3]}"></i><span>${esc(UNITS[t].name)}.${esc(UNITS[t].m[tm].n)}</span>${UNITS[t].sys !== u.sys ? `<small>${esc(SYS[UNITS[t].sys].name)}</small>` : ''}</button>`;
-  const calls = (m.c||[]).map(ref).join(''), http = (m.h||[]).map(([t,tm,lab]) => `<button class="xrow" data-u="${t}" data-um="${tm}" style="--c:${EK.http.c}"><span class="k">API</span><span class="n">→ ${esc(lab)}<span class="r">${esc(SYS[UNITS[t].sys].name)} · ${esc(UNITS[t].name)}.${esc(UNITS[t].m[tm].n)}</span></span></button>`).join('');
-  const db = (m.db||[]).map(([t,op]) => `<button class="chip" data-u="${t}"><i style="--c:${EK.db.c}"></i><span>${esc(UNITS[t].name)}</span><small>${op === 'w' ? '쓰기' : '읽기'}</small></button>`).join('');
+  const ref = ([t,tm,,cand]) => `<button class="chip"${cand ? ' title="구현이 여럿인데 무엇을 주입하는지 코드로 가르지 못했습니다. 실제로는 후보 가운데 하나입니다."' : ''} data-u="${t}" data-um="${tm}"><i style="--c:${KIND[UNITS[t].kind][3]}"></i><span>${esc(UNITS[t].name)}.${esc(UNITS[t].m[tm].n)}</span>${UNITS[t].sys !== u.sys ? `<small>${esc(SYS[UNITS[t].sys].name)}</small>` : ''}${cand ? '<small style="color:#FFB454">후보</small>' : ''}</button>`;
+  const calls = (m.c||[]).map(([t,tm]) => ref([t, tm, 0, m.maybe && m.maybe.has(t + ':' + tm)])).join(''), http = (m.h||[]).map(([t,tm,lab]) => `<button class="xrow" data-u="${t}" data-um="${tm}" style="--c:${EK.http.c}"><span class="k">API</span><span class="n">→ ${esc(lab)}<span class="r">${esc(SYS[UNITS[t].sys].name)} · ${esc(UNITS[t].name)}.${esc(UNITS[t].m[tm].n)}</span></span></button>`).join('');
+  const db = (m.db||[]).map(([t,op]) => `<button class="chip" data-u="${t}"><i style="--c:${EK.db.c}"></i><span>${esc(UNITS[t].name)}</span><small>${OPKO(op)}</small></button>`).join('');
   const callers = m.callers.map(ref).join('');
   const ex = responseExits(u.i, u.m.indexOf(m));
-  const exits = ex.length ? `<div><h3>내려주는 응답 코드 <em>코드에서 찾은 자리 · 부르는 메서드 포함</em></h3><div class="xlink">${mergeExits(ex).slice(0,14).map(x => { const t = UNITS[x.u]; return `<button class="xrow" data-u="${x.u}" data-um="${x.mi}" style="--c:${x.code >= 400 ? RED : OKC}"><span class="k">${x.code}${x.guess ? '?' : ''}</span><span class="n">${brk(t.name)}.${brk(t.m[x.mi].n)} · ${x.lines.length > 1 ? x.lines.length + '곳 ' : ''}${x.lines.slice(0,6).map(l => 'L' + l).join(' · ')}${x.lines.length > 6 ? ' …' : ''}${x.via ? ` · ${esc(x.via)} 경유` : ''}${x.msg ? `<span class="r">${esc(x.msg)}</span>` : ''}${x.guess ? `<span class="r">예외 이름으로 어림한 코드</span>` : ''}</span></button>`; }).join('')}</div></div>` : '';
+  const exits = ex.length ? `<div><h3>내려주는 응답 코드 <em>코드에서 찾은 자리 · 부르는 메서드 포함</em></h3><div class="xlink">${mergeExits(ex).slice(0,14).map(x => { const t = UNITS[x.u]; return `<button class="xrow" data-u="${x.u}" data-um="${x.mi}" style="--c:${x.code >= 400 ? RED : OKC}"><span class="k">${x.code}${x.guess ? '?' : ''}</span><span class="n">${brk(t.name)}.${brk(t.m[x.mi].n)} · ${x.lines.length > 1 ? x.lines.length + '곳 ' : ''}${x.lines.slice(0,6).map(l => 'L' + l).join(' · ')}${x.lines.length > 6 ? ' …' : ''}${x.via ? ` · ${esc(x.via)} 경유` : ''}${x.msg ? `<span class="r">${esc(x.msg)}</span>` : ''}${x.guess ? `<span class="r">예외 이름으로 어림한 코드</span>` : ''}${x.cand ? `<span class="r">구현 후보 가운데 하나에서</span>` : ''}</span></button>`; }).join('')}</div></div>` : '';
   const rtm = m.rt && RT ? `<div><h3>실측 응답 <em>${esc(RT.window)} · 요청 ${m.rt.n.toLocaleString()}건</em></h3><div class="codes">${codeChips(m.rt.codes, RT.from)}${m.rt.p95 ? `<span class="code">p95 ${m.rt.p95}ms</span>` : ''}</div>${m.rt.by ? `<div class="xlink" style="margin-top:6px">${m.rt.by.map(b => {
       const s = b.who ? SYS[b.who] : null, inCode = !s || u.in.some(e => e.g === 'http' && e.routes && e.routes.includes(m.rt.route) && UNITS[e.s].sys === b.who);
       return `<${s ? `button data-sys="${esc(s.id)}"` : 'div'} class="xrow srow" style="--c:${s ? s.color : '#A9B7C6'}"><span class="k">부른 쪽</span><span class="n">${s ? esc(s.name) : '가리지 못한 요청'}${inCode ? '' : `<span class="r">코드에서는 이 호출을 찾지 못했습니다</span>`}<span class="r codes">${codeChips(b.codes, RT.from)}</span></span></${s ? 'button' : 'div'}>`; }).join('')}</div>` : ''}${m.rt.at ? `<div class="xlink" style="margin-top:6px">${m.rt.at.map(a => `<div class="xrow" style="--c:${a.bad ? RED : OKC}"><span class="k">받은 주소</span><span class="n">${esc(instLabel(a))}<span class="r codes">${codeChips(a.codes, RT.from)}${a.p95 ? `<span class="code">p95 ${a.p95}ms</span>` : ''}</span></span></div>`).join('')}</div>` : ''}</div>` : '';
@@ -1949,13 +1958,14 @@ function memberDetail(u, m){
     ${m.nav ? `<div><h3>여는 화면 <em>화면 전환</em></h3><div class="xlink">${m.nav.map(([t, id, k, f]) => navRow(t, null, '여는 화면', id, k, f)).join('')}</div></div>` : ''}
     ${m.open ? `<p class="note">분석 범위 안에는 이 API를 부르는 곳이 없습니다(열린 접점). 브라우저나 아직 분석하지 않은 다른 시스템이 호출자일 수 있고, 그 저장소를 분석하면 여기에 이어집니다.</p>` : ''}
     ${http ? `<div class="xlink">${http}</div>` : ''}
+    ${m.ur ? `<div><h3 style="color:#FFB454">읽지 못한 호출 <em>요청을 보내지만 주소를 모름</em></h3><p class="note">${m.ur.map(([l, c, w]) => `L${l} ${esc(c)}(…) · ${UNREADW[w] || ''}`).join('<br>')}<br>이 호출은 지도에 선이 없습니다.</p></div>` : ''}
     ${dataBlocks(u, m)}
     ${callers ? `<div><h3>이 메서드를 부르는 곳</h3><div class="chips">${callers}</div></div>` : ''}
     ${calls ? `<div><h3>이 메서드가 부르는 곳</h3><div class="chips">${calls}</div></div>` : ''}
-    ${db ? `<div><h3>건드리는 테이블</h3><div class="chips">${db}</div></div>` : ''}
+    ${db ? `<div><h3>${(m.db||[]).every(([t]) => UNITS[t].kind === 'proc') ? '부르는 저장 프로시저' : (m.db||[]).some(([t]) => UNITS[t].kind === 'proc') ? '건드리는 테이블 · 프로시저' : '건드리는 테이블'}</h3><div class="chips">${db}</div></div>` : ''}
     ${rtm}${lgMethodBlock(m, u)}${valsBlock(u.i, u.m.indexOf(m))}${trendBlock(u.i, u.m.indexOf(m))}${chgBlock(u.i, u.m.indexOf(m))}${exits}
     ${m.route || m.rt || m.lg ? `<div><div class="acts"><button class="mini-act" style="margin-left:0" data-act="handoff">${state.sel && state.sel.handoff ? '전달용 글 닫기' : '전달용 글'}</button>${state.sel && state.sel.handoff ? `<button class="mini-act" style="margin-left:6px" data-act="copy-pre">복사</button>` : ''}</div>${state.sel && state.sel.handoff ? `<pre class="copyable">${esc(handoffText(u, u.m.indexOf(m)))}</pre>` : ''}</div>` : ''}
-    ${m.k === 'inst' ? `<p class="note">이 주소로 가는 호출은 뒤에 있는 서버로 이어집니다.</p>` : m.k === 'field' && u.kind === 'table' ? '' : !http && !callers && !calls && !db && !m.open && !exits && !m.sql && !m.send && !m.flow && !m.warn && !m.ui && !m.nav ? `<p class="note">정적 분석으로 잡힌 호출 관계가 없습니다.</p>` : ''}</div>`;
+    ${m.k === 'inst' ? `<p class="note">이 주소로 가는 호출은 뒤에 있는 서버로 이어집니다.</p>` : m.k === 'field' && u.kind === 'table' ? '' : !http && !callers && !calls && !db && !m.open && !exits && !m.sql && !m.send && !m.flow && !m.warn && !m.ui && !m.nav && !m.ur ? `<p class="note">정적 분석으로 잡힌 호출 관계가 없습니다.</p>` : ''}</div>`;
 }
 function selectUnit(ui, mi=null, fly=false){
   if (state.sel && state.sel.u !== ui && !NAV.back){ NAV.hist.push([state.sel.u, state.sel.m]); if (NAV.hist.length > 60) NAV.hist.shift(); }
@@ -2029,23 +2039,23 @@ function selectEdge(e){ state.edge = e.i; state.sel = null; state.impact = null;
 function edgePanel(e){
   const a = UNITS[e.s], b = UNITS[e.t], rows = [];
   a.m.forEach((m,mi) => {
-    (m.c||[]).forEach(([t,tm]) => { if (t === b.i) rows.push([mi, tm, '호출']); });
+    (m.c||[]).forEach(([t,tm]) => { if (t === b.i) rows.push([mi, tm, m.maybe && m.maybe.has(t + ':' + tm) ? '호출 후보' : '호출']); });
     (m.h||[]).forEach(([t,tm,lab]) => { if (t === b.i) rows.push([mi, tm, lab]); });
-    (m.db||[]).forEach(([t,op]) => { if (t === b.i) rows.push([mi, null, op === 'w' ? '쓰기' : '읽기']); });
+    (m.db||[]).forEach(([t,op]) => { if (t === b.i) rows.push([mi, null, OPKO(op)]); });
     if (e.g === 'nav') (m.nav||[]).forEach(([t,id]) => { if (t === b.i) rows.push([mi, null, id]); });
   });
   const kind = e.k === 'ext' ? '확장 파일 (같은 타입의 일부)' : e.k === 'rel' ? '테이블 관계' : EK[e.g].ko;
   const end = (u, lab) => `<button class="xrow" data-u="${u.i}" style="--c:${SYS[u.sys].color}"><span class="k">${lab}</span><span class="n">${esc(u.name)}<span class="r">${esc(SYS[u.sys].name)} · ${esc(u.mod)}</span></span></button>`;
-  const none = e.g === 'mirror' && e.how === 'table' ? `두 시스템의 SQL 에 같은 이름으로 나오는 테이블입니다. 같은 DB 에 붙어 있다면 한 테이블이므로, 한쪽이 쓴 값을 다른 쪽이 읽고 컬럼을 바꾸면 양쪽이 함께 영향을 받습니다. 코드만으로는 같은 DB 인지 알 수 없어 합치지 않고 이어 두었습니다(컬럼 목록은 시스템마다 그 SQL 에 나온 것입니다).` : e.g === 'mirror' ? `코드에서 서로 부르는 관계가 아니라, 같은 규칙을 두 플랫폼에 각각 구현한 대응 관계입니다(${e.how === 'doc' ? '코드 주석에 명시됨' : '이름이 같음'}). 한쪽을 고치면 다른 쪽도 확인해야 합니다.` : e.g === 'nav' ? '코드를 거치지 않고 스토리보드에서 단추나 셀에 바로 이은 화면 전환입니다.' : e.g === 'svc' ? '이 유닛이 해당 외부·기기 서비스의 API를 사용합니다.' : '타입이나 프로퍼티로 참조하고 있고, 메서드 호출로는 잡히지 않았습니다.';
+  const none = e.g === 'mirror' && e.how === 'table' ? `두 시스템의 SQL 에 같은 이름으로 나오는 테이블입니다. 같은 DB 에 붙어 있다면 한 테이블이므로, 한쪽이 쓴 값을 다른 쪽이 읽고 컬럼을 바꾸면 양쪽이 함께 영향을 받습니다. ${e.guess ? '접속 설정만으로는 같은 DB 인지 알 수 없어 추정으로 이었습니다. 설정의 시스템에 database 이름을 적으면 정해집니다' : '두 시스템의 접속 설정이 같은 DB 를 가리킵니다'}(컬럼 목록은 시스템마다 그 SQL 에 나온 것입니다).` : e.g === 'mirror' ? `코드에서 서로 부르는 관계가 아니라, 같은 규칙을 두 플랫폼에 각각 구현한 대응 관계입니다(${e.how === 'doc' ? '코드 주석에 명시됨' : '이름이 같음'}). 한쪽을 고치면 다른 쪽도 확인해야 합니다.` : e.g === 'nav' ? '코드를 거치지 않고 스토리보드에서 단추나 셀에 바로 이은 화면 전환입니다.' : e.g === 'svc' ? '이 유닛이 해당 외부·기기 서비스의 API를 사용합니다.' : '타입이나 프로퍼티로 참조하고 있고, 메서드 호출로는 잡히지 않았습니다.';
   return `<div class="side-head"${state.min ? ' data-act="min-insp"' : ''}><div><span class="crumb" style="color:${EK[e.g].c}">연결 · ${esc(kind)}</span><h2>${esc(a.name)} → ${esc(b.name)}</h2></div>${minBtn()}<button class="x" data-act="close-insp" aria-label="연결 정보 닫기">닫기</button></div>
   <div class="side-body">
     <section><h3>양쪽 끝 <em>누르면 그쪽으로 이동</em></h3><div class="xlink">${end(a, '출발')}${end(b, '도착')}</div></section>
     ${e.routes ? `<section><h3>API</h3><p class="path">${e.routes.map(esc).join('<br>')}</p></section>` : ''}
     ${e.rt && RT ? `<section><h3>실측 <em>${esc(RT.source)} · ${esc(RT.window)}</em></h3><p>이 연결로 온 요청 ${e.rt.n.toLocaleString()}건${e.rt.bad ? ` · <b style="color:${RED}">비정상 ${e.rt.bad.toLocaleString()}건</b>` : ''}</p>${e.rt.split ? '' : `<p class="note">누가 보냈는지 가리지 못한 기록이라, 이 API 로 온 요청 전체를 적었습니다.</p>`}</section>` : ''}
     ${e.via ? `<section><h3>거치는 곳 <em>서버 구성</em></h3><div class="xlink">${e.via.map(id => SYS[id] ? `<button class="xrow srow" data-sys="${esc(id)}" style="--c:${SYS[id].color}"><span class="k">${esc(({web:'웹서버', was:'WAS', gw:'게이트'})[SYS[id].infra] || '경유')}</span><span class="n">${esc(SYS[id].name)}<span class="r">${esc(SYS[id].sub || '')}</span></span></button>` : '').join('')}</div></section>` : ''}
-    ${e.guess ? `<section><p class="note">추정한 연결입니다. 같은 경로가 다른 서버에도 있어, 이 시스템의 다른 호출이 몰리는 서버로 골랐습니다.</p></section>` : ''}
+    ${e.guess ? `<section><p class="note">추정한 연결입니다. ${e.g === 'http' ? GUESSW[e.why] || GUESSW.affinity : e.g === 'mirror' ? '같은 이름의 테이블이지만 같은 DB 인지는 확인하지 못했습니다.' : '구현이 여럿이라 이쪽은 후보 가운데 하나입니다.'}</p></section>` : ''}
     ${e.keys ? `<section><h3>토픽·이벤트 이름</h3><p class="path">${e.keys.map(esc).join('<br>')}</p></section>` : ''}
-    ${e.ops ? `<section><h3>DB 접근</h3><p>${{r:'읽기', w:'쓰기', rw:'읽기와 쓰기'}[e.ops] || ''}</p></section>` : ''}
+    ${e.ops ? `<section><h3>DB 접근</h3><p>${OPKO(e.ops)}</p></section>` : ''}
     <section><h3>메서드 단위 연결 <em>${rows.length}</em></h3>${rows.length ? `<div class="mlist">${rows.slice(0,40).map(([mi,tm,lab]) => `<button class="mrow" data-u="${a.i}" data-um="${mi}"><span class="dot" style="background:${EK[e.g].c}"></span><span class="n">${esc(a.m[mi].n)} → ${tm != null && b.m[tm] ? esc(b.m[tm].n) : esc(b.name)}</span><span class="l">${esc(lab)}</span></button>`).join('')}</div>` : `<p class="note">${none}</p>`}</section>
     ${e.by && e.by.length ? `<section><h3>근거 <em>이 연결을 만든 규칙</em></h3><p class="path">${e.by.map(esc).join('<br>')}</p></section>` : ''}
     <section class="acts"><button class="act" data-act="edge-fit">양쪽을 한 화면에 보기</button></section>
@@ -2213,12 +2223,12 @@ function renderConfig(){
   // 연결 진단: 시스템마다 내주는 API 와 부르는 호출이 얼마나 읽히고 이어졌는지. 선이 없을 때 어느 쪽이 빠졌는지 가린다
   const dg = st.summary.diag, finds = st.findings || [], probs = finds.filter(f => f.kind !== 'prefix'), flagged = new Set(probs.map(f => f.id));
   const showEx = probs.some(f => f.kind === 'mismatch' || f.kind === 'maybe');
-  const dsum = dg ? dg.systems.reduce((a, x) => { a.r += x.routes; a.c += x.calls; a.l += x.linked; return a; }, {r:0, c:0, l:0}) : null;
+  const dsum = dg ? dg.systems.reduce((a, x) => { a.r += x.routes; a.c += x.calls; a.l += x.linked; a.u += x.unread_calls || 0; return a; }, {r:0, c:0, l:0, u:0}) : null;
   const drows = dg && probs.length ? dg.systems.filter(x => x.routes || x.calls || flagged.has(x.id)).map(x => `<div class="crow"><span class="nm">${esc(sysName(x.id))}<small>${[x.routes ? `내주는 API ${x.routes}` : '',
-      x.calls ? `부르는 호출 ${x.calls} 중 이어진 것 ${x.linked}${x.pending ? ` · 확인 필요 ${x.pending}` : ''}${x.external ? ` · 레거시 ${x.external}` : ''}${x.unmatched ? ` · 못 이은 것 ${x.unmatched}` : ''}` : ''].filter(Boolean).join(' · ') || '내주는 API 도, 부르는 호출도 없음'}</small>${x.routes && showEx ? `<small>API 예: ${x.route_ex.map(esc).join(' · ')}</small>` : ''}${x.unmatched && flagged.has(x.id) ? `<small style="color:#FFB454">못 이은 호출 예: ${x.call_ex.map(esc).join(' · ')}</small>` : ''}${x.maybe && flagged.has(x.id) && !x.linked ? `<small style="color:#FFB454">경로로 보이는 문자열 ${x.maybe}개 · 예: ${(x.maybe_ex || []).map(esc).join(' · ')}</small>` : ''}</span></div>`).join('') : '';
+      x.calls ? `부르는 호출 ${x.calls} 중 이어진 것 ${x.linked}${x.pending ? ` · 확인 필요 ${x.pending}` : ''}${x.external ? ` · 레거시 ${x.external}` : ''}${x.unmatched ? ` · 못 이은 것 ${x.unmatched}` : ''}` : '', x.unread_calls ? `읽지 못한 호출 ${x.unread_calls}` : ''].filter(Boolean).join(' · ') || '내주는 API 도, 부르는 호출도 없음'}</small>${x.routes && showEx ? `<small>API 예: ${x.route_ex.map(esc).join(' · ')}</small>` : ''}${x.unmatched && flagged.has(x.id) ? `<small style="color:#FFB454">못 이은 호출 예: ${x.call_ex.map(esc).join(' · ')}</small>` : ''}${x.unread_calls ? `<small style="color:#FFB454">${x.unread_ex.slice(0, 12).map(e => `${esc(e.file.split('/').pop())}:${e.line} ${esc(e.call)}(…)`).join(' · ')}${x.unread_calls > 12 ? ' 등' : ''}</small>` : ''}${x.weak && flagged.has(x.id) ? `<small>한 조각뿐이라 잇지 않은 경로 ${x.weak}개 · 예: ${(x.weak_ex || []).map(esc).join(' · ')}</small>` : ''}${x.maybe && flagged.has(x.id) && !x.linked ? `<small style="color:#FFB454">경로로 보이는 문자열 ${x.maybe}개 · 예: ${(x.maybe_ex || []).map(esc).join(' · ')}</small>` : ''}</span></div>`).join('') : '';
   const diag = dg ? `<section><h3${probs.length ? ' style="color:#FFB454"' : ''}>연결 진단 <em>${probs.length ? `확인할 것 ${probs.length}` : '눈에 띄는 문제 없음'}</em></h3>
       ${finds.map(f => `<div class="aibar${f.kind === 'prefix' ? '' : ' err'}" style="margin-bottom:6px"><span>${esc(f.text)}</span></div>`).join('')}${drows}
-      <p class="note" style="margin-top:6px">내주는 API ${dsum.r.toLocaleString()}개 · 부르는 호출 ${dsum.c.toLocaleString()}개 중 이어진 것 ${dsum.l.toLocaleString()}개.${probs.some(f => f.kind === 'no-routes' || f.kind === 'silent') ? ' ' + esc(st.reads || '') : ''}</p></section>` : '';
+      <p class="note" style="margin-top:6px">내주는 API ${dsum.r.toLocaleString()}개 · 부르는 호출 ${dsum.c.toLocaleString()}개 중 이어진 것 ${dsum.l.toLocaleString()}개.${dsum.u ? ` 여기에 들지 않은, 주소를 읽지 못한 호출이 ${dsum.u.toLocaleString()}개 더 있습니다.` : ''}${probs.some(f => f.kind === 'no-routes' || f.kind === 'silent') ? ' ' + esc(st.reads || '') : ''}</p></section>` : '';
   // 읽지 못한 꼴: 경로처럼 생긴 문자열이 어노테이션·호출 인자로 놓여 있는데 어느 규칙도 읽지 않은 자리. 골라서 규칙으로 만든다
   const un = st.summary.unread || [], cu = st.custom || [], what = x => x.kind === 'ann' ? '어노테이션 @' + esc(x.name) : '호출 ' + esc(x.name) + '(…)' + (x.argi ? ` ${x.argi + 1}번째 인자` : '');
   const pickStyle = on => on ? ' style="color:var(--holo);border-color:var(--holo)"' : '';
@@ -2395,17 +2405,17 @@ const badText = (x, from) => x.codes.filter(c => isBad(c[0], from)).map(([c,n]) 
 /* 한 메서드가 같은 코드를 여러 줄에서 내려주면(검사마다 던지는 400) 목록에 같은 줄이 되풀이된다. 메서드 · 코드 · 문구 · 거친 길이 같으면 한 줄로 묶고 줄 번호를 모은다. */
 function mergeExits(ex){
   const by = new Map();
-  for (const x of ex){ const k = [x.u, x.mi, x.code, x.guess ? 1 : 0, x.msg || '', x.via || ''].join('\u0001'); let g = by.get(k); if (!g){ g = {...x, lines: []}; by.set(k, g); } if (!g.lines.includes(x.line)) g.lines.push(x.line); }
+  for (const x of ex){ const k = [x.u, x.mi, x.code, x.guess ? 1 : 0, x.msg || '', x.via || '', x.cand ? 1 : 0].join('\u0001'); let g = by.get(k); if (!g){ g = {...x, lines: []}; by.set(k, g); } if (!g.lines.includes(x.line)) g.lines.push(x.line); }
   return [...by.values()];
 }
 function responseExits(ui, mi){
-  const out = [], seen = new Set(), q = [[ui, mi, 0, '']];
+  const out = [], seen = new Set(), q = [[ui, mi, 0, '', 0]];
   while (q.length && out.length < 40){
-    const [u, m, d, via] = q.shift(), key = u + ':' + m; if (seen.has(key)) continue; seen.add(key);
+    const [u, m, d, via, cand] = q.shift(), key = u + ':' + m; if (seen.has(key)) continue; seen.add(key);
     const mem = UNITS[u] && UNITS[u].m[m]; if (!mem) continue;
-    for (const [code, line, msg, guess] of mem.st || []) out.push({u, mi:m, code, line, msg, guess, depth:d, via});
-    if (d < 4) for (const [t,tm] of mem.c || []) q.push([t, tm, d+1, via]);
-    if (d < 2) for (const [t,tm,lab] of mem.h || []) q.push([t, tm, d+1, lab]);
+    for (const [code, line, msg, guess] of mem.st || []) out.push({u, mi:m, code, line, msg, guess, depth:d, via, cand});
+    if (d < 4) for (const [t,tm] of mem.c || []) q.push([t, tm, d+1, via, cand || (mem.maybe && mem.maybe.has(t + ':' + tm) ? 1 : 0)]);
+    if (d < 2) for (const [t,tm,lab] of mem.h || []) q.push([t, tm, d+1, lab, cand]);
   }
   return out;
 }
@@ -2502,6 +2512,7 @@ function applyRuntime(d){
     RT = {from, kinds:list.reduce((a,x) => { for (const k of KIND_ORDER) a[k] += x.kinds[k]; return a; }, {none:0, srv:0, req:0}), list:list.sort((a,b) => b.bad-a.bad || b.n-a.n), badUnits:badUnits.sort((a,b) => b.rt.bad-a.rt.bad), total:+d.total||0, matched:+d.matched||0,
           callers:d.callers && typeof d.callers === 'object' ? Object.entries(d.callers).map(([k,n]) => [SYS[k] ? SYS[k].name : '가리지 못함', +n || 0]) : null,
           steps:steps && steps.length ? steps : null, stepsTotal:+d.steps_total || 0, off:Array.isArray(d.off_hosts) ? d.off_hosts.filter(x => Array.isArray(x)).slice(0, 8) : [],
+          amb:d.ambiguous && +d.ambiguous.n > 0 ? {n:+d.ambiguous.n, ex:Array.isArray(d.ambiguous.ex) ? d.ambiguous.ex.slice(0, 5).map(String) : []} : null, inferred:+d.inferred || 0,
           insts:RT_RAW && RT_RAW.instances && typeof RT_RAW.instances === 'object' ? Object.keys(RT_RAW.instances).filter(k => k !== '?' && k !== '*').length : 0,
           source:String(d.source||''), window:String(d.window||''), at:String(d.generated||''),
           live:d.live && typeof d.live === 'object' && Array.isArray(d.live.sources) ? {on:!!d.live.on, sources:d.live.sources.filter(x => x && typeof x === 'object').slice(0, 12).map(x => ({name:String(x.name||''), state:String(x.state||''), lines:+x.lines||0}))} : null};
@@ -2532,6 +2543,7 @@ function renderRuntime(){
   const lens = state.inst && state.inst.narrow && state.inst.row ? state.inst.row : null;
   el.innerHTML = `실측 응답 · ${esc(RT.source)} · ${esc(RT.window)}<br>${liveLine()}${lens ? `<span class="lens">인스턴스 · ${esc(instLabel(lens))} 만 보는 중</span><br>` : ''}요청 ${RT.matched.toLocaleString()}건 · ${bad ? `<b>비정상 ${bad.toLocaleString()}건 · ${nb}곳</b>` : '<span class="ok">비정상 없음</span>'}<br>${bad ? `<span class="kinds">${esc(kindText(RT.kinds))}</span><br>` : ''}`
     + (RT.callers ? `부르는 쪽 · ${RT.callers.slice(0,4).map(([k,n]) => `${esc(k)} ${n.toLocaleString()}`).join(' · ')}${RT.callers.length > 4 ? ' …' : ''}<br>` : '')
+    + (RT.amb ? `<span style="color:#FFB454" title="${esc(RT.amb.ex.join('\n'))}">여러 API 에 똑같이 맞아 고르지 않은 요청 ${RT.amb.n.toLocaleString()}건</span><br>` : '') + (RT.inferred ? `추정한 앞 경로로 맞춘 요청 ${RT.inferred.toLocaleString()}건<br>` : '')
     + lg + tr + lgBtn + (lens ? `<button class="mini-act" data-act="inst-all" style="color:var(--trace);border-color:var(--trace)">전체 보기</button>` : '')
     + (RT.insts && !state.inst ? `<button class="mini-act" data-act="inst">인스턴스별로 보기 ${RT.insts}곳</button>` : '')
     + (RT.steps ? `<button class="mini-act" data-act="rt-steps">동작 따라가기 ${RT.steps.length}단계</button>` : '')
@@ -2648,7 +2660,7 @@ function narrowRuntime(d, keys, skip){          // 기록 전체에서 고른 �
   }
   const steps = Array.isArray(d.steps) ? d.steps.filter(s => keys.has(s.at)) : [], n = Object.values(callers).reduce((a,b) => a + b, 0);
   const out = {...d, routes, total:n, matched:n, unmatched:[], off_hosts:[], steps_total:steps.length, lens_skip:skip};
-  delete out.callers; delete out.steps;
+  delete out.callers; delete out.steps; delete out.ambiguous; delete out.inferred;      // 인스턴스마다 나눠 세지 않은 수다
   if (Object.keys(callers).some(k => k !== '?')) out.callers = callers;
   if (steps.length) out.steps = steps;
   return out;
@@ -3278,7 +3290,7 @@ function buildRecords(K){
     for (const s of sysBase) meta.systems.push({id:s.id + tag, name:s.name, sub:`가상 복제 ${k+1}`, base:s.id});
     for (const u of units){
       const cu = {...u, i:u.i + off, id:u.id + tag, sys:u.sys + tag};
-      if (u.m) cu.m = u.m.map(m => { const x = {...m}; if (m.c) x.c = m.c.map(([t,tm]) => [t+off, tm]); if (m.h) x.h = m.h.map(([t,tm,lab]) => [t+off, tm, lab]); if (m.db) x.db = m.db.map(([t,op]) => [t+off, op]); if (m.nav) x.nav = m.nav.map(n => [n[0]+off, ...n.slice(1)]); delete x.send; delete x.warn; delete x.risk; return x; });
+      if (u.m) cu.m = u.m.map(m => { const x = {...m}; if (m.c) x.c = m.c.map(([t,tm]) => [t+off, tm]); if (m.h) x.h = m.h.map(([t,tm,lab]) => [t+off, tm, lab]); if (m.cc) x.cc = m.cc.map(([t,tm]) => [t+off, tm]); if (m.db) x.db = m.db.map(([t,op]) => [t+off, op]); if (m.nav) x.nav = m.nav.map(n => [n[0]+off, ...n.slice(1)]); delete x.send; delete x.warn; delete x.risk; return x; });
       if (u.nav) cu.nav = u.nav.map(n => [n[0]+off, ...n.slice(1)]);
       out.push(cu);
     }

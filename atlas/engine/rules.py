@@ -10,6 +10,7 @@
   service          외부·기기 서비스 사용 흔적
   status           응답 상태 코드를 내려주는 자리 (http.Error, HTTPException, res.status …). 정규식의 첫 묶음이 코드 숫자나 이름이다.
                    map: 묶음 값 → 코드 표 · unit: 타입 선언에 붙은 것이면 그 타입(예외 클래스)의 코드로 삼는다
+  sink             요청을 내보내는 자리와 화면을 옮기는 자리. 주소를 거슬러 올라가 읽는 일은 engine/trace.py 가 한다
   heuristic        이름으로 부르는 내장 휴리스틱 (프레임워크 없이 경로 문자열을 직접 쓰는 클라이언트용)
 모든 접점에는 만든 규칙 이름이 남는다.
 """
@@ -756,6 +757,51 @@ def oc_param_keys(expr, look, src, code, pos):
     return keys, exact
 
 
+def oc_look_at(fi, ma, pos):
+    """pos 앞에서 이름에 마지막으로 넣은 식을 찾는 함수(같은 메서드 안). 없으면 파일의 상수."""
+    code, src, consts = fi['code'], fi['live'], _oc_consts()
+
+    def look(name):
+        last = None
+        for m in re.finditer(r'(?<![\w.>])' + re.escape(name) + r'\s*=(?!=)', code[ma:pos]):
+            last = m
+        if last:
+            a = ma + last.end()
+            e, depth = a, 0
+            while e < len(code) and not (code[e] == ';' and depth == 0):
+                depth += code[e] in '([{'
+                depth -= code[e] in ')]}'
+                e += 1
+            return src[a:e], oc_look_at(fi, ma, ma + last.start()), a
+        if name in consts:
+            return consts[name], oc_look_at(fi, 0, 0), None
+        return None
+    return look
+
+
+def oc_message_at(code, p):
+    """p 를 감싼 [ … ] 의 (여는 위치, 닫는 위치)."""
+    depth, k = 0, p
+    while k > 0:
+        k -= 1
+        c = code[k]
+        if c in ')]':
+            depth += 1
+        elif c in '([':
+            if depth == 0:
+                break
+            depth -= 1
+        elif c in ';{}' and depth == 0:
+            return None
+    if code[k] != '[':
+        return None
+    e = _oc_close(code, k)
+    return (k, e) if e > 0 else None
+
+
+oc_open = []                # 주소를 그 메서드 안에서 풀지 못한 메시지: [유닛, 멤버, 자리, 부른 꼴, 규칙, 주소 식, 그 식의 look 자리, HTTP 메서드 | None, 메서드 식]
+
+
 def heur_objc_message(R, rid, i, u, fi, items):
     """[manager POST:url …] · [session dataTaskWithURL:url …] · [session dataTaskWithRequest:req …] · [NSMutableURLRequest requestWithURL:url] 를 호출로 읽는다."""
     if fi['lang'] != 'objc':
@@ -765,24 +811,7 @@ def heur_objc_message(R, rid, i, u, fi, items):
     by_sel = {c['sel']: c for c in R['calls']}
     rx = re.compile(r'(?<![\w.])(' + '|'.join(re.escape(k) for k in by_sel) + r')\s*:')
 
-    def look_at(ma, pos):
-        """pos 앞에서 이름에 마지막으로 넣은 식을 찾는다(같은 메서드 안). 없으면 파일의 상수."""
-        def look(name):
-            last = None
-            for m in re.finditer(r'(?<![\w.>])' + re.escape(name) + r'\s*=(?!=)', code[ma:pos]):
-                last = m
-            if last:
-                a = ma + last.end()
-                e, depth = a, 0
-                while e < len(code) and not (code[e] == ';' and depth == 0):
-                    depth += code[e] in '([{'
-                    depth -= code[e] in ')]}'
-                    e += 1
-                return src[a:e], look_at(ma, ma + last.start()), a
-            if name in consts:
-                return consts[name], look_at(0, 0), None
-            return None
-        return look
+    look_at = lambda ma, pos: oc_look_at(fi, ma, pos)
 
     def method_of(var, a, b):
         """[req setHTTPMethod:@"POST"] · req.HTTPMethod = @"POST" 를 a..b 에서 찾는다."""
@@ -791,24 +820,7 @@ def heur_objc_message(R, rid, i, u, fi, items):
         m = re.search(r'\[\s*' + re.escape(var) + r'\s+setHTTPMethod\s*:\s*@"(\w+)"|(?<![\w.])' + re.escape(var) + r'\s*\.\s*HTTPMethod\s*=\s*@"(\w+)"', src[a:b])
         return (m.group(1) or m.group(2)).upper() if m else None
 
-    def message_at(p):
-        """p 를 감싼 [ … ] 의 (여는 위치, 닫는 위치)."""
-        depth, k = 0, p
-        while k > 0:
-            k -= 1
-            c = code[k]
-            if c in ')]':
-                depth += 1
-            elif c in '([':
-                if depth == 0:
-                    break
-                depth -= 1
-            elif c in ';{}' and depth == 0:
-                return None
-        if code[k] != '[':
-            return None
-        e = _oc_close(code, k)
-        return (k, e) if e > 0 else None
+    message_at = lambda p: oc_message_at(code, p)
 
     found, used_builds = [], set()
     for a, b in u['ranges']:
@@ -831,7 +843,7 @@ def heur_objc_message(R, rid, i, u, fi, items):
             continue
         look = look_at(ma, q)
         parts = dict(msg[1])
-        method, var = C.get('method'), None
+        method, var, req_ma = C.get('method'), None, None
         if C.get('method_from'):
             mv = oc_eval(parts.get(C['method_from']), look)
             method = mv.upper() if mv and re.fullmatch(r'[A-Za-z]+', mv) else None
@@ -854,7 +866,9 @@ def heur_objc_message(R, rid, i, u, fi, items):
             if at is not None:
                 used_builds.add(at + (len(ex) - len(ex.lstrip())))
             bparts = dict(inner[1])
-            value = oc_eval(bparts.get(B.get('url_from') or B['sel']), lk)
+            url_expr = bparts.get(B.get('url_from') or B['sel'])
+            value = oc_eval(url_expr, lk)
+            req_ma = at
             if B.get('method_from'):
                 mv = oc_eval(bparts.get(B['method_from']), lk)
                 method = mv.upper() if mv and re.fullmatch(r'[A-Za-z]+', mv) else None
@@ -873,6 +887,9 @@ def heur_objc_message(R, rid, i, u, fi, items):
                                                                     q=qkeys, exact=bool(got and got[1])))
         for n, path in enumerate(paths):        # 갈래마다 다른 자리로 남긴다(연결 단계는 같은 자리를 한 번만 센다). q + n 은 같은 [ … ] 안이다
             items.append((q + n, 'http', [i, mi, method or C.get('default_method', 'GET'), path, rid]))
+        if not paths and mi is not None:
+            mx = None if method or not C.get('method_from') else parts.get(C['method_from'])
+            oc_open.append([i, mi, q, C['sel'] + ':', rid, url_expr, q if req_ma is None else req_ma, method or (None if mx else C.get('default_method', 'GET')), mx])
         if paths:
             read_spans.append((q, qe))
             if C.get('request') and at is not None:
@@ -883,7 +900,7 @@ def heur_objc_message(R, rid, i, u, fi, items):
 SLASH_NETS = {pid for pid, p in ((p['id'], p) for p in OPTS.get('rules', [])) if any(r.get('type') == 'heuristic' and r.get('name') == 'slash-literal' for r in p['rules'])} | {'client-slash-literal'}
 HEURISTICS = {'path-arg': heur_path_arg, 'base-url': heur_base_url, 'slash-literal': heur_slash_literal, 'objc-message': heur_objc_message}
 RULE_FN = {'annotation': rule_annotation, 'call': rule_call, 'code': rule_regex, 'text': rule_regex,
-           'unit-annotation': rule_unit, 'unit-text': rule_unit, 'service': rule_service, 'status': rule_status}
+           'unit-annotation': rule_unit, 'unit-text': rule_unit, 'service': rule_service, 'status': rule_status, 'sink': lambda *a: None}      # sink: engine/trace.py 가 따로 읽는다
 
 PACKS = {p['id']: p for p in OPTS.get('rules', [])}
 for i, u in enumerate(units):
@@ -916,58 +933,3 @@ for i, u in enumerate(units):
             rule_hits[rec[4]] += 1
         else:
             db_access.append(rec)
-
-
-# ───────────────────────────── 읽지 못한 꼴 ─────────────────────────────
-# 경로처럼 생긴 문자열이 어노테이션 인자나 호출 인자로 놓여 있는데 어느 규칙도 읽지 않은 자리를 꼴별로 센다.
-# 규칙이 없는 프레임워크를 쓴 코드가 어디에 어떤 모양으로 있는지 드러내려는 것이고, 화면에서 그 꼴을 골라 규칙으로 만들 수 있다.
-_PATHY = re.compile(r'^(?:/[A-Za-z_{:][\w\-{}:.$*]*(?:/[\w\-{}:.$*]*)*|[A-Za-z_{][\w\-{}.$*]*(?:/[\w\-{}:.$*]+)+)/?$', re.ASCII)     # 영문 경로만. 첫 조각에 ':' 가 있으면(Content-Type:… · file:/… · txt:…) 경로가 아니다
-_NOT_API = re.compile(r'\.(jsp|html?|png|jpe?g|gif|svg|ico|css|js|xml|properties|txt|ya?ml|sql|jar|class|ttf|woff2?|mp[34]|pdf|xlsx?|zip|wsdl|xsd|tmp|log|dat|db|so|dll|exe)$', re.I)
-_NOISE_CALL = re.compile(r'(?i)^(equals\w*|contains|startsWith|endsWith|replace\w*|split|matches|indexOf|lastIndexOf|format|append|compile|print\w*|log|debug|info|warn|error|trace|[deiwv]|'
-                         r'File|Paths?|getResource\w*|FileInputStream|FileReader|FileWriter|readFile\w*|require|loadLibrary|ModelAndView|forward|sendRedirect|getRequestDispatcher|include|'
-                         r'Intent|valueOf|join|trim|asList|assert\w*|expect|describe|it|test|getString|getProperty|getenv|getParameter|getHeader|getAttribute|setAttribute|addObject|addAttribute|'
-                         r'import|from|package|use|if|elif|for|while|switch|case|when|return|catch|throw|new|typeof|await|yield|and|or|not|in|is)$')
-
-
-def _pathy(v):
-    return 2 <= len(v) <= 120 and _PATHY.match(v) and not _MIME.match(v) and not _NOT_API.search(v)
-
-
-unread = {}        # (시스템, 'ann'|'call', 이름, 인자 번호) → [개수, 문자열 표본, {함께 붙은 어노테이션: 횟수}]
-
-
-def _unread(sys_id, kind, name, argi, value, beside=()):
-    t = unread.setdefault((sys_id, kind, name, argi), [0, [], {}])
-    t[0] += 1
-    if value not in t[1] and len(t[1]) < 40:        # 표본: 연결 단계가 '이미 다른 방법으로 이어진 꼴인가'를 가릴 때 쓴다
-        t[1].append(value)
-    for b in set(beside):                           # 같은 선언에 함께 붙은 어노테이션 이름: 어떤 방식인지 짐작하는 단서 (@POST 가 같이 있는가 등)
-        t[2][b] = t[2].get(b, 0) + 1
-
-
-unread_sites = []   # 읽지 못한 자리 하나하나: [종류, 이름, 인자 번호, 유닛, 멤버|None, 문자열, 클래스에 붙은 같은 어노테이션의 경로(접두)]
-_vals = lambda an: an['pos'] + [x for k in ('value', 'path', 'url', 'uri') for x in an['kw'].get(k, [])]
-for i, u in enumerate(units):
-    if not u['file'] or is_schema(u):
-        continue
-    all_anns = [x for m in u['members'] for x in m.get('anns', [])] + list(u.get('anns', []))
-    in_ann = lambda q: any(an['span'][0] <= q < an['span'][1] for an in all_anns)       # 어노테이션 인자 안의 문자열은 어노테이션 꼴로만 센다
-    for mi, group in [(k, m.get('anns', [])) for k, m in enumerate(u['members'])] + [(None, u.get('anns', []))]:
-        for an in group:
-            if an.get('_used'):
-                continue
-            short = an['name'].split('.')[-1]
-            for v in _vals(an):
-                if _pathy(v):
-                    _unread(u['sys'], 'ann', short, 0, v, [o['name'].split('.')[-1] for o in group if o is not an])
-                    if mi is not None:
-                        above = next((x for o in u.get('anns', []) if o['name'].split('.')[-1] == short for x in _vals(o)), '')
-                        unread_sites.append(['ann', short, 0, i, mi, v, above])
-    for sc in u.get('scalls', []):
-        if sc.get('_used') or not sc['chain'] or sc['kw'] or not _pathy(sc['lit']) or in_ann(sc['q']):
-            continue
-        parts = [p for p in re.split(r'\s*\.\s*', sc['chain']) if p]
-        if not parts or _NOISE_CALL.match(parts[-1]) or not re.match(r'[A-Za-z_]\w*$', parts[-1]):
-            continue
-        _unread(u['sys'], 'call', '.'.join(parts[-2:]), sc['argi'] or 0, sc['lit'])
-        unread_sites.append(['call', '.'.join(parts[-2:]), sc['argi'] or 0, i, sc['mi'], sc['lit'], ''])

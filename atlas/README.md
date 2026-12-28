@@ -44,6 +44,9 @@ python3 atlas/atlas.py -w <이름> report [--last N]         # 알릴 때 붙여
 - 메서드 간 호출: 공통 엔진은 `a.b(…)` 꼴을 읽는다. 호출을 그렇게 쓰지 않는 언어는 어댑터가 `register_language(…, calls=함수)` 로 "어디서 무엇을 부르고 받는 쪽이 누구인지"의 단서만 넘기고, 대상을 고르는 일은 엔진(`engine/scan.py` 의 `hinted_targets`)이 한다. Objective-C 가 이 길을 쓴다(`langs/objc.py`): `[self a:b:]` · `[super …]` · 블록 안의 `[weakSelf …]` · 프로퍼티 · ivar · 지역 변수의 타입 · 클래스 메서드와 `[[X alloc] init…]` 사슬 · `id<프로토콜>` 델리게이트(그 프로토콜을 채택한 클래스의 구현) · `@selector(…)`
 - 화면과 코드 잇기(`engine/screens.py`): Android 레이아웃(`res/layout`)의 단추를 리스너(`setOnClickListener` 의 `this` · 람다 · 메서드 참조 · 익명 클래스, `onClick` 안의 `switch` · `when` · `if` 갈래, `android:onClick`)를 거쳐 실제로 부르는 메서드에 붙인다. iOS 는 스토리보드의 segue 와 코드의 `performSegueWithIdentifier:` · `instantiateViewControllerWithIdentifier:` 를 여는 화면에 이어 화면 전환 선으로 만든다
 - 화면 파일의 동작 연결(`engine/extras.py`): Swift · Objective-C 시스템의 `.storyboard` · `.xib` 에서 `<action selector destination>` 을 읽어, 그 메서드에 어느 단추(글 · 이벤트 · 파일)가 이어져 있는지 붙인다
+- 호출 따라가기(`engine/trace.py`): 요청을 실제로 내보내는 자리(`rules/call-sinks.json` 의 `sink`)에서 거꾸로 올라가 주소를 읽는다. 지역 변수, 상수, 설정 객체, 더하기 · 템플릿 · 삼항식을 풀고, 주소를 매개변수로 받는 함수면 부르는 자리로 올라간다. 끝내 모르면 `ports.unread_calls` 에 자리와 까닭을 남긴다. 화면 이동(`router.push` · `navigate` · `<Link to>`)의 문자열은 API 호출 후보에서 뺀다
+- 인터페이스에서 구현으로(`engine/impls.py`): 주입 이름 · 빈 이름 · `getBean` · 만드는 글로 구현을 고르고, 못 고르면 후보(`cc`)로 적는다
+- 어느 DB 인지(`dbid.py`): JDBC 설정을 읽어 두 시스템의 같은 이름 테이블이 같은 DB 의 것인지 판정한다. 판정만 돌려주고 접속 정보는 밖으로 내지 않는다
 - 민감값 가리기(`mask.py`): 설명으로 싣는 글(문서 주석 · 시그니처 · 문자열 단서 · 예외 문구 · 커밋 제목)과 코드에 적힌 주소 · 경로에서 값만 모양으로 찾아 `‹가림›` · `‹IP›` 로 바꾼다. 아래 "민감값 가리기" 참고
 - 프레임워크 없이 경로 문자열을 직접 쓰는 클라이언트용 휴리스틱 3종(`client-*`). 넓게 잡으므로 시스템 설정의 `rules` 에 적었을 때만 켜진다
 - 호출의 인자에서 더해 이은 문자열은 한 경로로 읽는다(`engine/facts.py` 의 `join_concat`): `base + "/orders/" + id + "/cancel"` → `/orders/{…}/cancel`, `base + "/orders/" + id` → `/orders/{…}`. 사이에 낀 것이 이름이나 `a.b()` 꼴의 호출 하나일 때만 잇는다
@@ -60,13 +63,26 @@ python3 atlas/atlas.py -w <이름> report [--last N]         # 알릴 때 붙여
 ]}
 ```
 
-규칙 종류는 `engine/rules.py` 맨 위에 정리돼 있다: `annotation`, `call`, `code`, `text`, `unit-annotation`, `unit-text`, `service`, `status`, `heuristic`.
+규칙 종류는 `engine/rules.py` 맨 위에 정리돼 있다: `annotation`, `call`, `code`, `text`, `unit-annotation`, `unit-text`, `service`, `status`, `heuristic`, `sink`.
 
 `call` 규칙에서 자주 쓰는 선택 항목
 
 - `lit_method`: `"POST /orders"` 처럼 문자열 안에 메서드가 함께 적힌 꼴을 메서드와 경로로 나눈다.
 - `handler`: 라우트를 등록하는 곳과 처리하는 곳이 다를 때(`mux.HandleFunc("/x", server.Reserve)`), 마지막 인자로 넘긴 메서드를 찾아 거기에 라우트를 붙인다.
 - 문자열을 조립해 곧바로 넘기는 호출(`client.Get(fmt.Sprintf("%s/items/%d", base, id))`)은 엔진이 한 겹 벗겨 바깥 호출을 본다. 규칙에서 따로 할 일은 없다.
+
+### 요청을 내보내는 자리 (`sink`)
+
+통신 라이브러리의 호출 하나를 적는다. 그 라이브러리를 감싼 함수는 적지 않아도 된다(엔진이 부르는 곳까지 따라간다).
+
+```json
+{"id": "http-verb", "type": "sink", "langs": ["ts", "js"], "match": "^acmeHttp\\.(get|post)$", "url": 0, "method_group": 1}
+```
+
+- `match`: 부르는 이름의 정규식. `url`: 주소가 든 인자 번호(`"recv"` 면 받는 쪽), `url_key`: 인자가 객체일 때 주소가 든 열쇠.
+- HTTP 메서드는 `method_group`(이름의 묶음), `method_arg`(인자 번호), `method_in`(객체의 `method`), `method_near`(가까운 글의 정규식) 가운데 하나로 읽는다.
+- `quiet: true` 는 이름이 흔해 요청인지 확실하지 않은 것이다. 주소를 못 읽어도 "읽지 못한 호출"로 세지 않는다.
+- `"kind": "nav"` 는 화면 이동이다.
 
 ### 응답 코드 규칙 (`status`)
 
@@ -180,6 +196,8 @@ SITTER_SPECS['go'] = dict(
 
 - `systems[].hosts`: 이 서버에 닿는 주소. 호출에 이 주소가 적혀 있으면 경로가 다른 서버와 겹쳐도 이 서버 안에서만 찾는다. 포트를 안 적으면 어느 포트든 맞고 `*.example.com` 꼴도 된다. 개발·운영·검증 주소를 모두 적어 둔다. 코드가 주소를 실행할 때 고르더라도(`${base()}/x`, 환경별 상수), 그 시스템의 코드에 적힌 주소의 주인이 이 서버 하나면 겹치는 경로의 호출이 이 서버에 붙는다.
 - `systems[].prefix`: 게이트웨이가 경로 앞에 붙이는 접두어. `/shop/api/orders` 로 부르는 호출을 이 서버의 `/api/orders` 에 맞춘다.
+  여러 서버가 한 주소를 함께 쓰면 모두에 같은 주소를 적고 `prefix` 로 가른다.
+- `systems[].database`: 이 서버가 붙는 DB 의 이름(사람이 정한 글자). 두 서버에 같은 글자를 적으면 같은 DB, 다르면 다른 DB 로 보고 "같은 테이블"을 잇거나 끊는다. 접속 주소나 계정은 적지 않는다.
 - `external`: 소스 없이 지도에 올리는 시스템(레거시). `hosts`(주소), `paths`(경로 꼴. `*` 는 조각 하나, `**` 는 나머지 전부), `clients`(호출하는 유닛 이름의 정규식) 가운데 하나라도 맞는 호출이 이쪽으로 간다. 시스템마다 유닛 하나가 생기고 우리가 부르는 API 가 멤버가 된다.
 - `infra`: 서버 구성. 요청이 서버 코드에 닿기 전에 거치는 웹서버(`web`) · WAS(`was`) · 게이트웨이(`gw`)를 사람이 적는다. `hosts` 는 그 항목의 주소, `to` 는 뒤에 있는 것(다른 항목, 시스템, 레거시의 id), `path` 는 앞에서 붙는 경로(WAS 컨텍스트 경로, 프록시 경로)다.
   항목의 주소로 가는 호출은 `to` 를 따라가 닿는 서버들 안에서만 찾고, `path` 는 `prefix` 처럼 떼고 맞춘다. `to` 가 비어 있으면 레거시처럼 그 항목에서 끝난다. 결과에는 항목마다 시스템 하나와 유닛 하나가 생기고(멤버는 주소), `meta.chains`(맨 앞 항목에서 서버까지의 길)와 `meta.via`(부르는 시스템, 불리는 시스템, 거치는 항목들)가 붙는다.
@@ -265,7 +283,7 @@ SITTER_SPECS['go'] = dict(
   - 시각 열의 이름이 `utc` 로 끝나면 시간대 없는 시각을 UTC 로 읽는다(`parse_time(v, utc=True)`). 부른 쪽 열(`caller` · `client` · `from` · `app`)의 값은 규칙에 맞춰 보고, 맞는 규칙이 없으면 시스템의 id · 이름과 같은지 본다. 받은 주소 열(`host` · `cshost` · `target`)은 `|` 앞까지만 쓴다.
   - 집계본은 추이 저장소에 `"agg": 1` 로 적힌다. 새 집계본을 넣을 때, 먼저 읽은 집계본에 있던 같은 "시각 · API" 칸은 뺀다(`trend_save`). 낱줄 기록과는 견주지 않는다.
 - **기록 폴더**(`ingest_folder`): 폴더의 파일을 고친 시각 순으로 하나씩 `ingest_files` 에 넘긴다. 읽은 파일은 `atlas-store/inbox.json` 에 `{"seen": {sha256(앞머리 2KB + 이름)의 앞 20자: [크기, 고친 시각]}}` 로 적고, 같은 값이면 건너뛴다. 폴더에서 사라진 파일은 잊는다. 이름이 `.` · `~` 로 시작하거나 `.part` · `.tmp` · `.crdownload` · `.download` · `.partial` · `.lock` · `.swp` 로 끝나는 파일과 빈 파일은 보지 않는다. `--watch` 는 `--every`(2초 이상)마다 다시 보고, 2초 안에 고쳐진 파일은 다음 차례로 미룬다. 파일 하나가 실패해도 나머지를 읽는다. 폴더는 하나만 받고 `--follow` 와 함께 쓰지 않는다.
-- 같은 경로가 여러 서버에 있을 때: 부른 쪽을 알면 그 시스템이 코드에서 부르는 서버의 것을, 모르면 같은 주소(주소가 없는 로그는 그 입력 전체)의 다른 요청이 닿은 서버의 것을 고른다. 서버 구성(`infra`)이나 시스템에 적은 주소로 온 요청은 그 뒤에 있는 서버의 API 에만 맞추고, `path`·`prefix` 는 떼고 맞춘다.
+- 같은 경로가 여러 서버에 있을 때: 부른 쪽을 알면 그 시스템이 코드에서 부르는 서버의 것을, 모르면 같은 주소(주소가 없는 로그는 그 입력 전체)의 다른 요청이 닿은 서버의 것을 고른다. 그래도 똑같이 맞으면 고르지 않고 `"ambiguous": {"n": 건수, "ex": […]}` 로 적는다. 설정에 앞 경로가 없으면 분석이 추정한 것(`meta.prefixes`)으로도 맞추고 그 수를 `"inferred"` 에 적는다. 서버 구성(`infra`)이나 시스템에 적은 주소로 온 요청은 그 뒤에 있는 서버의 API 에만 맞추고, `path`·`prefix` 는 떼고 맞춘다.
 - 형식을 자동으로 못 알아보면 설정 파일에 `"runtime": {"regex": "…", "strip_prefix": ["/v1"]}` 를 적어 두고 쓴다.
 - 다른 출처(APM, 게이트웨이 통계)의 숫자를 얹고 싶으면 위 모양의 파일을 직접 만들어 결과 파일 옆에 두면 된다.
 
@@ -310,7 +328,7 @@ SITTER_SPECS['go'] = dict(
 
 - 내장 파서는 주석·문자열 제거와 괄호·들여쓰기 구조에 기댄 근사 분석이다. 매크로, 리플렉션, 의존성 주입 설정처럼 문법에 드러나지 않는 연결은 놓친다.
 - Swift, Kotlin, TypeScript/JavaScript 는 아직 내장 파서로만 읽는다. tree-sitter 명세를 더하면 바꿀 수 있지만, 기존 결과와 달라지는 곳을 `tests/parser_parity.py` 로 확인한 뒤에 바꿔야 한다.
-- 주소를 변수에 담아 두었다가 다른 줄에서 호출하는 코드(`url := ...; http.Get(url)`)는 호출과 주소를 잇지 못한다. 값의 흐름은 따라가지 않는다. 다만 `{BASE}/x` · `${BASE}/x` · `$BASE_URL/x` 처럼 문자열 맨 앞에 놓인 이름이 같은 시스템 안의 주소 상수(`BASE = "https://…"`) 하나를 가리키면 그 주소를 붙여 준다.
+- 주소를 변수에 담아 두었다가 다른 줄에서 호출하는 코드(`url := ...; http.Get(url)`)는 TS · JS · Java · Kotlin · Swift · Objective-C 에서만 따라간다(`engine/trace.py`). Go · Python · Dart 에서는 호출과 주소를 잇지 못한다. 다만 `{BASE}/x` · `${BASE}/x` · `$BASE_URL/x` 처럼 문자열 맨 앞에 놓인 이름이 같은 시스템 안의 주소 상수(`BASE = "https://…"`) 하나를 가리키면 그 주소를 붙여 준다.
 - 모바일 앱의 호출은 대부분 '경로 문자열 그물'(`client-slash-literal`)로 잡는다. 경로가 문자열로 코드에 적혀 있어야 하므로, 경로를 서버에서 내려받거나 설정 파일·리소스(`strings.xml`, plist)에 둔 앱은 잡지 못한다. 맞지 않은 문자열은 버리지만, 서버 API 와 우연히 같은 문자열이 있으면 선이 생길 수 있다.
 - 서버 주소가 코드에 없는 호출(환경 변수, 배포 설정)은 주소 근거 없이 가린다. 경로가 여러 서버에 맞고 다른 근거도 없으면 "확인이 필요한 호출"로 남는다.
 - 실측 응답은 접속 로그 수준이다. 서버 안의 어느 메서드에서 실패했는지, 요청 한 건이 시스템 사이를 어떻게 지났는지는 분산 추적 기록이 있어야 알 수 있고 아직 읽지 못한다. 앱 쪽 캡처의 "동작 따라가기"도 앱이 보낸 요청까지만 짚는다.

@@ -369,7 +369,7 @@ with tempfile.TemporaryDirectory() as ws:
     check('고른 파일의 내용을 받아 읽는다 (한글 · 공백이 든 이름도)', code == 200 and out.get('started') is True and job['rc'] == 0 and rt.get('matched') == 6 and rt.get('source') == '앱 캡처 (1).har', (code, out, job['log'][-4:]))
     check('보낸 쪽을 함께 알려 주면 그 시스템의 것으로 적는다', rt.get('callers') == {'mobile': 6}, rt.get('callers'))
     check('받은 파일은 읽고 나서 지운다 (캡처에는 헤더와 본문의 값이 들어 있다)', not glob.glob(os.path.join(ws, 'atlas-store', 'upload-*')) and 'capture-secret' not in open(rtp, encoding='utf-8').read())
-    code, out = upload('was1.log', b'10.0.0.9 - - [01/Dec/2026:10:00:00 +0900] "GET /api/orders/7 HTTP/1.1" 500 120 "-" "-"\n', inst='was-1.shop.example')
+    code, out = upload('was1.log', b'10.0.0.9 - - [01/Dec/2026:10:00:00 +0900] "POST /api/orders/7/cancel HTTP/1.1" 500 120 "-" "-"\n', inst='was-1.shop.example')
     job = finished()
     check('받은 주소를 함께 알려 주면 그 인스턴스의 것으로 적는다', code == 200 and job['rc'] == 0 and json.load(open(rtp, encoding='utf-8')).get('instances') == {'was-1.shop.example': 1}, (code, out, job['log'][-4:]))
     check('토큰 없이는 올릴 수 없다', upload('x.log', b'GET /x 200\n', tok='')[0] == 403)
@@ -397,11 +397,15 @@ with tempfile.TemporaryDirectory() as ws:
     check('추이 지우기: 쌓아 둔 것과 요약을 지우고, 지도에 얹은 실측은 그대로 둔다', code == 200 and out.get('ok') is True and not os.path.exists(tp) and not os.path.exists(sp) and os.path.exists(rtp) and status('atlas-trend.json') == 404, (code, out))
 
     print('집계본: 화면에서 올린 표')
-    code, out = upload('집계본.csv', 'HourUtc,Method,Path,Status,Count\n2026-12-01 01:00:00,GET,/api/orders/7,200,30\n2026-12-01 01:00:00,GET,/api/orders/7,500,6\n'.encode())
+    code, out = upload('집계본.csv', 'HourUtc,Method,Path,Status,Count\n2026-12-01 01:00:00,POST,/api/orders/7/cancel,200,30\n2026-12-01 01:00:00,POST,/api/orders/7/cancel,500,6\n'.encode())
     job = finished()
     rt = json.load(open(rtp, encoding='utf-8')) if os.path.exists(rtp) else {}
     check('화면에서 올린 집계본도 한 줄을 그 건수만큼 센다', code == 200 and job['rc'] == 0 and rt.get('total') == 36 and rt.get('aggregated') is True and any(r['codes'] == {'200': 30, '500': 6} for r in rt.get('routes', []))
           and os.path.exists(tp), (code, job['log'][-4:], rt.get('total')))
+    code, out = upload('was2.log', b'10.0.0.9 - - [01/Dec/2026:10:00:00 +0900] "GET /api/orders/7 HTTP/1.1" 500 120 "-" "-"\n')
+    job = finished()
+    rt = json.load(open(rtp, encoding='utf-8'))
+    check('두 서버에 똑같이 맞는 경로는 어느 쪽 것인지 고르지 않고, 고르지 않았다고 알린다', job['rc'] == 0 and not rt['routes'] and rt.get('ambiguous', {}).get('n') == 1 and any('고르지 않은 요청 1건' in x for x in job['log']), (rt.get('routes'), rt.get('ambiguous'), job['log'][-5:]))
 
     print('최근 변경: 화면에 내주기')
     code, served = req('atlas-changes.json')

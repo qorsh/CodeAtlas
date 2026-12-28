@@ -1,0 +1,616 @@
+#!/usr/bin/env python3
+"""연결 정확도 시험: 이어져야 하는 것은 이어지고, 근거가 없는 것은 이어지지 않는지 본다.
+
+  python3 tests/calls_check.py              # 묶음들을 나눠 동시에 돌린다
+  python3 tests/calls_check.py nav wrap     # 고른 묶음만 (nav wrap host logs impl proc samedb)
+
+이름은 모두 지어낸 것이다(찻집 · 책방 · 화분 가게). 임시 폴더에 여러 언어의 작은 앱과 서버를 만들고, 실제 명령(sync · ingest)을 돌려 결과 파일을 본다.
+"""
+import concurrent.futures
+import json
+import os
+import random
+import re
+import subprocess
+import sys
+import tempfile
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ATLAS = os.path.join(REPO, 'atlas', 'atlas.py')
+fails = []
+
+
+def check(name, ok, detail=''):
+    print(('  통과  ' if ok else '  실패  ') + name + (f'  ← {detail}' if detail != '' and not ok else ''))
+    if not ok:
+        fails.append(name)
+
+
+class Map:
+    """지어낸 소스로 만든 지도 하나. files: {경로: 글}, systems: [(id, 언어, 루트, 더할 설정)]."""
+
+    def __init__(self, tmp, files, systems, **cfg):
+        self.ws, self.src = os.path.join(tmp, 'ws'), os.path.join(tmp, 'src')
+        os.makedirs(self.ws)
+        for rel, text in files.items():
+            p = os.path.join(self.src, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, 'w', encoding='utf-8') as f:
+                f.write(text)
+        self.cfg = os.path.join(self.ws, 'atlas.config.json')
+        self.doc = dict(name='calls-check', sources=[dict(name=s[0], path=os.path.join(self.src, s[0])) for s in systems],
+                        systems=[dict(dict(id=i, name=i, lang=lang, source=i, roots=[root]), **(more[0] if more else {})) for i, lang, root, *more in systems], **cfg)
+        self.sync()
+
+    def run(self, *args):
+        r = subprocess.run([sys.executable, ATLAS, '--config', self.cfg, *args], capture_output=True, text=True)
+        if r.returncode:
+            raise SystemExit(f"atlas.py {' '.join(args)} 실패\n{r.stdout}\n{r.stderr}")
+        return r.stdout
+
+    def sync(self):
+        json.dump(self.doc, open(self.cfg, 'w', encoding='utf-8'), ensure_ascii=False)
+        self.out = self.run('sync', '--no-fetch')
+        self.raw = open(os.path.join(self.ws, 'atlas-data.json'), encoding='utf-8').read()
+        recs = json.loads(self.raw)
+        self.meta, self.units, self.edges = recs[0], [r for r in recs if r['rt'] == 'unit'], [r for r in recs if r['rt'] == 'edge']
+        self.summary = json.load(open(os.path.join(self.ws, 'atlas-manifest.json'), encoding='utf-8'))['summary']
+        self.diag = {x['id']: x for x in self.summary['diag']['systems']}
+        self.http = {}
+        for u in self.units:
+            for m in u.get('m', []):
+                for t, tm, label in m.get('h', []):
+                    self.http.setdefault((u['sys'], self.units[t]['sys']), set()).add((u['name'].split('/')[-1], m['n'].split('.')[-1], label))
+
+    def api(self, a, b):
+        """a 가 부르는 b 의 API 들."""
+        return {x[2] for x in self.http.get((a, b), ())} | {r for e in self.edges if e['k'] == 'http' and (self.units[e['s']]['sys'], self.units[e['t']]['sys']) == (a, b) for r in e['routes']}
+
+    def edge(self, a, b, k='http'):
+        return [e for e in self.edges if e['k'] == k and (self.units[e['s']]['sys'], self.units[e['t']]['sys']) == (a, b)]
+
+    def calls(self, unit, member):
+        """메서드가 부르는 곳: {유닛.메서드: 후보인가}."""
+        u = next(u for u in self.units if u['name'] == unit)
+        out = {}
+        for m in u['m']:
+            if m['n'].split('.')[-1] == member:
+                maybe = {tuple(c) for c in m.get('cc', [])}
+                for t, tm in m.get('c', []):
+                    out[self.units[t]['name'] + '.' + self.units[t]['m'][tm]['n'].split('.')[-1]] = (t, tm) in maybe
+        return out
+
+    def db(self, unit, member):
+        """메서드가 닿는 DB 대상: {(종류, 이름, 동작)}."""
+        u = next(u for u in self.units if u['name'] == unit)
+        return {(self.units[t]['kind'], self.units[t]['name'], op) for m in u['m'] if m['n'] == member for t, op in m.get('db', [])}
+
+
+def spring(name, *routes, base='', pkg='shop'):
+    """컨트롤러 하나. routes: 'GET /a/b' 꼴."""
+    body = ''.join(f'    @{m.capitalize()}Mapping("{p}")\n    public String r{i}() {{ return ""; }}\n' for i, (m, p) in enumerate(r.split(' ') for r in routes))
+    return f'package {pkg};\n\n@RestController\n' + (f'@RequestMapping("{base}")\n' if base else '') + f'public class {name} {{\n{body}}}\n'
+
+
+NET = {'rules': ['client-slash-literal']}
+
+
+def nav():
+    print('화면 이동: 화면을 옮기는 경로는 API 호출이 아니고, 진짜 호출은 그대로 이어진다')
+    with tempfile.TemporaryDirectory() as tmp:
+        m = Map(tmp, {
+            'tea-server/src/TeaController.java': spring('TeaController', 'GET /menu', 'GET /stock', 'GET /orders', 'GET /cart', 'GET /brew/list', 'POST /brew/start'),
+            'tea-web/src/App.tsx': '''import { Routes, Route, Link, useNavigate } from 'react-router-dom';
+import axios from 'axios';
+export function App() {
+  const navigate = useNavigate();
+  const go = () => navigate('/menu');
+  const later = () => { history.push('/orders'); router.replace({ pathname: '/cart' }); };
+  return <Routes><Route path="/menu" element={<Menu />} /><Route path="/orders" element={<Orders />} /></Routes>;
+}
+export function Menu() { return <Link to="/cart">담은 것</Link>; }
+export const routes = [{ path: '/stock', component: Stock }];
+export async function loadBrew() { return axios.get('/brew/list'); }
+export async function startBrew(body) { return axios.post('/brew/start', body); }
+export async function loadStock() { return axios.get('/stock'); }
+''',
+            'tea-android/src/Home.kt': '''package tea
+class Home(private val navController: NavController) {
+    fun open() { navController.navigate("/menu") }
+    fun back(path: String): Boolean = path == "/orders"
+}
+''',
+            'tea-ios/src/Home.swift': '''import Foundation
+final class Home {
+    let router = Router()
+    func open() { router.push("/menu") }
+    func isCart(_ path: String) -> Bool { path == "/cart" }
+}
+''',
+            'tea-old-ios/src/Home.m': '''#import "Home.h"
+@implementation Home
+- (void)open { [self.router pushPath:@"/menu"]; }
+- (BOOL)isCart:(NSString *)path { return [path isEqualToString:@"/cart"]; }
+@end
+''',
+            'memo-web/src/words.ts': "export const title = '/menu';\nexport function label() { return '/orders'; }\n",
+            'kiosk-web/src/board.ts': "export async function board() { const r = await fetch('/menu'); return r.json(); }\n",
+        }, [('tea-server', 'java', 'src'), ('tea-web', 'ts', 'src', NET), ('tea-android', 'kotlin', 'src', NET), ('tea-ios', 'swift', 'src', NET), ('tea-old-ios', 'objc', 'src', NET),
+            ('memo-web', 'ts', 'src', NET), ('kiosk-web', 'ts', 'src', NET)])
+        web = m.api('tea-web', 'tea-server')
+        check('화면 이동: navigate · history.push · router.replace · Link · Route · 화면 표의 경로는 API 호출로 보지 않는다', not web & {'GET /menu', 'GET /orders', 'GET /cart'}, web)
+        check('화면 이동: 같은 앱의 진짜 호출은 이어진다', {'GET /brew/list', 'POST /brew/start'} <= web, web)
+        check('화면 이동: 화면으로도 쓰는 한 조각 경로라도 axios 로 부른 것은 이어진다', 'GET /stock' in web and {x[1] for x in m.http[('tea-web', 'tea-server')] if x[2] == 'GET /stock'} == {'loadStock'}, m.http)
+        check('화면 이동: Kotlin navController · Swift router · Objective-C router 와 경로 비교도 호출이 아니다', not any(m.api(a, 'tea-server') for a in ('tea-android', 'tea-ios', 'tea-old-ios')), m.http)
+        check('한 조각 경로: 다른 근거 없이 문자열만 같은 것은 잇지 않고 개수를 진단에 남긴다', not m.api('memo-web', 'tea-server') and m.diag['memo-web']['weak'] == 2 and '/menu' in m.diag['memo-web']['weak_ex'], m.diag['memo-web'])
+        e = m.edge('kiosk-web', 'tea-server')
+        check('한 조각 경로: fetch 로 부른 진짜 호출은 잇고, 다른 근거가 없으면 추정으로 표시한다', len(e) == 1 and e[0]['routes'] == ['GET /menu'] and e[0].get('guess') == 1 and e[0].get('why') == 'one-word', e)
+        check('한 조각 경로: 다른 호출로 그 서버를 부르는 것이 확인되면 추정이 아니다', all(not e.get('guess') for e in m.edge('tea-web', 'tea-server')), m.edge('tea-web', 'tea-server'))
+
+
+def wrap():
+    print('감싼 호출: 통신 함수와 설정 객체 · 상수에 담긴 주소를 따라간다')
+    routes = [f'POST /v1/{x}/{y}' for x in ('ts', 'kt', 'jv', 'sw', 'oc') for y in ('login', 'list', 'save')] + ['GET /v1/ts/find', 'GET /v1/ts/{id}/detail', 'PUT /v1/ts/name', 'DELETE /v1/ts/gone', 'GET /v1/kt/find', 'GET /v1/jv/find', 'GET /v1/sw/find', 'GET /v1/oc/find', 'GET /v1/ts/never']
+    with tempfile.TemporaryDirectory() as tmp:
+        m = Map(tmp, {
+            'srv/src/BookController.java': spring('BookController', *routes),
+            'web/src/config.ts': '''const HOSTS = { dev: 'https://dev.books.example', prod: 'https://api.books.example' };
+const flavor = import.meta.env.VITE_FLAVOR === 'dev' ? 'dev' : 'prod';
+const ORIGIN = HOSTS[flavor];
+export const Config = {
+  loginUrl: `${ORIGIN}/v1/ts/login`,
+  book: { list: ORIGIN + '/v1/ts/list' },
+};
+export const SAVE_PATH = '/v1/ts/save';
+''',
+            'web/src/http.ts': '''import axios from 'axios';
+export const OPTIONS = { method: 'POST', headers: { Accept: 'application/json' } };
+export async function request(url: string, body?: unknown, method = 'POST') {
+  const res = await fetch(url, { method, body: JSON.stringify(body) });
+  return res.json();
+}
+export const post = (path: string, body: unknown) => request(path, body);
+export const books = axios.create({ baseURL: '/v1/ts' });
+export class Api {
+  constructor(private base: string) {}
+  async put(path: string, body: unknown) { return fetch(this.base + path, { method: 'PUT', body: JSON.stringify(body) }); }
+}
+''',
+            'web/src/book.ts': '''import { Config, SAVE_PATH } from './config';
+import { request, post, books, Api, OPTIONS } from './http';
+import { CapacitorHttp } from '@capacitor/core';
+const api = new Api('/v1/ts');
+export const login = (id: string) => CapacitorHttp.request({ url: Config.loginUrl, ...OPTIONS, data: { id } });
+export async function list() { return request(Config.book.list, {}); }
+export async function save(b: unknown) { return post(SAVE_PATH, b); }
+export async function find() { return books.get('/find'); }
+export async function detail(id: string) { return request(`/v1/ts/${id}/detail`, undefined, 'GET'); }
+export async function rename(b: unknown) { return api.put('/name', b); }
+export async function gone() { return books.delete('gone'); }
+''',
+            'web/src/dyn.ts': '''export async function openLink(item: { link: string }) { return fetch(item.link); }
+export async function fromServer() { const c = await loadConfig(); return fetch(c.endpoint, { method: 'POST' }); }
+// export async function old() { return fetch('/v1/ts/never'); }
+''',
+            'android/src/Urls.kt': '''package books
+object Urls {
+    const val BASE = "https://api.books.example"
+    const val LOGIN = "$BASE/v1/kt/login"
+}
+''',
+            'android/src/Http.kt': '''package books
+class Http(private val client: OkHttpClient) {
+    fun post(url: String, body: RequestBody): String {
+        val req = Request.Builder().url(url).post(body).build()
+        return client.newCall(req).execute().body.string()
+    }
+    fun get(path: String): String {
+        val req = Request.Builder().url(Urls.BASE + path).get().build()
+        return client.newCall(req).execute().body.string()
+    }
+}
+class BookApi(private val http: Http) {
+    fun login(b: RequestBody) = http.post(Urls.LOGIN, b)
+    fun list(b: RequestBody) = http.post(Urls.BASE + "/v1/kt/list", b)
+    fun find() = http.get("/v1/kt/find")
+    fun custom(remote: Remote) = Request.Builder().url(remote.address).get().build()
+}
+''',
+            'batch/src/BookPorter.java': '''package books;
+import java.net.*;
+public class BookPorter {
+    private static final String BASE = "https://api.books.example";
+    static final String LOGIN = BASE + "/v1/jv/login";
+    @Value("${partner.url}")
+    private String partnerUrl;
+    private String call(String address, String method) throws Exception {
+        URL url = new URL(address);
+        HttpURLConnection con = (HttpURLConnection) url.openConnection();
+        con.setRequestMethod(method);
+        return read(con);
+    }
+    public String login() throws Exception { return call(LOGIN, "POST"); }
+    public String find() throws Exception { return call(BASE + "/v1/jv/find", "GET"); }
+    public String list(RestTemplate rest) { return rest.postForObject(BASE + "/v1/jv/list", null, String.class); }
+    public String partner(RestTemplate rest) { return rest.getForObject(partnerUrl, String.class); }
+}
+''',
+            'ios/src/Client.swift': '''import Foundation
+enum Endpoint { static let base = "https://api.books.example"; static let login = "/v1/sw/login" }
+final class Client {
+    static let shared = Client()
+    func send(path: String, method: String = "POST") async throws -> Data {
+        var req = URLRequest(url: URL(string: Endpoint.base + path)!)
+        req.httpMethod = method
+        return try await URLSession.shared.data(for: req).0
+    }
+    func bundled() async throws -> Data {
+        let url = Bundle.main.url(forResource: "help", withExtension: "json")!
+        return try await URLSession.shared.data(from: url).0
+    }
+}
+final class Books {
+    func login() async throws -> Data { try await Client.shared.send(path: Endpoint.login) }
+    func list() async throws -> Data { try await Client.shared.send(path: "/v1/sw/list") }
+    func find() async throws -> Data { try await Client.shared.send(path: "/v1/sw/find", method: "GET") }
+    func remote(_ link: URL) async throws -> Data { try await URLSession.shared.data(from: link).0 }
+}
+''',
+            'oldios/src/Net.m': '''#import "Net.h"
+#define kHost @"https://api.books.example"
+static NSString * const kLogin = @"/v1/oc/login";
+@implementation Net
+- (void)sendPath:(NSString *)path params:(NSDictionary *)params {
+    AFHTTPSessionManager *manager = [AFHTTPSessionManager manager];
+    NSString *url = [NSString stringWithFormat:@"%@%@", kHost, path];
+    [manager POST:url parameters:params progress:nil success:nil failure:nil];
+}
+- (void)login { [self sendPath:kLogin params:nil]; }
+- (void)list { [self sendPath:@"/v1/oc/list" params:nil]; }
+- (void)openLink:(NSDictionary *)item {
+    AFHTTPSessionManager *manager = [AFHTTPSessionManager manager];
+    [manager GET:item[@"link"] parameters:nil progress:nil success:nil failure:nil];
+}
+@end
+''',
+        }, [('srv', 'java', 'src'), ('web', 'ts', 'src'), ('android', 'kotlin', 'src'), ('batch', 'java', 'src'), ('ios', 'swift', 'src'), ('oldios', 'objc', 'src')])
+        by = lambda s: {(x[1], x[2]) for x in m.http.get((s, 'srv'), ())}
+        web = by('web')
+        check('감싼 호출(TS): 설정 객체에 담은 주소와 펼친 옵션(...OPTIONS)', 'POST /v1/ts/login' in m.api('web', 'srv'), m.api('web', 'srv'))      # 괄호 없는 화살표 함수는 메서드로 나누지 않으므로 파일의 연결로 나온다
+        check('감싼 호출(TS): request(url, body) · 그것을 다시 감싼 post(path, body) · 다른 파일의 상수', {('list', 'POST /v1/ts/list'), ('save', 'POST /v1/ts/save')} <= web, web)
+        check('감싼 호출(TS): axios.create 의 기준 주소 · 클래스 필드의 기준 주소', {('find', 'GET /v1/ts/find'), ('gone', 'DELETE /v1/ts/gone'), ('rename', 'PUT /v1/ts/name')} <= web, web)
+        check('감싼 호출(TS): 넘긴 HTTP 메서드와 경로 속의 값', ('detail', 'GET /v1/ts/{id}/detail') in web, web)
+        check('감싼 호출: 선은 감싼 함수가 아니라 부르는 메서드에서 나간다', not {x[0] for x in web} & {'request', 'post', 'put'}, web)
+        check('감싼 호출: 주석 처리한 호출은 읽지 않는다', not any('never' in x[1] for x in web), web)
+        check('감싼 호출(Kotlin): OkHttp 를 감싼 클래스와 object 의 상수', by('android') == {('login', 'POST /v1/kt/login'), ('list', 'POST /v1/kt/list'), ('find', 'GET /v1/kt/find')}, by('android'))
+        check('감싼 호출(Java): HttpURLConnection 을 감싼 메서드와 RestTemplate', by('batch') == {('login', 'POST /v1/jv/login'), ('find', 'GET /v1/jv/find'), ('list', 'POST /v1/jv/list')}, by('batch'))
+        check('감싼 호출(Swift): URLRequest 를 감싼 메서드, 적지 않은 인자의 기본값', by('ios') == {('login', 'POST /v1/sw/login'), ('list', 'POST /v1/sw/list'), ('find', 'GET /v1/sw/find')}, by('ios'))
+        check('감싼 호출(Objective-C): 경로를 받아 붙이는 메서드', by('oldios') == {('login', 'POST /v1/oc/login'), ('list', 'POST /v1/oc/list')}, by('oldios'))
+        miss = {s: {(e['m'].split('.')[-1], e['why']) for e in m.diag[s]['unread_ex']} for s in m.diag}
+        check('읽지 못한 호출: 서버가 내려준 주소 · 인자로 받은 링크를 TS 에서 알린다', miss['web'] == {('openLink', 'caller'), ('fromServer', 'value')}, miss['web'])
+        check('읽지 못한 호출: Kotlin · Java · Swift · Objective-C 도 자리와 까닭을 알린다', miss['android'] == {('custom', 'caller')} and miss['batch'] == {('partner', 'value')} and {x[0] for x in miss['ios']} == {'remote'} and {x[0].split(':')[0] for x in miss['oldios']} == {'openLink'}, miss)
+        check('읽지 못한 호출: 파일과 줄이 맞다', any(e['file'].endswith('dyn.ts') and e['line'] == 1 for e in m.diag['web']['unread_ex']), m.diag['web']['unread_ex'])
+        check('읽지 못한 호출: 실행 결과 앞쪽에 개수가 나오고 진단에 자리가 나온다', '읽지 못한 호출 6개' in m.out and 'dyn.ts:1 fetch(…)' in m.out and any(f['kind'] == 'unread-calls' and f['id'] == 'web' for f in m.summary['findings']), m.out[-1500:])
+        check('읽지 못한 호출: 그 메서드에도 표시한다', any(x.get('ur') for u in m.units if u['sys'] == 'web' for x in u.get('m', []) if x['n'] == 'openLink'))
+
+
+def host():
+    print('같은 주소: 한 주소를 여러 서비스가 함께 쓸 때 앞 경로로 가른다')
+    sys.path.insert(0, os.path.join(REPO, 'atlas'))
+    import atlas
+    rnd = random.Random(1)
+    seg, rows = (lambda: rnd.choice(['a', 'b', 'c', ':x', ':y'])), []
+    for _ in range(3000):
+        rs = [dict(segs=[seg() for _ in range(rnd.randint(0, 3))], method=rnd.choice(['GET', 'POST', 'ALL'])) for _ in range(rnd.randint(0, 12))]
+        ask = (rnd.choice([None, 'GET', 'POST']), [seg() for _ in range(rnd.randint(0, 3))])
+        if atlas.RouteIndex(rs).match(*ask) is not atlas.match_route(rs, *ask):
+            rows.append((rs, ask))
+    check('같은 주소: 라우트를 모아 두고 찾아도 하나하나 견준 것과 같은 것을 고른다', not rows, rows[:1])
+    app = '''import axios from 'axios';
+const H = 'https://gate.plants.example';
+export const a = () => axios.get(H + '/pots/items/list');
+export const b = () => axios.get(H + '/soil/items/list');
+export const c = () => axios.get(H + '/soil/bags/count');
+export const d = () => axios.get(H + '/seed/kinds/all');
+'''
+    files = {'pots/src/PotController.java': spring('PotController', 'GET /items/list', 'GET /items/one'), 'soil/src/SoilController.java': spring('SoilController', 'GET /items/list', 'GET /bags/count'),
+             'seed/src/SeedController.java': spring('SeedController', 'GET /seed/kinds/all'), 'app/src/api.ts': app}
+    H = ['gate.plants.example']
+    with tempfile.TemporaryDirectory() as tmp:
+        m = Map(tmp, files, [('pots', 'java', 'src', dict(hosts=H, prefix=['/pots'])), ('soil', 'java', 'src', dict(hosts=H, prefix=['/soil'])), ('seed', 'java', 'src'), ('app', 'ts', 'src')])
+        check('같은 주소: 주소와 앞 경로를 함께 보고 가른다', m.api('app', 'pots') == {'GET /items/list'} and m.api('app', 'soil') == {'GET /items/list', 'GET /bags/count'}, m.http)
+        check('같은 주소: 앞 경로로 가른 것은 추정이 아니다', not any(e.get('guess') for e in m.edge('app', 'pots') + m.edge('app', 'soil')))
+        e = m.edge('app', 'seed')
+        check('같은 주소: 등록하지 않은 서비스도 경로가 그대로 맞으면 사라지지 않고 추정으로 이어진다', len(e) == 1 and e[0].get('guess') == 1 and e[0].get('why') == 'elsewhere', e)
+        check('같은 주소: 함께 쓰는 것으로 보이면 까닭을 진단에 적는다', any(f['kind'] == 'shared-host' and 'seed' in f['text'] and 'prefix' in f['text'] for f in m.summary['findings']), m.summary['findings'])
+        m.doc['systems'][2]['hosts'] = ['seed.plants.example']
+        m.sync()
+        check('같은 주소: 자기 주소를 따로 적어 둔 서비스에는 다른 주소의 호출을 붙이지 않는다', not m.edge('app', 'seed'), m.edge('app', 'seed'))
+    with tempfile.TemporaryDirectory() as tmp:
+        same = {'left/src/LeftController.java': spring('LeftController', 'GET /items/list'), 'right/src/RightController.java': spring('RightController', 'GET /items/list'),
+                'app/src/api.ts': "import axios from 'axios';\nexport const a = () => axios.get('https://gate.plants.example/items/list');\n"}
+        m = Map(tmp, same, [('left', 'java', 'src', dict(hosts=H)), ('right', 'java', 'src', dict(hosts=H)), ('app', 'ts', 'src')])
+        p = m.meta.get('pending', [])
+        check('같은 주소: 가를 근거가 없으면 잇지 않고 확인이 필요한 호출로 남기며 까닭을 적는다', not m.edge('app', 'left') and not m.edge('app', 'right') and len(p) == 1 and p[0].get('why') == 'shared-host'
+              and any(f['kind'] == 'shared-host' for f in m.summary['findings']), (p, m.summary['findings']))
+        m.doc['external'] = [dict(id='old', name='옛 서버', hosts=H, paths=['/legacy/**'])]
+        m.doc['systems'][1].pop('hosts')
+        with open(os.path.join(m.src, 'app', 'src', 'api.ts'), 'a', encoding='utf-8') as f:
+            f.write("export const b = () => axios.get('https://gate.plants.example/legacy/items/list');\n")
+        m.sync()
+        old = [e for e in m.edges if e['k'] == 'http' and m.units[e['t']]['sys'] == 'old']
+        check('같은 주소: 레거시와 주소를 나눠 쓰면 경로 꼴로 가른다', m.api('app', 'left') == {'GET /items/list'} and len(old) == 1 and old[0]['routes'] == ['GET /legacy/items/list'], (m.http, old))
+
+
+def logs():
+    print('접속 로그: 코드 연결에서 추정한 앞 경로로 맞춘다')
+    calls = lambda *ps: "import axios from 'axios';\n" + ''.join(f"export const f{i} = () => axios.get('{p}');\n" for i, p in enumerate(ps))
+    line = lambda path, ua='-': f'10.0.0.9 - - [01/Mar/2026:10:00:00 +0900] "GET {path} HTTP/1.1" 200 10 "-" "{ua}"\n'
+
+    def ingest(m, text, *more):
+        p = os.path.join(m.ws, 'access.log')
+        with open(p, 'w', encoding='utf-8') as f:
+            f.write(text)
+        out = m.run('ingest', p, *more)
+        return json.load(open(os.path.join(m.ws, 'atlas-runtime.json'), encoding='utf-8')), out
+    with tempfile.TemporaryDirectory() as tmp:
+        m = Map(tmp, {'tea/src/TeaController.java': spring('TeaController', 'GET /brew/list', 'GET /brew/one', 'GET /leaf/all', 'GET /cup/{id}'), 'app/src/api.ts': calls('/gw/tea/brew/list', '/gw/tea/brew/one', '/gw/tea/leaf/all')},
+                [('tea', 'java', 'src'), ('app', 'ts', 'src')])
+        check('접속 로그: 추정한 앞 경로가 분석 결과에 실린다', m.meta.get('prefixes') and m.meta['prefixes'][0]['prefix'] == '/gw/tea' and m.meta['prefixes'][0]['to'] == 'tea', m.meta.get('prefixes'))
+        doc, out = ingest(m, line('/gw/tea/brew/list') * 3 + line('/gw/tea/cup/7') + line('/other/brew/list') + line('/leaf/all'))
+        got = {r['route']: r['n'] for r in doc['routes']}
+        check('접속 로그: 설정에 적지 않은 앞 경로도 떼고 맞춘다', got == {'GET /brew/list': 3, 'GET /cup/{id}': 1, 'GET /leaf/all': 1} and doc.get('inferred') == 4, (got, doc.get('inferred')))
+        check('접속 로그: 추정하지 않은 앞 경로는 맞추지 않는다', any('/other/brew/list' in k for k, _ in doc['unmatched']), doc['unmatched'])
+    with tempfile.TemporaryDirectory() as tmp:
+        own = {'tea': ('GET /brew/list', 'GET /brew/one', 'GET /leaf/all'), 'coffee': ('GET /brew/list', 'GET /brew/one', 'GET /bean/all')}
+        files = {f'{k}/src/{k.capitalize()}Controller.java': spring(k.capitalize() + 'Controller', *v) for k, v in own.items()}
+        files.update({'tea-app/src/api.ts': calls('https://tea.example/gw/brew/list', 'https://tea.example/gw/brew/one', 'https://tea.example/gw/leaf/all'), 'coffee-app/src/api.ts': calls('https://coffee.example/gw/brew/list', 'https://coffee.example/gw/brew/one', 'https://coffee.example/gw/bean/all')})
+        m = Map(tmp, files, [('tea', 'java', 'src', dict(hosts=['tea.example'])), ('coffee', 'java', 'src', dict(hosts=['coffee.example'])), ('tea-app', 'ts', 'src'), ('coffee-app', 'ts', 'src')])
+        doc, out = ingest(m, line('/gw/brew/list') * 2)
+        check('접속 로그: 두 서버에 똑같이 맞으면 고르지 않고 따로 알린다', not doc['routes'] and doc.get('ambiguous', {}).get('n') == 2 and '고르지 않은 요청 2건' in out, (doc['routes'], doc.get('ambiguous')))
+        doc, out = ingest(m, line('/gw/brew/list') * 2, '--from', 'coffee-app')
+        check('접속 로그: 부른 앱을 알면 그 앱이 부르는 서버의 것으로 맞춘다', [(r['id'].split(':')[0], r['n']) for r in doc['routes']] == [('coffee', 2)], doc['routes'])
+        doc, out = ingest(m, line('/gw/brew/list') * 2, '--instance', 'tea.example')
+        check('접속 로그: 받은 주소를 알면 그 서버의 것으로 맞춘다', [(r['id'].split(':')[0], r['n']) for r in doc['routes']] == [('tea', 2)], doc['routes'])
+        doc, out = ingest(m, line('/gw/brew/list') * 2 + line('/gw/leaf/all'))
+        check('접속 로그: 같은 기록의 다른 요청이 한 서버로만 갔으면 그 서버의 것으로 본다', {r['id'].split(':')[0]: r['n'] for r in doc['routes'] if 'brew' in r['route']} == {'tea': 2}, doc['routes'])
+
+
+def impl():
+    print('인터페이스: 부르는 곳에서 구현 클래스까지 잇는다')
+    J = 'shop/src/main/java/shop/'
+    iface = lambda n, *ms: f'package shop;\npublic interface {n} {{\n' + ''.join(f'    {x};\n' for x in ms) + '}\n'
+    cls = lambda n, face, ann, *ms: f'package shop;\n{ann}\npublic class {n} implements {face} {{\n' + ''.join(f'    @Override public {x} {{ return null; }}\n' for x in ms) + '}\n'
+    with tempfile.TemporaryDirectory() as tmp:
+        files = {
+            J + 'OrderService.java': iface('OrderService', 'String place(String id)', 'String place(String id, int count)'),
+            J + 'OrderServiceImpl.java': cls('OrderServiceImpl', 'OrderService', '@Service', 'String place(String id)', 'String place(String id, int count)'),
+            J + 'PayService.java': iface('PayService', 'String pay(String id)'),
+            J + 'CardPay.java': cls('CardPay', 'PayService', '@Service("card")', 'String pay(String id)'),
+            J + 'CashPay.java': cls('CashPay', 'PayService', '@Service("cash")', 'String pay(String id)'),
+            J + 'MailSender.java': iface('MailSender', 'String mail(String to)'),
+            J + 'FastMail.java': cls('FastMail', 'MailSender', '@Primary\n@Component', 'String mail(String to)'),
+            J + 'SlowMail.java': cls('SlowMail', 'MailSender', '@Component', 'String mail(String to)'),
+            J + 'StockRepo.java': iface('StockRepo', 'String stock(String id)'),
+            J + 'DbStock.java': cls('DbStock', 'StockRepo', '', 'String stock(String id)'),
+            J + 'FileStock.java': cls('FileStock', 'StockRepo', '', 'String stock(String id)'),
+            'shop/src/main/resources/beans.xml': '<beans>\n<bean id="dbStock" class="shop.DbStock"/>\n<bean id="mainStock" class="shop.FileStock"/>\n<bean id="stockDesk" class="shop.StockDesk"><property name="repo" ref="mainStock"/></bean>\n</beans>\n',
+            J + 'StockDesk.java': 'package shop;\npublic class StockDesk {\n    private StockRepo repo;\n    public void setRepo(StockRepo repo) { this.repo = repo; }\n    public String look() { return repo.stock("1"); }\n}\n',
+            J + 'Counter.java': '''package shop;
+@RestController
+public class Counter {
+    static final String CASH = "cash";
+    @Autowired private OrderService orderService;
+    @Autowired @Qualifier("card") private PayService payService;
+    @Resource(name = "cash") private PayService second;
+    @Autowired private PayService anyPay;
+    @Autowired private MailSender mailSender;
+    @Autowired private ApplicationContext ctx;
+    private final PayService third;
+    public Counter(@Qualifier(CASH) PayService p) { this.third = p; }
+    @PostMapping("/orders/place") public String one() { return orderService.place("1"); }
+    public String two() { return orderService.place("1", 2); }
+    public String byQualifier() { return payService.pay("1"); }
+    public String byResource() { return second.pay("1"); }
+    public String byConstructor() { return third.pay("1"); }
+    public String unknown() { return anyPay.pay("1"); }
+    public String primary() { return mailSender.mail("a"); }
+    public String made() { PayService p = new CashPay(); return p.pay("1"); }
+    public String beanName() { PayService p = (PayService) ctx.getBean("card"); return p.pay("1"); }
+    public String beanConst() { return ((PayService) ctx.getBean(CASH)).pay("1"); }
+    public String beanType() { return ctx.getBean(OrderService.class).place("1"); }
+    public String beanBoth() { MailSender m = ctx.getBean("slowMail", MailSender.class); return m.mail("a"); }
+    public String beanDynamic(String kind) { PayService p = (PayService) ctx.getBean(kind + "Pay"); return p.pay("1"); }
+}
+''',
+            'android/src/Repo.kt': '''package shop
+interface CartRepo { fun load(id: String): String }
+class LiveCart : CartRepo { override fun load(id: String): String { return id } }
+class CartModel(private val repo: CartRepo) { fun open() { repo.load("1") } }
+interface Clock { fun tick(): Long }
+class RealClock : Clock { override fun tick(): Long { return 1 } }
+class TestClock : Clock { override fun tick(): Long { return 0 } }
+class Timer(@Named("RealClock") private val clock: Clock) { fun run() { clock.tick() } }
+class Lost(private val clock: Clock) { fun run() { clock.tick() } }
+class Picker(private val ctx: ApplicationContext) { fun run() { ctx.getBean<CartRepo>().load("1") } }
+''',
+            'ios/src/Cart.swift': '''protocol CartStore { func fetch(id: String) -> String }
+final class LiveStore: CartStore { func fetch(id: String) -> String { return id } }
+final class MemoryStore: CartStore { func fetch(id: String) -> String { return "" } }
+final class CartScreen {
+    let store: CartStore
+    init(store: CartStore) { self.store = store }
+    func open() { _ = store.fetch(id: "1") }
+}
+final class AppBuilder { func build() -> CartScreen { return CartScreen(store: LiveStore()) } }
+final class Preview {
+    let store: CartStore
+    init(_ s: CartStore) { store = s }
+    func show() { _ = store.fetch(id: "2") }
+}
+''',
+        }
+        m = Map(tmp, files, [('shop', 'java', 'src/main/java'), ('android', 'kotlin', 'src'), ('ios', 'swift', 'src')])
+        impls = lambda c, u='Counter': {k: v for k, v in m.calls(u, c).items() if not k.startswith(('OrderService.', 'PayService.', 'MailSender.', 'StockRepo.', 'CartRepo.', 'Clock.', 'CartStore.'))}
+        check('인터페이스: 구현이 하나면 그 구현으로 잇는다', impls('one') == {'OrderServiceImpl.place': False}, m.calls('Counter', 'one'))
+        ou = next(i for i, u in enumerate(m.units) if u['name'] == 'OrderServiceImpl')
+        two = [c for u in m.units if u['name'] == 'Counter' for x in u['m'] if x['n'] == 'two' for c in x['c'] if c[0] == ou]
+        check('인터페이스: 이름이 같은 메서드가 여럿이면 인자 수가 맞는 것으로 잇는다', len(two) == 1 and 'int count' in m.units[ou]['m'][two[0][1]]['s'], two)
+        check('인터페이스: 인터페이스로 가는 호출도 남는다', 'OrderService.place' in m.calls('Counter', 'one'))
+        check('인터페이스: @Qualifier 로 가른다', impls('byQualifier') == {'CardPay.pay': False}, impls('byQualifier'))
+        check('인터페이스: @Resource(name) 로 가른다', impls('byResource') == {'CashPay.pay': False}, impls('byResource'))
+        check('인터페이스: 생성자 매개변수의 @Qualifier 와 상수 이름으로 가른다', impls('byConstructor') == {'CashPay.pay': False}, impls('byConstructor'))
+        check('인터페이스: 가를 근거가 없으면 모두 후보로 표시한다', impls('unknown') == {'CardPay.pay': True, 'CashPay.pay': True}, impls('unknown'))
+        check('인터페이스: @Primary 를 고른다', impls('primary') == {'FastMail.mail': False}, impls('primary'))
+        check('인터페이스: 그 자리에서 만든 구현을 고른다', impls('made') == {'CashPay.pay': False}, impls('made'))
+        check('인터페이스: XML 의 property ref 로 가른다', impls('look', 'StockDesk') == {'FileStock.stock': False}, impls('look', 'StockDesk'))
+        check('getBean: 이름으로 꺼낸 빈', impls('beanName') == {'CardPay.pay': False}, impls('beanName'))
+        check('getBean: 상수 이름과 캐스트로 바로 부르는 꼴', impls('beanConst') == {'CashPay.pay': False}, impls('beanConst'))
+        check('getBean: 타입으로 꺼낸 빈', impls('beanType') == {'OrderServiceImpl.place': False}, impls('beanType'))
+        check('getBean: 이름과 타입을 함께 준 꼴은 @Primary 보다 이름이 먼저다', impls('beanBoth') == {'SlowMail.mail': False}, impls('beanBoth'))
+        check('getBean: 이름을 실행할 때 만들면 고르지 않고 후보로 둔다', impls('beanDynamic') == {'CardPay.pay': True, 'CashPay.pay': True}, impls('beanDynamic'))
+        check('인터페이스(Kotlin): 하나뿐인 구현 · @Named · getBean<T>()', impls('open', 'CartModel') == {'LiveCart.load': False} and impls('run', 'Timer') == {'RealClock.tick': False} and impls('run', 'Picker') == {'LiveCart.load': False}, (impls('open', 'CartModel'), impls('run', 'Timer'), impls('run', 'Picker')))
+        check('인터페이스(Kotlin): 가르지 못하면 후보', impls('run', 'Lost') == {'RealClock.tick': True, 'TestClock.tick': True}, impls('run', 'Lost'))
+        check('인터페이스(Swift): 만드는 곳에서 넘긴 구현을 고르고, 모르면 후보', impls('open', 'CartScreen') == {'LiveStore.fetch': False} and impls('show', 'Preview') == {'LiveStore.fetch': True, 'MemoryStore.fetch': True}, (impls('open', 'CartScreen'), impls('show', 'Preview')))
+        cu = next(i for i, u in enumerate(m.units) if u['name'] == 'Counter')
+        g = {m.units[e['t']]['name']: e.get('guess', 0) for e in m.edges if e['s'] == cu and e['k'] == 'use'}
+        check('인터페이스: 확실한 구현으로는 보통 선이 생긴다', g.get('OrderServiceImpl') == 0 and g.get('CashPay') == 0, g)
+
+
+def proc():
+    print('저장 프로시저: 테이블과 다른 DB 대상으로 잇고, SQL 의 별칭을 테이블로 읽지 않는다')
+    J, R = 'shop/src/main/java/shop/', 'shop/src/main/resources/mapper/'
+    st = {
+        'callOne': '<select id="callOne" statementType="CALLABLE">{call USP_POT_LIST(#{id, mode=IN}, #{out, mode=OUT, jdbcType=VARCHAR})}</select>',
+        'callRet': '<update id="callRet" statementType="CALLABLE">{ #{ret, mode=OUT, jdbcType=INTEGER} = call dbo.USP_POT_SAVE(#{id}) }</update>',
+        'execTwo': '<select id="execTwo">EXEC @r = [dbo].[USP_POT_COUNT] @id = #{id}</select>',
+        'pack': '<update id="pack" statementType="CALLABLE">BEGIN PKG_POT.CLOSE_DAY(#{day}); END;</update>',
+        'dyn': '<update id="dyn" statementType="CALLABLE">{call ${name}(#{id})}</update>',
+        'dynSql': '<select id="dynSql">EXEC sp_executesql #{sql}</select>',
+        'tree': '<select id="tree">WITH A AS (SELECT ID FROM POT_NODE WHERE UP IS NULL UNION ALL SELECT N.ID FROM POT_NODE N JOIN A ON N.UP = A.ID) SELECT * FROM A</select>',
+        'same': '<select id="same">WITH POT_LOG AS (SELECT * FROM POT_LOG WHERE DAY = #{day}) SELECT * FROM POT_LOG</select>',
+        'alias': '<update id="alias">UPDATE P SET P.NAME = #{name} FROM POT_ITEM P JOIN POT_KIND K ON K.ID = P.KIND</update>',
+        'temp': '<insert id="temp">CREATE TEMPORARY TABLE TMP_POT AS SELECT * FROM POT_ITEM; INSERT INTO POT_SUM SELECT * FROM TMP_POT</insert>',
+        'func': '<select id="func">SELECT * FROM FN_POTS(#{id}) F JOIN SHOPDB.dbo.POT_KIND K ON K.ID = F.ID, #TMP T</select>',
+        'hint': '<select id="hint">SELECT * FROM POT_ITEM (NOLOCK) WHERE ID = #{id}</select>',
+        'gone': '<delete id="gone">DELETE P FROM POT_ITEM P WHERE P.ID = #{id}</delete>',
+        'word': "<select id=\"word\">SELECT 'exec USP_NOT_THIS' AS T FROM POT_ITEM</select>",
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        m = Map(tmp, {
+            R + 'PotMapper.xml': '<mapper namespace="shop.PotMapper">\n' + '\n'.join(st.values()) + '\n</mapper>\n',
+            J + 'PotMapper.java': 'package shop;\npublic interface PotMapper {\n' + ''.join(f'    Object {k}(Object p);\n' for k in st) + '    @Select("{call USP_POT_NOTE(#{id})}") @Options(statementType = StatementType.CALLABLE) Object noted(String id);\n}\n',
+            J + 'PotDao.java': '''package shop;
+public class PotDao {
+    public void jdbc(Connection c) throws Exception { CallableStatement s = c.prepareCall("{? = call USP_POT_JDBC(?, ?)}"); }
+    public void exec(JdbcTemplate t) { t.execute("EXEC USP_POT_EXEC"); }
+    public void simple(DataSource d) { new SimpleJdbcCall(d).withProcedureName("USP_POT_SIMPLE").execute(); }
+    public void text() { log.info("Call support for USP_POT_HELP"); show("exec summary is ready"); }
+}
+''',
+            J + 'PotRepository.java': 'package shop;\npublic interface PotRepository {\n    @Procedure(procedureName = "USP_POT_JPA")\n    void close(String day);\n}\n',
+            'node/src/pots.ts': "export async function closeDay(db) { return db.query('CALL usp_pot_node($1)', [1]); }\n",
+        }, [('shop', 'java', 'src/main/java'), ('node', 'ts', 'src')])
+        db = lambda k, u='PotMapper': m.db(u, k)
+        check('프로시저: 매퍼의 {call …} (CALLABLE)', db('callOne') == {('proc', 'USP_POT_LIST', 'x')}, db('callOne'))
+        check('프로시저: 돌려받는 값이 있는 꼴과 dbo 를 뗀 이름', db('callRet') == {('proc', 'USP_POT_SAVE', 'x')}, db('callRet'))
+        check('프로시저: EXEC @r = [dbo].[이름]', db('execTwo') == {('proc', 'USP_POT_COUNT', 'x')}, db('execTwo'))
+        check('프로시저: 오라클 블록은 패키지 이름을 남긴다', db('pack') == {('proc', 'PKG_POT.CLOSE_DAY', 'x')}, db('pack'))
+        check('프로시저: 이름을 실행할 때 붙이는 것 · sp_executesql 은 지어내지 않는다', not db('dyn') and not db('dynSql'), (db('dyn'), db('dynSql')))
+        check('프로시저: 어노테이션 SQL', db('noted') == {('proc', 'USP_POT_NOTE', 'x')}, db('noted'))
+        check('프로시저: prepareCall · execute · withProcedureName · @Procedure', [db(k, 'PotDao') for k in ('jdbc', 'exec', 'simple')] == [{('proc', f'USP_POT_{k}', 'x')} for k in ('JDBC', 'EXEC', 'SIMPLE')] and db('close', 'PotRepository') == {('proc', 'USP_POT_JPA', 'x')},
+              [db(k, 'PotDao') for k in ('jdbc', 'exec', 'simple')] + [db('close', 'PotRepository')])
+        check('프로시저: 안내 문구에 든 call · exec 는 프로시저가 아니다', not db('text', 'PotDao') and not db('word') - {('table', 'POT_ITEM', 'r')}, (db('text', 'PotDao'), db('word')))
+        nu = [u for u in m.units if u['sys'] == 'node' and u['kind'] == 'proc']
+        check('프로시저(TS): db.query 의 CALL', [u['name'] for u in nu] == ['usp_pot_node'], nu)
+        check('프로시저: 선에 실행으로 표시하고 요약에 개수가 나온다', any(e['k'] == 'db' and e.get('ops') == 'x' for e in m.edges) and m.summary['procs'] == sum(u['kind'] == 'proc' for u in m.units) and '저장 프로시저' in m.out)
+        names = {u['name'] for u in m.units if u['kind'] == 'table'}
+        check('SQL 별칭: 자기를 다시 부르는 WITH 이름은 테이블이 아니다', db('tree') == {('table', 'POT_NODE', 'r')}, db('tree'))
+        check('SQL 별칭: WITH 이름과 같은 실제 테이블은 남는다', db('same') == {('table', 'POT_LOG', 'r')}, db('same'))
+        check('SQL 별칭: UPDATE 별칭 … FROM 은 실제 테이블의 쓰기다', ('table', 'POT_ITEM', 'w') in db('alias') and 'P' not in names, db('alias'))
+        check('SQL 별칭: DELETE 별칭 FROM', ('table', 'POT_ITEM', 'w') in db('gone'), db('gone'))
+        check('SQL 별칭: 임시 테이블 · 테이블 함수 · #TMP 는 테이블이 아니다', db('temp') == {('table', 'POT_ITEM', 'r'), ('table', 'POT_SUM', 'w')} and db('func') == {('table', 'POT_KIND', 'r')}, (db('temp'), db('func')))
+        check('SQL 별칭: DB.소유자.테이블 은 테이블 이름으로, 잠금 힌트는 무시한다', db('hint') == {('table', 'POT_ITEM', 'r')} and names == {'POT_NODE', 'POT_LOG', 'POT_ITEM', 'POT_KIND', 'POT_SUM'}, names)
+
+
+def samedb():
+    print('같은 테이블: 어느 DB 인지 견줘 다르면 잇지 않고 모르면 추정으로 표시한다')
+    SECRET = 'swor' + 'dfish-77'
+    word = 'pass' + 'word'
+
+    def server(sid, conf, tables=('POT_ITEM',), extra=None):
+        out = {f'{sid}/src/main/java/{sid}/ItemMapper.java': f'package {sid};\npublic interface ItemMapper {{\n' + ''.join(f'    Object q{i}();\n' for i, _ in enumerate(tables)) + '}\n',
+               f'{sid}/src/main/resources/mapper/ItemMapper.xml': f'<mapper namespace="{sid}.ItemMapper">' + ''.join(f'<select id="q{i}">SELECT ID FROM {t}</select>' for i, t in enumerate(tables)) + '</mapper>'}
+        for name, text in conf.items():
+            out[f'{sid}/src/main/resources/{name}'] = text
+        out.update({f'{sid}/{k}': v for k, v in (extra or {}).items()})
+        return out
+    yml = lambda url: f'spring:\n  datasource:\n    url: {url}\n    username: keeper\n    {word}: {SECRET}\n'
+    J = 'java', 'src/main/java'
+
+    def verdict(a, b, more=None, cfg=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            m = Map(tmp, {**server('left', a), **server('right', b), **(more or {})}, [('left', *J, (cfg or {}).get('left', {})), ('right', *J, (cfg or {}).get('right', {}))])
+            e = [e for e in m.edges if e['k'] == 'mirror' and e.get('how') == 'table']
+            blob = m.raw + open(os.path.join(m.ws, 'atlas-manifest.json'), encoding='utf-8').read() + ''.join(open(os.path.join(d, f), encoding='utf-8').read() for d, _, fs in os.walk(os.path.join(m.ws, 'atlas-store')) for f in fs)
+            leak.extend(w for w in (SECRET, 'db1.plants.example', 'db2.plants.example', 'potdb', 'keeper') if w in blob)
+            return 'none' if not e else 'guess' if e[0].get('guess') else 'same'
+    leak = []
+    A, B = 'jdbc:mysql://db1.plants.example:3306/potdb?useSSL=false', 'jdbc:mariadb://db1.plants.example/potdb'
+    other, far, copy = 'jdbc:mysql://db1.plants.example:3306/soildb', 'jdbc:mysql://db2.plants.example:3306/soildb', 'jdbc:mysql://db2.plants.example:3306/potdb'
+    app = 'application.yml'
+    with concurrent.futures.ThreadPoolExecutor(4) as ex:
+        go = lambda *a, **k: ex.submit(verdict, *a, **k)
+        same = go({app: yml(A)}, {'application.properties': f'spring.datasource.url={B}\n'})
+        diff = go({app: yml(A)}, {app: yml(other)})
+        diff2 = go({app: yml(A)}, {app: yml(far)})
+        maybe = go({app: yml(A)}, {app: yml(copy)})
+        env = go({app: yml(A)}, {app: yml('${DB_URL}')})
+        none = go({app: yml(A)}, {})
+        local = go({app: yml('jdbc:mysql://localhost:3306/potdb')}, {app: yml('jdbc:mysql://localhost:3306/potdb')})
+        prod = go({'application-dev.yml': yml(A), 'application-prod.yml': yml(A)}, {'application-dev.yml': yml(A), 'application-prod.yml': yml(other)})
+        docs = go({app: yml('jdbc:mysql://localhost/x') + '---\nspring:\n  config:\n    activate:\n      on-profile: prod\n  datasource:\n    url: ' + A + '\n'}, {'application-prod.yml': yml(A)})
+        xml = go({'context.xml': f'<beans><bean id="ds" class="x.Pool"><property name="url" value="{other}"/></bean></beans>'}, {'jdbc.properties': f'jdbc.url={A}\n', 'context.xml': '<beans><bean id="ds" class="x.Pool"><property name="url" value="${jdbc.url}"/></bean></beans>'})
+        two = {'src/main/java/left/PotDb.java': 'package left;\n@Configuration\n@MapperScan(basePackages = "left", sqlSessionFactoryRef = "potFactory")\npublic class PotDb {\n    @Bean @ConfigurationProperties(prefix = "app.pot") public DataSource pot() { return null; }\n}\n'}
+        multi = f'app:\n  pot:\n    jdbc-url: {A}\n  soil:\n    jdbc-url: {far}\n'
+        scan = go({app: multi}, {app: yml(far)}, more={'left/' + k: v for k, v in two.items()})
+        open2 = go({app: multi}, {app: yml(far)})
+        said = go({app: yml('${DB_URL}')}, {}, cfg={'left': {'database': '화분'}, 'right': {'database': '화분'}})
+        said2 = go({app: yml(A)}, {app: yml(A)}, cfg={'left': {'database': '화분'}, 'right': {'database': '흙'}})
+    check('같은 테이블: 같은 서버의 같은 DB 로 확인되면 잇고 추정이 아니다 (yml · properties, 드라이버와 포트 표기가 달라도)', same.result() == 'same', same.result())
+    check('같은 테이블: 서버가 같고 DB 가 다르면 잇지 않는다', diff.result() == 'none', diff.result())
+    check('같은 테이블: 서버도 DB 도 다르면 잇지 않는다', diff2.result() == 'none', diff2.result())
+    check('같은 테이블: DB 이름은 같고 서버가 다르면 추정으로 표시한다 (복제본일 수 있다)', maybe.result() == 'guess', maybe.result())
+    check('같은 테이블: 주소가 환경 변수로 들어오거나 설정이 없으면 추정으로 표시한다', env.result() == 'guess' and none.result() == 'guess', (env.result(), none.result()))
+    check('같은 테이블: localhost 끼리는 같은 DB 로 보지 않는다', local.result() == 'guess', local.result())
+    check('같은 테이블: 운영 환경의 설정을 먼저 견준다', prod.result() == 'none' and docs.result() == 'same', (prod.result(), docs.result()))
+    check('같은 테이블: XML 데이터소스와 properties 의 값', xml.result() == 'none', xml.result())
+    check('같은 테이블: 데이터소스가 여럿이면 @MapperScan 으로 짝짓고, 짝을 모르면 추정으로 표시한다', scan.result() == 'none' and open2.result() == 'guess', (scan.result(), open2.result()))
+    check('같은 테이블: 설정에 적은 database 이름이 먼저다', said.result() == 'same' and said2.result() == 'none', (said.result(), said2.result()))
+    check('같은 테이블: 접속 주소 · DB 이름 · 계정 · 비밀값은 지도 데이터와 캐시에 남지 않는다', not leak, leak)
+    with tempfile.TemporaryDirectory() as tmp:
+        m = Map(tmp, {**server('left', {app: yml(A)}), **server('right', {app: yml(other)}), **server('third', {})}, [(s, *J) for s in ('left', 'right', 'third')])
+        got = {(m.units[e['s']]['sys'], m.units[e['t']]['sys'], e.get('guess', 0)) for e in m.edges if e['k'] == 'mirror'}
+        check('같은 테이블: 셋 이상이면 쌍마다 본다. 다른 것끼리는 잇지 않는다', ('left', 'right', 0) not in got and ('left', 'right', 1) not in got and got and all(g[2] == 1 for g in got), got)
+        check('같은 테이블: 판정 개수가 요약에 나온다', m.summary['same_tables'] == dict(same=0, other=1, unknown=2) and '다른 DB 라 잇지 않음 1' in m.out, m.summary['same_tables'])
+
+
+GROUPS = dict(nav=nav, wrap=wrap, host=host, logs=logs, impl=impl, proc=proc, samedb=samedb)
+
+if __name__ == '__main__':
+    if len(sys.argv) == 3 and sys.argv[1] == '--one':
+        GROUPS[sys.argv[2]]()
+        raise SystemExit(1 if fails else 0)
+    names = [n for n in sys.argv[1:] if n in GROUPS] or list(GROUPS)
+    with concurrent.futures.ThreadPoolExecutor(max(2, min(4, (os.cpu_count() or 2) // 2))) as pool:       # 묶음끼리는 서로 쓰는 것이 없다: 나눠 동시에 돌린다
+        runs = [(n, pool.submit(subprocess.run, [sys.executable, os.path.abspath(__file__), '--one', n], capture_output=True, text=True)) for n in names]
+        bad = []
+        for n, f in runs:
+            r = f.result()
+            print(r.stdout, end='')
+            bad += [re.sub(r'  ← .*', '', x)[6:].strip() for x in r.stdout.splitlines() if x.startswith('  실패')]
+            if r.returncode and not any(x.startswith('  실패') for x in r.stdout.splitlines()):
+                print(r.stderr[-3000:])
+                bad.append(f'{n} 묶음이 끝까지 돌지 못했습니다')
+    print('\n' + (f'실패 {len(bad)}건: ' + ', '.join(bad) if bad else '모두 통과'))
+    raise SystemExit(1 if bad else 0)

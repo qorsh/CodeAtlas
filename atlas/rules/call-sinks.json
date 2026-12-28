@@ -1,0 +1,33 @@
+{
+  "id": "call-sinks",
+  "title": "요청을 실제로 내보내는 자리와 화면을 옮기는 자리. 주소 인자의 식을 풀고, 감싼 함수면 부르는 곳까지 거슬러 올라간다 (engine/trace.py)",
+  "rules": [
+    {"id": "fetch", "type": "sink", "langs": ["ts", "js"], "quick": "fetch", "match": "^(?:(?:window|globalThis|self)\\.)?fetch$", "url": 0, "method_in": [1], "own_first": true},
+    {"id": "axios", "type": "sink", "langs": ["ts", "js"], "quick": "axios", "match": "^axios(?:\\.request)?$", "url": 0, "url_key": ["url"], "method_in": [0, 1]},
+    {"id": "axios-instance-call", "type": "sink", "langs": ["ts", "js"], "quick": "\\w", "match": "^\\w+$|\\.request$", "url": 0, "url_key": ["url"], "method_in": [0, 1], "instance": true},
+    {"id": "axios-instance", "type": "sink", "langs": ["ts", "js"], "quick": "\\.\\s*(?:get|post|put|patch|delete|head)", "match": "\\.(get|post|put|patch|delete|head)$", "url": 0, "method_group": 1, "instance": true},
+    {"id": "http-verb", "type": "sink", "langs": ["ts", "js"], "quick": "axios|http|ky|got|\\$", "match": "(?:^|\\.)(?:axios|\\$?http|httpClient|ky|got|superagent|\\$|jQuery)\\.(get|post|put|patch|delete|head|getJSON)$", "url": 0, "method_group": 1, "method_map": {"getJSON": "GET"}, "own_first": true},
+    {"id": "client-verb", "type": "sink", "langs": ["ts", "js"], "quick": "api|client|request|instance", "match": "(?:^|\\.)(?:api|apiClient|client|instance|request)\\.(get|post|put|patch|delete)$", "url": 0, "method_group": 1, "own_first": true, "quiet": true},
+    {"id": "http-request", "type": "sink", "langs": ["ts", "js"], "quick": "[hH]ttp|request|ajax|got|ky", "match": "(?:^|\\.)(?:CapacitorHttp|Http|http|https|httpClient)\\.request$|(?:^|\\.)(?:\\$|jQuery|uni|wx|Taro)\\.(?:ajax|request)$|^(?:ky|got|\\$fetch|ofetch)$", "url": 0, "url_key": ["url"], "method_in": [0, 1], "own_first": true},
+    {"id": "native-http", "type": "sink", "langs": ["ts", "js"], "quick": "CapacitorHttp|\\bHttp\\b", "match": "(?:^|\\.)(?:CapacitorHttp|Http)\\.(get|post|put|patch|delete)$", "url": 0, "url_key": ["url"], "url_key_only": true, "method_group": 1, "own_first": true},
+    {"id": "xhr", "type": "sink", "langs": ["ts", "js"], "quick": "\\.\\s*open", "match": "(?i)(?:xhr|xmlhttp|request|req)\\w*\\.open$", "url": 1, "method_arg": 0},
+
+    {"id": "url-connection", "type": "sink", "langs": ["java", "kotlin"], "quick": "openConnection", "match": "openConnection$", "recv": "\\.\\s*$", "url": "recv", "method_near": "(?:setRequestMethod\\(\\s*|requestMethod\\s*=\\s*)(?:\"(\\w+)\"|([\\w.]+))"},
+    {"id": "okhttp", "type": "sink", "langs": ["java", "kotlin"], "quick": "url", "match": "(?:^|\\.)url$", "recv": "(?:Builder\\s*\\(\\s*\\)[^;{}]*|\\b\\w*[bB]uilder\\s*)\\.\\s*$", "url": 0, "method_near": "\\.\\s*(get|post|put|patch|delete|head)\\s*\\(|\\.\\s*method\\(\\s*(?:\"(\\w+)\"|(\\w+))", "near_before": false, "near_stop": "\\.\\s*build\\s*\\(\\s*\\)"},
+    {"id": "http-client-request", "type": "sink", "langs": ["java", "kotlin"], "quick": "Http(?:Get|Post|Put|Delete|Patch)", "match": "^Http(Get|Post|Put|Delete|Patch)$", "url": 0, "method_group": 1},
+    {"id": "rest-template", "type": "sink", "langs": ["java", "kotlin"], "quick": "ForObject|ForEntity|ForLocation", "match": "(?i)(?:rest|http|template)\\w*\\.(getForObject|getForEntity|postForObject|postForEntity|postForLocation|patchForObject)$", "url": 0, "method_group": 1},
+    {"id": "rest-exchange", "type": "sink", "langs": ["java", "kotlin"], "quick": "exchange", "match": "(?i)(?:rest|http|template)\\w*\\.exchange$", "url": 0, "method_arg": 1},
+    {"id": "web-client", "type": "sink", "langs": ["java", "kotlin"], "quick": "uri", "match": "(?:^|\\.)uri$", "recv": "\\.\\s*(?:get|post|put|patch|delete|head|method)\\s*\\([^()]*\\)\\s*\\.\\s*$", "url": 0, "method_near": "\\.\\s*(get|post|put|patch|delete|head)\\s*\\(\\s*\\)\\s*\\.\\s*uri", "near_before": true},
+    {"id": "jdk-client", "type": "sink", "langs": ["java", "kotlin"], "quick": "uri", "match": "(?:^|\\.)uri$", "recv": "HttpRequest\\s*\\.\\s*newBuilder\\s*\\(\\s*\\)[^;]*\\.\\s*$", "url": 0, "method_near": "\\.\\s*(GET|POST|PUT|DELETE)\\s*\\(|\\.\\s*method\\(\\s*\"(\\w+)\"", "near_stop": "\\.\\s*build\\s*\\(\\s*\\)"},
+    {"id": "jdk-client-new", "type": "sink", "langs": ["java", "kotlin"], "quick": "newBuilder", "match": "^HttpRequest\\.newBuilder$", "url": 0, "method_near": "\\.\\s*(GET|POST|PUT|DELETE)\\s*\\(|\\.\\s*method\\(\\s*\"(\\w+)\"", "near_stop": "\\.\\s*build\\s*\\(\\s*\\)"},
+    {"id": "volley", "type": "sink", "langs": ["java", "kotlin"], "quick": "Request", "match": "^(?:String|JsonObject|JsonArray)Request$", "url": 1, "method_arg": 0},
+    {"id": "ktor", "type": "sink", "langs": ["kotlin"], "quick": "[cC]lient|http", "match": "(?i)(?:^|\\.)\\w*(?:client|http)\\.(get|post|put|patch|delete)$", "url": 0, "method_group": 1, "own_first": true, "quiet": true},
+
+    {"id": "url-request", "type": "sink", "langs": ["swift"], "quick": "URLRequest", "match": "^(?:NSMutable)?URLRequest$", "url": 0, "url_label": ["url"], "method_near": "\\.\\s*httpMethod\\s*=\\s*(?:\"(\\w+)\"|([\\w.]+))"},
+    {"id": "url-session", "type": "sink", "langs": ["swift"], "quick": "dataTask|downloadTask|data|download", "match": "(?i)(?:session|shared)\\w*\\.(?:dataTask|downloadTask|dataTaskPublisher|data|download)$", "url": 0, "url_label": ["with", "from", "for"], "method": "GET", "skip_built": ["URLRequest", "NSMutableURLRequest"]},
+    {"id": "alamofire", "type": "sink", "langs": ["swift"], "quick": "request", "match": "^(?:AF|Alamofire|(?:\\w+\\.)*[sS]ession|(?:\\w+\\.)*sessionManager)\\.(?:request|upload|download)$", "url": 0, "method_label": ["method"], "skip_built": ["URLRequest"]},
+
+    {"id": "nav-js", "type": "sink", "kind": "nav", "langs": ["ts", "js"], "quick": "navigate|push|replace|redirect|prefetch", "match": "(?i)(?:^|\\.)(?:navigate|navigateTo|navigateByUrl|redirect|permanentRedirect)$|(?:^|\\.)\\$?(?:router|history|navigation|navigator)\\.(?:push|replace|navigate|prefetch)$", "url": 0, "url_key": ["pathname", "path", "url", "to"], "quiet": true},
+    {"id": "nav-app", "type": "sink", "kind": "nav", "langs": ["kotlin", "java", "swift"], "quick": "navigate|push|open|go", "match": "(?i)(?:^|\\.)(?:navigate|navigateTo)$|(?:router|navigator|navController|coordinator)\\.(?:push|replace|open|go|goTo)$", "url": 0, "url_label": ["to", "path", "route", "url"], "quiet": true}
+  ]
+}
