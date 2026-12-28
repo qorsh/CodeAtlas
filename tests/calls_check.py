@@ -2,7 +2,7 @@
 """연결 정확도 시험: 이어져야 하는 것은 이어지고, 근거가 없는 것은 이어지지 않는지 본다.
 
   python3 tests/calls_check.py              # 묶음들을 나눠 동시에 돌린다
-  python3 tests/calls_check.py nav wrap     # 고른 묶음만 (nav wrap host logs impl proc samedb)
+  python3 tests/calls_check.py nav wrap     # 고른 묶음만 (nav wrap alts doubt grow host logs impl proc samedb)
 
 이름은 모두 지어낸 것이다(찻집 · 책방 · 화분 가게). 임시 폴더에 여러 언어의 작은 앱과 서버를 만들고, 실제 명령(sync · ingest)을 돌려 결과 파일을 본다.
 """
@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ATLAS = os.path.join(REPO, 'atlas', 'atlas.py')
@@ -294,6 +295,177 @@ static NSString * const kLogin = @"/v1/oc/login";
         check('읽지 못한 호출: 그 메서드에도 표시한다', any(x.get('ur') for u in m.units if u['sys'] == 'web' for x in u.get('m', []) if x['n'] == 'openLink'))
 
 
+def alts():
+    print('갈래: 주소나 메서드를 골라 쓰는 호출은 갈래마다 이어지고, 못 읽은 갈래는 알린다')
+    R = [f'GET /kiln/p{i}' for i in range(40)] + ['GET /clay/list', 'GET /clay/find', 'POST /clay/save', 'PUT /clay/save', 'GET /api/glaze', 'POST /api/glaze', 'PUT /api/glaze']
+    two = {'GET /clay/list', 'GET /clay/find'}
+    # 이름: (언어, 소스, 이어져야 하는 API, 읽지 못한 호출의 까닭들)
+    many = ' : '.join(f"k === {i} ? '/kiln/p{i}'" for i in range(11)) + " : '/kiln/p11'"
+    huge = ' : '.join(f"k === {i} ? '/kiln/p{i}'" for i in range(39)) + " : '/kiln/p39'"
+    T = {
+        'axget': ('ts', "export function f(k) { return axios.get(k ? '/clay/list' : '/clay/find'); }", two, []),
+        'inst': ('ts', "const http = axios.create({ baseURL: '/clay' });\nexport function f(k) { return http.get(k ? '/list' : '/find'); }", two, []),
+        'based': ('ts', "export function f(k) { return axios.get(BASE + (k ? '/clay/list' : '/clay/find')); }", two, []),
+        'tpl': ('ts', "export function f(k) { return fetch(`${BASE}${k ? '/clay/list' : '/clay/find'}`); }", two, []),
+        'post': ('ts', "export function f(k, b) { return axios.post(k ? '/clay/save' : '/api/glaze', b); }", {'POST /clay/save', 'POST /api/glaze'}, []),
+        'opt': ('ts', "export function f(k) { return axios({ url: k ? '/clay/list' : '/clay/find' }); }", two, []),
+        'local': ('ts', "export function f(k) { let u = '/clay/list'; if (k) { u = '/clay/find'; } return fetch(u); }", two, []),
+        'orelse': ('ts', "export function f(u) { return fetch(u || '/clay/list'); }", {'GET /clay/list'}, []),
+        'twelve': ('ts', f'export function f(k) {{ return fetch({many}); }}', {f'GET /kiln/p{i}' for i in range(12)}, []),
+        'verb': ('ts', "export function f(b) { return axios({ url: '/api/glaze', method: b ? 'POST' : 'PUT' }); }", {'POST /api/glaze', 'PUT /api/glaze'}, []),
+        'late': ('ts', "export function f() { const init: RequestInit = {}; init.method = 'PUT'; return fetch('/api/glaze', init); }", {'PUT /api/glaze'}, []),
+        'half': ('ts', "export function f(k, o) { return fetch(k ? '/clay/list' : o.link.href2()); }", {'GET /clay/list'}, ['part']),
+        'req': ('ts', "export function f() { return fetch(new Request('/api/glaze', { method: 'POST' })); }", {'POST /api/glaze'}, []),
+        'reqput': ('ts', "export function f(b) { const r = new Request('/clay/save', { method: 'PUT', body: b }); return fetch(r); }", {'PUT /clay/save'}, []),
+        'reqget': ('ts', "export function f() { return fetch(new Request('/api/glaze')); }", {'GET /api/glaze'}, []),
+        'reqwrap': ('ts', "function send(r: Request) { return fetch(r); }\nexport function f() { return send(new Request('/api/glaze', { method: 'PUT' })); }", {'PUT /api/glaze'}, None),
+        'java': ('java', 'package k;\nclass K { RestTemplate restTemplate; void f(boolean k) { restTemplate.getForObject(k ? "/clay/list" : "/clay/find", String.class); } }', two, []),
+        'javasw': ('java', 'package k;\nclass K { RestTemplate restTemplate; String base;\n String url(int k) { switch (k) { case 0: return base + "/clay/list"; default: return base + "/clay/find"; } }\n void f(int k) { restTemplate.getForObject(url(k), String.class); } }', two, []),
+        'when': ('kotlin', 'package k\nclass K(val c: OkHttpClient) {\n fun f(k: Int) { val u = when (k) {\n  0 -> "/clay/list"\n  else -> { log("x")\n "/clay/find" } }\n  c.newCall(Request.Builder().url(BASE + u).build()).execute() }\n}', two, []),
+        'ifelse': ('kotlin', 'package k\nclass K(val c: OkHttpClient) { fun f(k: Int) { c.newCall(Request.Builder().url(BASE + (if (k == 0) "/clay/list" else "/clay/find")).build()).execute() } }', two, []),
+        'swift': ('swift', 'import Foundation\nclass K { func f(_ k: Int) { let p = k == 0 ? "/clay/list" : "/clay/find"; URLSession.shared.dataTask(with: URL(string: base + p)!).resume() } }', two, []),
+        # 알려야 하는 것: 이름이 흔한 함수(api.get), 옵션을 밖에서 받는 것, 메서드로 묶이지 않는 자리
+        'quiet': ('ts', "import { api } from 'net-kit';\nexport function f(kind) { return api.get(endpointOf(kind)); }", set(), ['maybe']),
+        'spread': ('ts', "export function f(o) { return axios({ ...o, timeout: 3 }); }", set(), ['caller']),
+        'nokey': ('ts', "export function f() { return axios({ method: 'POST', ...window.conf }); }", set(), ['value']),
+        'top': ('ts', "fetch('/api/glaze');\nfetch(window.where);", {'GET /api/glaze'}, ['value']),
+        'topcls': ('ts', "import axios from 'axios';\naxios.get('/clay/list');\nexport default class A extends React.Component { state = { p: axios.get('/clay/find') }; render() { return null; } }\naxios.get(window.where);", two, ['value']),
+        'topkt': ('kotlin', 'package k\nfun list(c: OkHttpClient) { c.newCall(Request.Builder().url(BASE + "/clay/list").build()).execute() }\nval z = Request.Builder().url(BASE + "/clay/find").build()\nval w = Request.Builder().url(remote.link).build()', two, ['value']),
+        'topsw': ('swift', 'import Foundation\nfunc list() { URLSession.shared.dataTask(with: URL(string: base + "/clay/list")!).resume() }\nlet t = URLSession.shared.dataTask(with: URL(string: base + "/clay/find")!)', two, []),
+        'newrest': ('java', 'package k;\nclass K { static { new RestTemplate().getForObject(X.u(), String.class); } void f(String b) { new RestTemplate().getForObject(b + "/clay/list", String.class); new RestTemplate().exchange(b + "/clay/save", HttpMethod.PUT, null, String.class); } }', {'GET /clay/list', 'PUT /clay/save'}, ['value']),
+        'given': ('ts', "export function send(r: Request) { return fetch(r); }", set(), ['value']),
+        'base': ('ts', "export function a(base, b) { return fetch(base + '/clay/save', { method: 'PUT', body: b }); }\nexport function b(base, path) { return fetch(base + path); }\nexport function c(path) { return fetch('/clay' + path); }", {'PUT /clay/save'}, ['caller', 'caller']),
+        'store': ('ts', "const client = new Map();\nexport function f(k) { return client.get(k); }", set(), []),
+        # 함수를 값으로 넘긴 것은 읽은 것이다
+        'swr': ('ts', "import useSWR from 'swr';\nconst fetcher = (url: string) => fetch(url).then(r => r.json());\nexport function A() { return useSWR('/clay/list', fetcher); }", {'GET /clay/list'}, []),
+        'each': ('ts', "export function f() { return ['/clay/list', '/clay/find'].map(p => fetch(p)); }", two, []),
+        'eachfn': ('ts', "const load = (p: string) => fetch(p);\nexport function f() { return ['/clay/list', '/clay/find'].map(load); }", two, []),
+        'huge': ('ts', f'export function f(k) {{ return fetch({huge}); }}', None, ['many']),
+        'torn': ('ts', "import { api } from './one';\nexport function f() { return api.send('/clay/save'); }\n", {'POST /clay/save'}, None),
+    }
+    ext = dict(ts='t.ts', java='K.java', kotlin='K.kt', swift='K.swift')
+    files = {f'{k}/src/{ext[lang]}': src + '\n' for k, (lang, src, _, _) in T.items()}
+    files['torn/src/one.ts'] = "export const api = { send(u: string) { return fetch(BASE + u, { method: 'POST' }); } };\n"
+    bad, wide = {}, []
+    for net in (True, False):                         # 넓은 그물 규칙을 켠 앱과 켜지 않은 앱: 결과가 같아야 한다
+        with tempfile.TemporaryDirectory() as tmp:
+            m = Map(tmp, {'srv/src/KilnController.java': spring('KilnController', *R), **files}, [('srv', 'java', 'src')] + [(k, t[0], 'src', *([NET] if net else [])) for k, t in T.items()])
+        got = {k: (m.api(k, 'srv'), [e['why'] for e in m.diag[k]['unread_ex']]) for k in T}
+        bad.update({(k, net): got[k] for k, (_, _, want, why) in T.items() if want is not None and got[k][0] != want or why is not None and got[k][1] != why})
+        wide.append(len(got['huge'][0]))
+    pick = lambda *ks: {k: v for k, v in bad.items() if k[0] in ks}
+    ks = ('axget', 'inst', 'based', 'tpl', 'post', 'opt', 'local', 'orelse', 'twelve')
+    check('갈래: 삼항식 · if 로 고른 주소(TS)는 갈래마다 이어지고, 하나도 말없이 사라지지 않는다', not pick(*ks), pick(*ks))
+    ks = ('verb', 'late')
+    check('갈래: 갈래마다 다른 메서드, 나중에 넣은 메서드(init.method = …)를 읽는다', not pick(*ks), pick(*ks))
+    ks = ('java', 'javasw', 'when', 'ifelse', 'swift')
+    check('갈래: Java 삼항식 · switch, Kotlin when · if, Swift 삼항식', not pick(*ks), pick(*ks))
+    ks = ('req', 'reqput', 'reqget', 'reqwrap')
+    check('갈래: new Request(주소, { method }) 의 메서드를 읽는다. 만들어 넘긴 것도 같다', not pick(*ks), pick(*ks))
+    ks = ('half', 'huge')
+    check('갈래: 일부 갈래만 읽었거나 갈래가 너무 많으면 읽지 못한 호출로도 알린다', not pick(*ks), pick(*ks))
+    ks = ('quiet', 'spread', 'nokey', 'top', 'topcls', 'topkt', 'topsw', 'newrest', 'given', 'base')
+    check('갈래: 흔한 이름의 함수 · 밖에서 받은 옵션 · 함수 밖의 호출도 못 읽으면 알린다', not pick(*ks), pick(*ks))
+    ks = ('store',)
+    check('갈래: 저장소(Map)의 get 은 요청으로 보지 않는다', not pick(*ks), pick(*ks))
+    ks = ('swr', 'each', 'eachfn', 'torn')
+    check('갈래: 함수를 값으로 넘기거나(useSWR) 목록을 돌며 부른 것은 읽고, 못 읽었다고 하지 않는다', not pick(*ks), pick(*ks))
+    check('갈래: 갈래가 너무 많은 호출도 읽은 만큼은 잇는다', min(wide) >= 30, wide)
+
+
+def doubt():
+    print('화면인지 요청인지: 화면 경로와 같은 글을 요청하면 추정으로 잇고, 잇지 않은 것은 알린다')
+    R = ['GET /shelf/list', 'GET /shelf/find', 'POST /shelf/save', 'GET /shelf/one', 'GET /shelf/two', 'GET /report/daily', 'GET /export/file']
+    with tempfile.TemporaryDirectory() as tmp:
+        m = Map(tmp, {
+            'srv/src/ShelfController.java': spring('ShelfController', *R),
+            'req/src/App.tsx': '''import { callServer } from 'net-kit';
+export const App = () => <Routes><Route path="/shelf/list" element={<L />} /><Route path="/shelf/find" element={<F />} /><Route path="/shelf/save" element={<S />} /></Routes>;
+export function L() { return callServer('/shelf/list'); }
+export function F() { return useQuery({ queryKey: ['x'], url: '/shelf/find' }); }
+export function S() { return axios.post('/shelf/save', {}); }
+''',
+            'lit/src/App.tsx': '''import { Btn, show } from 'ui-kit';
+export const App = () => <Routes><Route path="/shelf/list" element={<L />} /></Routes>;
+export function L() { return show('/shelf/list'); }
+export function M() { return <Btn to="/shelf/find" />; }
+''',
+            'hook/src/App.tsx': '''import { useNavigate, useRouter, useHistory, useLocation, A, redirect as away } from 'react-router-dom';
+import { goto } from '$app/navigation';
+export function P1() { const nav = useNavigate(); return nav('/report/daily'); }
+export function P2() { const { push } = useRouter(); push('/report/daily'); }
+export function P3() { const h = useHistory(); h.push('/report/daily'); }
+export function P4() { const { replace: swap } = useRouter(); swap(`/report/daily`); }
+export function P5() { const [, setPlace] = useLocation(); setPlace('/report/daily'); }
+export function P6() { goto('/report/daily'); }
+export function P7() { return away('/report/daily'); }
+export function P8() { return <A href="/report/daily">x</A>; }
+export function P9(props: { nav: NavigateFunction }) { const { nav } = props; const go = useNavigation(); go.navigate('/report/daily'); }
+''',
+            'push/src/net.ts': '''import { send } from './send';
+export const push = (path: string, b: unknown) => send(path, b);
+export function save(b) { return push('/shelf/save', b); }
+export function useRouterList() { return fetch('/shelf/list'); }
+''',
+            'push/src/send.ts': "export function send(path: string, b: unknown) { return fetch(BASE + path, { method: 'POST', body: JSON.stringify(b) }); }\n",
+            'page/src/App.tsx': '''export function D() { window.location.href = '/export/file'; }
+export function E() { window.open('/report/daily'); }
+export function G() { return <a href="/shelf/one">x</a>; }
+''',
+            'any/src/t.ts': "export function f(m) { return fetch('/both/way', { method: m.kind }); }\nexport function g(m) { return fetch('/only/way', { method: m.kind }); }\n",
+            'srv2/src/BothController.java': spring('BothController', 'GET /both/way', 'POST /both/way', 'GET /only/way'),
+        }, [('srv', 'java', 'src'), ('srv2', 'java', 'src')] + [(k, 'ts', 'src', NET) for k in ('req', 'lit', 'hook', 'push', 'page', 'any')])
+        why = lambda a, b='srv': {(r, e.get('why')) for e in m.edge(a, b) for r in e['routes']}
+        by = {(x[1], x[2]) for x in m.http.get(('req', 'srv'), ())}
+        check('화면인지 요청인지: 화면 경로와 같은 이름의 요청이 사라지지 않는다', by == {('L', 'GET /shelf/list'), ('F', 'GET /shelf/find'), ('S', 'POST /shelf/save')}, by)
+        check('화면인지 요청인지: 모르는 함수에 넘긴 것은 추정으로 표시하고, 요약에 개수가 나온다', '화면 경로와 같은 글(추정) 1' in m.out, m.out[-2500:])
+        check('화면인지 요청인지: 잇지 않은 것은 파일과 줄로 알린다', not m.api('lit', 'srv') and {(e['line'], e['path']) for e in m.diag['lit']['screen_ex']} == {(3, '/shelf/list'), (4, '/shelf/find')} and '화면 경로와 같은 글이라 잇지 않음: ' in m.out
+              and any(f['kind'] == 'screen-lits' and f['id'] == 'lit' for f in m.summary['findings']), (m.api('lit', 'srv'), m.diag['lit']))
+        check('화면인지 요청인지: 훅에서 받은 이름(useNavigate · useRouter · useHistory · useLocation) · goto · 라우터의 태그는 화면 이동이다', not m.api('hook', 'srv'), m.http.get(('hook', 'srv')))
+        check('화면인지 요청인지: push 라는 이름의 통신 함수와 useRouter 로 시작하는 내 함수는 그대로 이어진다', m.api('push', 'srv') == {'POST /shelf/save', 'GET /shelf/list'} and all(w is None for _, w in why('push')), why('push'))
+        check('화면인지 요청인지: 브라우저가 옮겨 가는 주소(location.href · window.open · <a href>)는 추정으로 잇는다', why('page') == {('GET /export/file', 'page'), ('GET /report/daily', 'page'), ('GET /shelf/one', 'page')}, why('page'))
+        check('메서드를 모르는 호출: 같은 경로에 메서드가 여럿이면 추정, 하나뿐이면 추정이 아니다', '메서드를 모르는 호출(추정) 1' in m.out, m.out[-2500:])
+    pw = 'zz' + 'secret' + '9'
+    who = 'https://bob:' + pw + '@'
+    with tempfile.TemporaryDirectory() as tmp:
+        m = Map(tmp, {'srv/src/ShelfController.java': spring('ShelfController', *R), 'web/src/t.ts': f'''const conf = {{ dev: '{who}d.shelf.example', prod: '{who}p.shelf.example' }};
+export function a(e) {{ return fetch(conf[e] + '/shelf/list'); }}
+export function b() {{ return axios.get('{who}d.shelf.example/shelf/find'); }}
+export function c() {{ return kit.go('{who}d.shelf.example/none/x'); }}
+export function d() {{ return fetch('{who}d.shelf.example/none/y'); }}
+''', 'app/src/K.kt': f'package k\nclass K {{ val base = "{who}d.shelf.example"\n fun f() {{ c.newCall(Request.Builder().url("$base/shelf/one").build()) }} }}\n'},
+                [('srv', 'java', 'src'), ('web', 'ts', 'src', NET), ('app', 'kotlin', 'src', NET)])
+        left = [os.path.relpath(os.path.join(r, f), m.ws) for r, _, fs in os.walk(m.ws) for f in fs if pw in open(os.path.join(r, f), encoding='utf-8', errors='replace').read()]
+        check('주소 안의 계정: 결과 · 캐시 · 출력 어디에도 남지 않고, 호출은 이어진다', not left and pw not in m.out and m.api('web', 'srv') == {'GET /shelf/list', 'GET /shelf/find'} and m.api('app', 'srv') == {'GET /shelf/one'}, (left, m.http))
+
+
+def grow():
+    print('분석 시간: 파일이 네 배가 되면 시간도 네 배쯤이다')
+    def one(kind, n):
+        if kind == 'fn':                              # 파일 하나에 요청이 몰린 꼴
+            files = {'web/src/a.ts': 'export async function all(b) {\n' + ''.join(f"  let u{i} = '/pot/r{i}'; if (b) u{i} = '/pot/s{i}'; await fetch(u{i}, {{ method: 'POST', body: b }});\n" for i in range(n)) + '}\n'}
+        elif kind == 'miss':                          # 주소를 읽지 못하는 함수가 몰린 꼴
+            files = {'web/src/a.ts': ''.join(f'export function f{i}(o) {{ return axios({{ ...o }}); }}\nexport function g{i}() {{ return api.get(u{i}); }}\n' for i in range(n))}
+        else:                                         # 같은 이름의 함수가 파일마다 있는 꼴
+            files = {f'web/src/p{i}.ts': f"const get = (u: string) => fetch(BASE + u);\nexport async function load() {{ return get('/pot/r{i}'); }}\nexport async function save(b) {{ const x = await load(); return fetch('/pot/w{i}', {{ method: 'POST', body: b }}); }}\n" for i in range(n)}
+        with tempfile.TemporaryDirectory() as tmp:
+            for rel, text in {**files, 'srv/src/PotController.java': spring('PotController', 'GET /pot/{id}')}.items():
+                os.makedirs(os.path.dirname(os.path.join(tmp, rel)), exist_ok=True)
+                open(os.path.join(tmp, rel), 'w', encoding='utf-8').write(text)
+            os.makedirs(os.path.join(tmp, 'ws'))
+            cfg = os.path.join(tmp, 'ws', 'atlas.config.json')
+            json.dump(dict(name='grow', sources=[dict(name=x, path=os.path.join(tmp, x)) for x in ('web', 'srv')], systems=[dict(id='web', name='web', lang='ts', source='web', roots=['src']), dict(id='srv', name='srv', lang='java', source='srv', roots=['src'])]), open(cfg, 'w', encoding='utf-8'))
+            t = time.time()
+            r = subprocess.run([sys.executable, ATLAS, '--config', cfg, 'sync', '--no-fetch'], capture_output=True, text=True)
+            return time.time() - t if not r.returncode else 999
+    def ratio(kind, a):
+        small, big = min(one(kind, a) for _ in range(2)), one(kind, a * 4)
+        return big < max(3.0, small * 8), f'{a}개 {small:.1f}초 · {a * 4}개 {big:.1f}초'
+    check('분석 시간: 같은 이름의 함수가 파일마다 있어도 제곱으로 늘지 않는다', *ratio('files', 100))
+    check('분석 시간: 한 함수에 변수와 요청이 몰려 있어도 제곱으로 늘지 않는다', *ratio('fn', 400))
+    check('분석 시간: 주소를 읽지 못하는 함수가 많아도 제곱으로 늘지 않는다', *ratio('miss', 400))
+
+
 def host():
     print('같은 주소: 한 주소를 여러 서비스가 함께 쓸 때 앞 경로로 가른다')
     sys.path.insert(0, os.path.join(REPO, 'atlas'))
@@ -494,6 +666,11 @@ def proc():
         'func': '<select id="func">SELECT * FROM FN_POTS(#{id}) F JOIN SHOPDB.dbo.POT_KIND K ON K.ID = F.ID, #TMP T</select>',
         'hint': '<select id="hint">SELECT * FROM POT_ITEM (NOLOCK) WHERE ID = #{id}</select>',
         'gone': '<delete id="gone">DELETE P FROM POT_ITEM P WHERE P.ID = #{id}</delete>',
+        'hint2': '<select id="hint2">SELECT * FROM POT_ITEM(NOLOCK) LEFT JOIN POT_KIND(FORCESEEK) ON 1=1 JOIN POT_SUM WITH (NOEXPAND) ON 1=1</select>',
+        'union': '<select id="union">WITH POT_LOG AS (SELECT * FROM POT_ITEM UNION SELECT * FROM POT_LOG) SELECT * FROM POT_LOG</select>',
+        'unionAll': '<select id="unionAll">WITH POT_LOG AS (SELECT * FROM POT_ITEM UNION ALL SELECT * FROM POT_LOG) SELECT * FROM POT_LOG</select>',
+        'recur': '<select id="recur">WITH RECURSIVE B AS (SELECT ID FROM POT_NODE UNION SELECT N.ID FROM POT_NODE N JOIN B ON N.UP = B.ID) SELECT * FROM B</select>',
+        'pack2': '<update id="pack2" statementType="CALLABLE">DECLARE V NUMBER; BEGIN PKG_POT.OPEN_DAY(#{day}); IF #{x} = 1 THEN PKG_POT.FILL(#{day}, NVL(#{n}, 0)); END IF; DBMS_OUTPUT.PUT_LINE(1); #{r, mode=OUT} := PKG_POT.COUNT_ALL(#{day}); COMMIT; END;</update>',
         'word': "<select id=\"word\">SELECT 'exec USP_NOT_THIS' AS T FROM POT_ITEM</select>",
     }
     with tempfile.TemporaryDirectory() as tmp:
@@ -516,6 +693,7 @@ public class PotDao {
         check('프로시저: 돌려받는 값이 있는 꼴과 dbo 를 뗀 이름', db('callRet') == {('proc', 'USP_POT_SAVE', 'x')}, db('callRet'))
         check('프로시저: EXEC @r = [dbo].[이름]', db('execTwo') == {('proc', 'USP_POT_COUNT', 'x')}, db('execTwo'))
         check('프로시저: 오라클 블록은 패키지 이름을 남긴다', db('pack') == {('proc', 'PKG_POT.CLOSE_DAY', 'x')}, db('pack'))
+        check('프로시저: 오라클 블록 안의 여러 프로시저를 모두 읽고, 내장 패키지와 함수는 뺀다', db('pack2') == {('proc', f'PKG_POT.{x}', 'x') for x in ('OPEN_DAY', 'FILL', 'COUNT_ALL')}, db('pack2'))
         check('프로시저: 이름을 실행할 때 붙이는 것 · sp_executesql 은 지어내지 않는다', not db('dyn') and not db('dynSql'), (db('dyn'), db('dynSql')))
         check('프로시저: 어노테이션 SQL', db('noted') == {('proc', 'USP_POT_NOTE', 'x')}, db('noted'))
         check('프로시저: prepareCall · execute · withProcedureName · @Procedure', [db(k, 'PotDao') for k in ('jdbc', 'exec', 'simple')] == [{('proc', f'USP_POT_{k}', 'x')} for k in ('JDBC', 'EXEC', 'SIMPLE')] and db('close', 'PotRepository') == {('proc', 'USP_POT_JPA', 'x')},
@@ -527,6 +705,8 @@ public class PotDao {
         names = {u['name'] for u in m.units if u['kind'] == 'table'}
         check('SQL 별칭: 자기를 다시 부르는 WITH 이름은 테이블이 아니다', db('tree') == {('table', 'POT_NODE', 'r')}, db('tree'))
         check('SQL 별칭: WITH 이름과 같은 실제 테이블은 남는다', db('same') == {('table', 'POT_LOG', 'r')}, db('same'))
+        check('SQL 별칭: WITH 이름과 같은 실제 테이블을 UNION 뒤에서 읽어도 남는다. UNION ALL 이면 다른 문장이 테이블로 쓸 때만 남긴다', db('union') == db('unionAll') == {('table', 'POT_ITEM', 'r'), ('table', 'POT_LOG', 'r')} and db('recur') == {('table', 'POT_NODE', 'r')}, (db('union'), db('unionAll'), db('recur')))
+        check('SQL 별칭: 괄호로 붙은 다른 힌트(FORCESEEK · NOEXPAND)도 테이블을 가리지 않는다', db('hint2') == {('table', x, 'r') for x in ('POT_ITEM', 'POT_KIND', 'POT_SUM')}, db('hint2'))
         check('SQL 별칭: UPDATE 별칭 … FROM 은 실제 테이블의 쓰기다', ('table', 'POT_ITEM', 'w') in db('alias') and 'P' not in names, db('alias'))
         check('SQL 별칭: DELETE 별칭 FROM', ('table', 'POT_ITEM', 'w') in db('gone'), db('gone'))
         check('SQL 별칭: 임시 테이블 · 테이블 함수 · #TMP 는 테이블이 아니다', db('temp') == {('table', 'POT_ITEM', 'r'), ('table', 'POT_SUM', 'w')} and db('func') == {('table', 'POT_KIND', 'r')}, (db('temp'), db('func')))
@@ -575,6 +755,13 @@ def samedb():
         multi = f'app:\n  pot:\n    jdbc-url: {A}\n  soil:\n    jdbc-url: {far}\n'
         scan = go({app: multi}, {app: yml(far)}, more={'left/' + k: v for k, v in two.items()})
         open2 = go({app: multi}, {app: yml(far)})
+        only = lambda prof, url: f'spring:\n  config:\n    activate:\n      on-profile: "{prof}"\n  datasource:\n    url: {url}\n'
+        notprod = go({app: only('!prod', other)}, {app: yml(A)})
+        notprod2 = go({app: only('!prod', far) + '---\n' + only('prod', A)}, {app: yml(A)})
+        notlocal = go({app: only('!local', A)}, {app: yml(A)})
+        regions = go({'application-prod-kr.yml': yml(A), 'application-prod-us.yml': yml(other)}, {'application-prod.yml': yml(A)})
+        regions2 = go({'application-prod-kr.yml': yml(A), 'application-prod-us.yml': yml(B)}, {'application-prod.yml': yml(A)})
+        schema = go({app: yml('jdbc:postgresql://db1.plants.example/potdb?currentSchema=pots')}, {app: yml('jdbc:postgresql://db1.plants.example/potdb')})
         said = go({app: yml('${DB_URL}')}, {}, cfg={'left': {'database': '화분'}, 'right': {'database': '화분'}})
         said2 = go({app: yml(A)}, {app: yml(A)}, cfg={'left': {'database': '화분'}, 'right': {'database': '흙'}})
     check('같은 테이블: 같은 서버의 같은 DB 로 확인되면 잇고 추정이 아니다 (yml · properties, 드라이버와 포트 표기가 달라도)', same.result() == 'same', same.result())
@@ -584,6 +771,9 @@ def samedb():
     check('같은 테이블: 주소가 환경 변수로 들어오거나 설정이 없으면 추정으로 표시한다', env.result() == 'guess' and none.result() == 'guess', (env.result(), none.result()))
     check('같은 테이블: localhost 끼리는 같은 DB 로 보지 않는다', local.result() == 'guess', local.result())
     check('같은 테이블: 운영 환경의 설정을 먼저 견준다', prod.result() == 'none' and docs.result() == 'same', (prod.result(), docs.result()))
+    check('같은 테이블: "!prod" 는 운영 설정이 아니다. 운영 주소를 모르면 추정이다', notprod.result() == 'guess' and notprod2.result() == 'same' and notlocal.result() == 'same', (notprod.result(), notprod2.result(), notlocal.result()))
+    check('같은 테이블: 운영 설정이 여럿이고(prod-kr · prod-us) 가리키는 DB 가 다르면 추정, 모두 같으면 같은 DB 다', regions.result() == 'guess' and regions2.result() == 'same', (regions.result(), regions2.result()))
+    check('같은 테이블: 한쪽만 스키마를 적었으면 추정이다', schema.result() == 'guess', schema.result())
     check('같은 테이블: XML 데이터소스와 properties 의 값', xml.result() == 'none', xml.result())
     check('같은 테이블: 데이터소스가 여럿이면 @MapperScan 으로 짝짓고, 짝을 모르면 추정으로 표시한다', scan.result() == 'none' and open2.result() == 'guess', (scan.result(), open2.result()))
     check('같은 테이블: 설정에 적은 database 이름이 먼저다', said.result() == 'same' and said2.result() == 'none', (said.result(), said2.result()))
@@ -595,7 +785,7 @@ def samedb():
         check('같은 테이블: 판정 개수가 요약에 나온다', m.summary['same_tables'] == dict(same=0, other=1, unknown=2) and '다른 DB 라 잇지 않음 1' in m.out, m.summary['same_tables'])
 
 
-GROUPS = dict(nav=nav, wrap=wrap, host=host, logs=logs, impl=impl, proc=proc, samedb=samedb)
+GROUPS = dict(nav=nav, wrap=wrap, alts=alts, doubt=doubt, grow=grow, host=host, logs=logs, impl=impl, proc=proc, samedb=samedb)
 
 if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == '--one':

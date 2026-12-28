@@ -22,13 +22,29 @@ def env_of(rel, text=''):
     """환경: 'prod' · 그 밖의 환경 이름 · ''(가리지 않음). 프로필 이름(text)이 있으면 그것, 없으면 파일 이름과 바로 위 두 폴더에서
     찾는다(application-prod.yml · config/real/jdbc.properties · resources-prod/…). 프로젝트 이름에 든 낱말에 속지 않게 그보다 위는 보지 않는다."""
     if text:
+        no = re.findall(r'!\s*\(?\s*([\w.\-]+)', text.lower())
+        text = re.sub(r'!\s*(?:\([^()]*\)|[\w.\-]+)', ' ', text)                # "!prod" 는 운영이 아닌 모든 환경, "!local" 은 가리지 않은 것에 가깝다
         words = [w for w in re.split(r'[^a-z0-9]+', text.lower()) if w]
+        if no and not words:
+            return 'not-prod' if any(w in PROD for n in no for w in re.split(r'[^a-z0-9]+', n)) else ''
         return 'prod' if any(w in PROD for w in words) else words[0] if words else ''
     parts = rel.replace('\\', '/').split('/')
     words = re.split(r'[^a-z]+', parts[-1].rsplit('.', 1)[0].lower())
     for d in parts[-3:-1]:
         words += [w for w in re.split(r'[^a-z]+', d.lower())] if re.match(r'(?i)(?:resources?|config|conf|env|profiles?)(?:[-_.]|$)', d) else [d.lower()]
     return 'prod' if any(w in PROD for w in words) else next((w for w in words if w in OTHER), '')
+
+
+def merge(props, origin, env, rel, d):
+    """같은 환경의 설정을 합친다. 다른 파일이 같은 이름에 다른 값을 적었으면(application-prod-kr.yml 과 -prod-us.yml, 모듈마다 둔 설정)
+    어느 것이 쓰이는지 알 수 없으므로 풀 수 없는 값으로 바꾼다. 접속 주소는 가리키는 DB 가 같으면 같은 값이다."""
+    have = props.setdefault(env, {})
+    for k, v in d.items():
+        old = have.get(k)
+        if old is not None and old != v and origin.get((env, k)) != rel and not (old.startswith('jdbc:') and parse_jdbc(old) and parse_jdbc(old) == parse_jdbc(v)):
+            v = '${?}'
+        have[k] = v
+        origin[(env, k)] = rel if v != '${?}' else None
 
 
 def flat_yaml(text):
@@ -99,6 +115,8 @@ def compare(a, b):
         return None
     if a[0] != b[0]:
         return 'other'
+    if a[1] == b[1] and a[2] != b[2] and a[2].split('/')[0] == b[2].split('/')[0] and ('/' in a[2]) != ('/' in b[2]):
+        return None                                       # 한쪽만 스키마를 적었다: 기본 스키마가 무엇인지 모른다
     if a[1] == b[1]:
         return ('same' if a[3] == b[3] else None) if a[2] == b[2] else 'other'
     return None if a[2] == b[2] else 'other'
@@ -146,15 +164,15 @@ class Sources:
 
     def __init__(self, root, s):
         self.envs, self.scopes = {}, []
-        base, props, beans, code, scans = {}, {}, [], [], []
+        base, props, beans, code, scans, origin = {}, {}, [], [], [], {}
         for p, rel in _files(root, s):
             low = rel.lower()
             text = _read(p)
             if low.endswith(('.yml', '.yaml')):
                 for prof, d in flat_yaml(text):
-                    props.setdefault(env_of(rel, prof) if prof else env_of(rel), {}).update(d)
+                    merge(props, origin, env_of(rel, prof) if prof else env_of(rel), rel, d)
             elif low.endswith('.properties'):
-                props.setdefault(env_of(rel), {}).update(flat_properties(text))
+                merge(props, origin, env_of(rel), rel, flat_properties(text))
             elif low.endswith('.xml'):
                 if '<bean' in text and re.search(r'jdbc|[dD]ataSource|MapperScanner', text):
                     beans.append((env_of(rel), re.sub(r'<!--.*?-->', '', text, flags=re.S)))

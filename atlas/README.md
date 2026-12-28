@@ -44,7 +44,7 @@ python3 atlas/atlas.py -w <이름> report [--last N]         # 알릴 때 붙여
 - 메서드 간 호출: 공통 엔진은 `a.b(…)` 꼴을 읽는다. 호출을 그렇게 쓰지 않는 언어는 어댑터가 `register_language(…, calls=함수)` 로 "어디서 무엇을 부르고 받는 쪽이 누구인지"의 단서만 넘기고, 대상을 고르는 일은 엔진(`engine/scan.py` 의 `hinted_targets`)이 한다. Objective-C 가 이 길을 쓴다(`langs/objc.py`): `[self a:b:]` · `[super …]` · 블록 안의 `[weakSelf …]` · 프로퍼티 · ivar · 지역 변수의 타입 · 클래스 메서드와 `[[X alloc] init…]` 사슬 · `id<프로토콜>` 델리게이트(그 프로토콜을 채택한 클래스의 구현) · `@selector(…)`
 - 화면과 코드 잇기(`engine/screens.py`): Android 레이아웃(`res/layout`)의 단추를 리스너(`setOnClickListener` 의 `this` · 람다 · 메서드 참조 · 익명 클래스, `onClick` 안의 `switch` · `when` · `if` 갈래, `android:onClick`)를 거쳐 실제로 부르는 메서드에 붙인다. iOS 는 스토리보드의 segue 와 코드의 `performSegueWithIdentifier:` · `instantiateViewControllerWithIdentifier:` 를 여는 화면에 이어 화면 전환 선으로 만든다
 - 화면 파일의 동작 연결(`engine/extras.py`): Swift · Objective-C 시스템의 `.storyboard` · `.xib` 에서 `<action selector destination>` 을 읽어, 그 메서드에 어느 단추(글 · 이벤트 · 파일)가 이어져 있는지 붙인다
-- 호출 따라가기(`engine/trace.py`): 요청을 실제로 내보내는 자리(`rules/call-sinks.json` 의 `sink`)에서 거꾸로 올라가 주소를 읽는다. 지역 변수, 상수, 설정 객체, 더하기 · 템플릿 · 삼항식을 풀고, 주소를 매개변수로 받는 함수면 부르는 자리로 올라간다. 끝내 모르면 `ports.unread_calls` 에 자리와 까닭을 남긴다. 화면 이동(`router.push` · `navigate` · `<Link to>`)의 문자열은 API 호출 후보에서 뺀다
+- 호출 따라가기(`engine/trace.py`): 요청을 실제로 내보내는 자리(`rules/call-sinks.json` 의 `sink`)에서 거꾸로 올라가 주소를 읽는다. 지역 변수, 상수, 설정 객체, 더하기 · 템플릿 · 갈래(삼항식 · `if` · `switch` · `when`)를 풀고, 주소를 매개변수로 받는 함수면 부르는 자리로 올라간다. 끝내 모르면 `ports.unread_calls` 에 자리와 까닭을 남긴다. 화면 이동(`router.push` · `navigate` · `<Link to>`)의 문자열은 API 호출 후보에서 뺀다. 화면 경로와 같은 글인데 요청일 수도 있는 것은 `ports.doubt`(이으면 추정)와 `ports.screens`(잇지 않고 알림)로 나간다
 - 인터페이스에서 구현으로(`engine/impls.py`): 주입 이름 · 빈 이름 · `getBean` · 만드는 글로 구현을 고르고, 못 고르면 후보(`cc`)로 적는다
 - 어느 DB 인지(`dbid.py`): JDBC 설정을 읽어 두 시스템의 같은 이름 테이블이 같은 DB 의 것인지 판정한다. 판정만 돌려주고 접속 정보는 밖으로 내지 않는다
 - 민감값 가리기(`mask.py`): 설명으로 싣는 글(문서 주석 · 시그니처 · 문자열 단서 · 예외 문구 · 커밋 제목)과 코드에 적힌 주소 · 경로에서 값만 모양으로 찾아 `‹가림›` · `‹IP›` 로 바꾼다. 아래 "민감값 가리기" 참고
@@ -81,7 +81,8 @@ python3 atlas/atlas.py -w <이름> report [--last N]         # 알릴 때 붙여
 
 - `match`: 부르는 이름의 정규식. `url`: 주소가 든 인자 번호(`"recv"` 면 받는 쪽), `url_key`: 인자가 객체일 때 주소가 든 열쇠.
 - HTTP 메서드는 `method_group`(이름의 묶음), `method_arg`(인자 번호), `method_in`(객체의 `method`), `method_near`(가까운 글의 정규식) 가운데 하나로 읽는다.
-- `quiet: true` 는 이름이 흔해 요청인지 확실하지 않은 것이다. 주소를 못 읽어도 "읽지 못한 호출"로 세지 않는다.
+- `quiet: true` 는 이름이 흔해 요청인지 확실하지 않은 것이다. 주소를 못 읽으면 까닭을 `maybe`(요청인지도 확실하지 않음)로 적는다.
+- `new: true` 는 `new X(…)` 로 만들 때만 맞춘다. `skip_built: ["Request"]` 는 이미 만든 요청 객체를 넘긴 것이라 만든 자리에서 읽는다는 뜻이다.
 - `"kind": "nav"` 는 화면 이동이다.
 
 ### 응답 코드 규칙 (`status`)
@@ -113,7 +114,7 @@ python3 atlas/atlas.py -w <이름> report [--last N]         # 알릴 때 붙여
 | `pem` | `-----BEGIN … PRIVATE KEY-----` 덩어리 | |
 
 - 기본으로 켜져 있다. 설정 파일에 `"mask": false` 를 적으면 전부 끄고, `"mask": {"off": ["email", "author"]}` 처럼 규칙을 골라 끈다. `"extra": ["정규식"]` 은 맞는 자리를 더 가리고, `"keys": ["칸 이름"]` 은 `credential` 이 그 이름도 보게 한다. `"hosts": ["lunch-corp.example"]` 은 그 도메인과 그 아래의 모든 이름을 사내 주소로 보고 가린다(회사가 공개 도메인을 사내 주소로 쓰는 경우). 설정을 바꾸면 다음 `sync` 가 다시 분석한다.
-- 설명 글은 엔진이 결과를 묶을 때 가리므로 캐시(`atlas-store/`)에도 설명 글은 가린 채로 남는다. 다만 캐시의 접점(호출 경로 · 호스트 · 쿼리 값)은 연결에 써야 해서 원문 그대로다: 캐시 폴더는 밖에 내보내지 않는다. 경로와 호스트는 연결 단계가 원래 글로 맞춘 뒤, 결과 파일(`atlas-data.json` · `atlas-manifest.json` · `atlas-changes.json`)을 쓸 때 가린다. 이때는 `query` 를 쓰지 않는다(`?cmd=list` 처럼 값이 곧 API 이름인 경로가 있다).
+- 설명 글은 엔진이 결과를 묶을 때 가리므로 캐시(`atlas-store/`)에도 설명 글은 가린 채로 남는다. 다만 캐시의 접점(호출 경로 · 호스트 · 쿼리 값)은 연결에 써야 해서 원문 그대로다(주소 안의 계정 `//아이디:비밀번호@` 는 연결에 쓰지 않으므로 떼고 남긴다): 캐시 폴더는 밖에 내보내지 않는다. 경로와 호스트는 연결 단계가 원래 글로 맞춘 뒤, 결과 파일(`atlas-data.json` · `atlas-manifest.json` · `atlas-changes.json`)을 쓸 때 가린다. 이때는 `query` 를 쓰지 않는다(`?cmd=list` 처럼 값이 곧 API 이름인 경로가 있다).
 - 문자열 단서(화면 문구로 고른 문자열)는 값만 떼어 낸 글이라 모양으로는 비밀인지 알 수 없다. 그 문자열이 놓인 자리의 이름(대입의 왼쪽 `API_KEY = "…"`, 사전의 키 `secret: '…'`, 인자 이름, 부른 함수 `setApiKey("…")`)이 비밀을 뜻하면 단서로 싣지 않는다(`engine/extras.py` 의 `secret_slot`).
 - 코드에서 모은 호스트(지도에 없는 주소, 코드에 적힌 주소, 지도 안 서버의 '등록 전' 주소)는 글 전체가 주소이므로 숫자 주소와 내부 이름을 자리와 상관없이 가린다.
 - 코드에 숫자로 적힌 서버 주소는 "지도에 없는 주소" 목록에 `‹IP›:포트` 로 나오고 `masked` 표시가 붙는다. 가린 주소는 화면에서 레거시로 등록할 수 없다. 설정 파일의 `external` 에 주소를 직접 적거나 `ip` 규칙을 끄고 다시 분석한다.

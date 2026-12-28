@@ -11,7 +11,17 @@
 """
 TR_LANGS = {'ts', 'js', 'java', 'kotlin', 'swift'}
 TR_SYNTAX = {'java': 'c'}
-TR_DEPTH, TR_ALTS, TR_STEPS = 14, 8, 6
+TR_DEPTH, TR_ALTS, TR_STEPS = 14, 32, 6
+TR_TABLE = 8             # 열쇠를 모르는 표에 든 것이 이보다 많으면 환경별 주소표가 아니라 목록으로 본다
+tr_over = [False]        # 갈래가 TR_ALTS 를 넘어 일부를 버렸는가. 버렸으면 그 호출을 '읽지 못한 호출'로도 알린다
+
+
+def tr_cap(vals):
+    if len(vals) > TR_ALTS:
+        tr_over[0] = True
+    return vals[:TR_ALTS]
+
+
 UNK = _OC_UNK
 TR_KEYWORDS = TS_KEYWORDS | {'guard', 'when', 'catch', 'func', 'fun', 'synchronized', 'constructor', 'assert', 'sizeof', 'in', 'is', 'as', 'of'}
 unread_calls = []        # [유닛, 멤버|None, 위치, 부른 꼴, 까닭]
@@ -465,10 +475,67 @@ def tr_global_const(ns, name):
     return hits[0] if len(hits) == 1 else None
 
 
+_TR_EACH = re.compile(r'\.\s*(?:map|forEach|flatMap)\s*\(\s*(?:async\s+)?(?:\(\s*([\w$]+)[^()=]*\)|([\w$]+))\s*(?::[^=()]*)?=>|\bfor\s*(?:await\s*)?\(\s*(?:const|let|var)\s+([\w$]+)\s+of\b')
+_tr_each = {}
+
+
+def tr_each(rel):
+    """목록을 도는 변수: [(이름, 시작, 끝, 목록 식의 범위)]."""
+    if rel in _tr_each:
+        return _tr_each[rel]
+    out, code = [], file_info[rel]['code']
+    _tr_each[rel] = out
+    for m in _TR_EACH.finditer(code) if _TRL(file_info[rel]['lang']) == 'ts' else ():
+        if m.group(3):
+            e = tr_close(code, code.index('(', m.start()))
+            k = e + 1
+            while k < len(code) and code[k].isspace():
+                k += 1
+            end = tr_close(code, k) if code[k:k + 1] == '{' else tr_expr_end(tr_doc(rel), k, 'ts')
+            if e > 0:
+                out.append((m.group(3), m.end(), max(end, e), (m.end(), e)))
+            continue
+        b = m.start()
+        while b > 0 and code[b - 1].isspace():
+            b -= 1
+        a = b
+        if code[b - 1:b] == ']':
+            depth = 0
+            while a > 0:
+                a -= 1
+                depth += (code[a] in ')]}') - (code[a] in '([{')
+                if depth == 0:
+                    break
+        else:
+            while a > 0 and (code[a - 1].isalnum() or code[a - 1] in '_$.'):
+                a -= 1
+        out.append((m.group(1) or m.group(2), m.end(), tr_close(code, code.index('(', m.start())), (a, b)))
+    return out
+
+
+def tr_items(d, a, b, ctx):
+    """목록 식에 든 것들의 식. 목록이 글로 적혀 있지 않으면 None."""
+    a, b = tr_shell(d, a, b)
+    if d.code[a:a + 1] == '[' and tr_close(d.code, a, b) == b - 1:
+        return [('expr', d, x, y, ctx) for x, y in tr_split(d, a + 1, b - 1)]
+    rows = tr_ref(d, a, b, ctx) if a < b and ctx.depth < TR_DEPTH and d.code[a] not in '[{(' else []
+    out = []
+    for r in rows:
+        got = tr_items(r[1], r[2], r[3], r[4].at()) if r[0] in ('expr', 'field') else None
+        if got is None:
+            return None
+        out += got
+    return out or None
+
+
 def tr_name(name, ctx):
     """이름이 가리키는 식들: [('expr', 글, a, b, 자리)] · [('param', 함수, 번호, 키)] · [('type', 파일, 이름)]. 모르면 []."""
     fi = file_info[ctx.rel]
     lang, code, d = _TRL(fi['lang']), fi['code'], tr_doc(ctx.rel)
+    loop = max((x for x in tr_each(ctx.rel) if x[0] == name and x[1] <= ctx.pos < x[2]), default=None, key=lambda x: x[1])
+    if loop and ctx.depth < TR_DEPTH:
+        got = tr_items(d, *loop[3], ctx.at(pos=loop[3][0]))
+        return tr_cap(got) if got else [('unk',)]
     for f in tr_enclosing(ctx.rel, ctx.pos):
         got = tr_locals(name, f, ctx, d, code, lang)
         if got:
@@ -487,7 +554,7 @@ def tr_name(name, ctx):
         here = tr_type_at(fi, ctx.pos)
         pick = [r for r in rows if r[0] == here] or [r for r in rows if r[0] == ''] or [r for r in rows if r[0] != 'this'] or []
         if pick:
-            return [('expr', d, a, b, ctx.at(pos=a)) for _, a, b in pick[:TR_ALTS]]
+            return [('expr', d, a, b, ctx.at(pos=a)) for _, a, b in tr_cap(pick)]
     if name in tr_imports(ctx.rel):
         rel, orig = tr_imports(ctx.rel)[name]
         if orig == '*':
@@ -522,37 +589,64 @@ def tr_top(hit, ctx):
     return [('type', rel, name)]
 
 
+_tr_sets, _tr_opened = {}, {}
+_TR_SET = re.compile(r'(?<![\w$.])([\w$]+)\s*[!?]?\s*(?::[^=;(){}\n]{1,80}?)?\s*(\+?=)(?![=>])')
+_TR_OPENED = re.compile(r'\{([^{}]*)\}\s*(?::[^=;]{1,80})?=(?![=>])\s*')
+
+
+def tr_sets(rel, name):
+    """파일에서 name 에 값을 넣는 자리들: [맞은 것], 차례대로. 요청이 수천 개 몰린 함수에서 변수마다 함수 전체를 다시 훑지 않게 이름으로 모아 둔다."""
+    if rel not in _tr_sets:
+        code, by = file_info[rel]['code'], {}
+        for m in re.compile(r'(?<![\w$.])[\w$]+(?=\s*[!?]?\s*(?:[:=]|\+=))').finditer(code):
+            hit = _TR_SET.match(code, m.start())
+            if hit:
+                by.setdefault(m.group(0), []).append(hit)
+        _tr_sets[rel] = {n: ([m.start() for m in ms], ms) for n, ms in by.items()}
+    return _tr_sets[rel].get(name, ([], []))
+
+
+def tr_opened(rel):
+    """const { url } = config 처럼 풀어 받는 자리들."""
+    if rel not in _tr_opened:
+        ms = list(_TR_OPENED.finditer(file_info[rel]['code']))
+        _tr_opened[rel] = ([m.start() for m in ms], ms)
+    return _tr_opened[rel]
+
+
 def tr_locals(name, f, ctx, d, code, lang):
     """함수 안에서 name 에 넣은 식들. 쓰는 자리 앞의 마지막 것부터 거슬러, 그 자리를 반드시 지나는 대입을 만나면 멈춘다(갈래마다 다른 값이면 모두 본다)."""
     fi = file_info[f['rel']]
     if 'opens' not in fi:
         fi['opens'] = [b['open'] for b in fi['blocks']]
-    rx = re.compile(r'(?<![\w$.])' + re.escape(name) + r'\s*[!?]?\s*(?::[^=;(){}\n]{1,80}?)?\s*(\+?=)(?![=>])')
-    found = []
-    for m in rx.finditer(code, f['a'], min(ctx.pos, f['b'])):
-        if any(g['a'] <= m.start() < g['b'] and not g['a'] <= ctx.pos < g['b'] for g in tr_inner(f)):
+    out, found, stop = [], False, min(ctx.pos, f['b'])
+    at, ms = tr_sets(f['rel'], name)
+    for m in reversed(ms[bisect_left(at, f['a']):bisect_left(at, stop)]):
+        if m.end() > stop or any(g['a'] <= m.start() < g['b'] and not g['a'] <= ctx.pos < g['b'] for g in tr_inner(f)):
             continue
-        found.append(m)
-    out = []
-    if not found:                                     # const { url } = config
-        for m in re.compile(r'\{([^{}]*)\}\s*(?::[^=;]{1,80})?=(?![=>])\s*').finditer(code, f['a'], min(ctx.pos, f['b'])):
-            hit = re.search(r'(?<![\w$:.])(?:([\w$]+)\s*:\s*)?' + re.escape(name) + r'(?![\w$]|\s*:)', m.group(1))
-            if hit and lang == 'ts':
-                return tr_member([('expr', d, m.end(), tr_expr_end(d, m.end(), lang), ctx.at(pos=m.start()))], hit.group(1) or name, ctx) or [('unk',)]
-    for m in reversed(found):
+        found = True
         a = m.end()
         e = tr_expr_end(d, a, lang)
         if e > ctx.pos >= a:                          # 자기 식 안에서 자기를 부른다 (url = url + "/x")
             continue
         row = ('expr', d, a, e, ctx.at(pos=m.start()))
-        if m.group(1) == '+=':
+        if m.group(2) == '+=':
             row = ('concat', name, row, ctx.at(pos=m.start()))
         out.append(row)
         k = enclosing(fi['blocks'], fi['opens'], m.start())
-        if m.group(1) == '+=' or k < 0 or fi['blocks'][k]['open'] < ctx.pos <= fi['blocks'][k]['close']:
+        if m.group(2) == '+=' or k < 0 or fi['blocks'][k]['open'] < ctx.pos <= fi['blocks'][k]['close']:
             break
         if len(out) >= TR_ALTS:
+            tr_over[0] = True
             break
+    if not found:                                     # const { url } = config
+        at, ms = tr_opened(f['rel'])
+        for m in ms[bisect_left(at, f['a']):bisect_left(at, stop)]:
+            if m.end() > stop or name not in m.group(1):
+                continue
+            hit = re.search(r'(?<![\w$:.])(?:([\w$]+)\s*:\s*)?' + re.escape(name) + r'(?![\w$]|\s*:)', m.group(1))
+            if hit and lang == 'ts':
+                return tr_member([('expr', d, m.end(), tr_expr_end(d, m.end(), lang), ctx.at(pos=m.start()))], hit.group(1) or name, ctx) or [('unk',)]
     return out
 
 
@@ -638,7 +732,7 @@ def tr_member(rows, key, ctx):
                 got = tr_ref(d, a, b, c.at())
                 if got:
                     out += tr_member(got, key, c.at())
-    return out[:TR_ALTS]
+    return tr_cap(out)
 
 
 _TR_CHAIN = re.compile(r'[A-Za-z_$`][\w$`]*')
@@ -707,7 +801,7 @@ def tr_field(name, ctx):
     pick = [r for r in rows if r[0] == here] or [r for r in rows if r[0] == 'this' and tr_type_at(fi, r[1]) == here]
     if pick:
         got = tr_made_with(ctx.rel, here, code_of(ctx.rel, pick[0][1], pick[0][2])) if len(pick) == 1 else None       # this.base = base
-        return got or [('field', tr_doc(ctx.rel), a, b, ctx.at(pos=a)) for _, a, b in pick[:TR_ALTS]]
+        return got or [('field', tr_doc(ctx.rel), a, b, ctx.at(pos=a)) for _, a, b in tr_cap(pick)]
     return tr_made_with(ctx.rel, here, name) or []
 
 
@@ -762,14 +856,15 @@ def tr_index(rows, d, a, b, ctx):
                 out += [('expr', r[1], *v, r[4]) for v in tr_props(r[1], x, y)[0].values()]
         elif r[0] == 'param':
             out.append(('unk',))
-    return out if len(out) <= TR_ALTS else [('unk',)]          # 환경마다 다른 주소를 담은 표가 아니라 목록이다. 앞의 몇 개만 고르지 않는다
+    return out if len(out) <= TR_TABLE else [('unk',)]          # 환경마다 다른 주소를 담은 표가 아니라 목록이다. 앞의 몇 개만 고르지 않는다
 
 
 # ── 식 풀기 ──  값은 조각의 목록: 글 · UNK · ('P', 함수, 매개변수 번호, 키). 갈래마다 하나씩 여러 값이 나온다
 def tr_product(lists):
     out = [[]]
     for vals in lists:
-        out = [x + y for x in out for y in (vals or [[UNK]])][:TR_ALTS]
+        out = [x + y for x in out for y in (vals or [[UNK]])]
+        out = tr_cap(out)
     return [tr_merge(x) for x in out]
 
 
@@ -801,7 +896,7 @@ def tr_rows_eval(rows, ctx):
     for v in out:
         if v not in uniq:
             uniq.append(v)
-    return uniq[:TR_ALTS] or [[UNK]]
+    return tr_cap(uniq) or [[UNK]]
 
 
 def tr_string(d, q, end, ctx, lang):
@@ -849,6 +944,32 @@ def tr_string(d, q, end, ctx, lang):
     return tr_product(parts)
 
 
+def tr_when(d, a, b):
+    """값으로 쓰는 when · switch 의 갈래마다 마지막 식의 범위. 갈래를 하나도 못 읽으면 None."""
+    code, depth, heads = d.code, 0, []
+    for k in range(a, b):
+        c = code[k]
+        if c in '([{':
+            depth += 1
+        elif c in ')]}':
+            depth -= 1
+        elif depth == 0 and code.startswith('->', k):
+            heads.append((max(code.rfind('\n', a, k), code.rfind(';', a, k), a), k + 2))
+        elif depth == 0 and c == ':' and re.search(r'(?:\bcase\b[^:\n]*|\bdefault\s*)$', code[max(a, k - 200):k]):
+            heads.append((max(code.rfind('case', a, k), code.rfind('default', a, k)), k + 1))
+    out = []
+    for n, (_, x) in enumerate(heads):
+        x, y = tr_trim(d, x, heads[n + 1][0] if n + 1 < len(heads) else b)
+        if code[x:x + 1] == '{' and tr_close(code, x, y) == y - 1:
+            x, y = tr_trim(d, x + 1, y - 1)
+            cut = max([k for k in range(x, y) if code[k] in ';\n' and code[x:k].count('(') == code[x:k].count(')') and code[x:k].count('{') == code[x:k].count('}')], default=x - 1)
+            x, y = tr_trim(d, cut + 1, y)
+        while y > x and code[y - 1] in ';,':
+            y -= 1
+        out.append((x, y))
+    return out or None
+
+
 def tr_cut(d, a, b, lang):
     """맨 바깥의 갈래: 'c ? a : b' · 'x ?? y' · 'x || y' · 'x ?: y' · 'if (c) a else b' → 갈래의 범위들. 갈래가 없으면 None."""
     code, depth, q, nest = d.code, 0, -1, 0
@@ -862,6 +983,9 @@ def tr_cut(d, a, b, lang):
                 unwrap = lambda x, y: (x + 1, y - 1) if code[x:x + 1] == '{' and tr_close(code, x, y) == y - 1 else (x, y)
                 return [unwrap(*tr_trim(d, e + 1, k)), unwrap(*tr_trim(d, k + 4, b))]
         return None
+    m = re.compile(r'(?:when|switch)\s*(?:\([^{}]*\)|[^{}()]*)\s*\{').match(code, a, b)
+    if m and tr_close(code, m.end() - 1, b) == b - 1:                 # when (k) { A -> x; else -> y } · switch k { case .a: x }
+        return tr_when(d, m.end(), b - 1)
     k = a
     while k < b:
         c, two = code[k], code[k:k + 2]
@@ -911,12 +1035,22 @@ def tr_eval(d, a, b, ctx):
         return tr_string(d, a, b, ctx, lang)
     if re.fullmatch(r'\d+', d.live[a:b]):
         return [[d.live[a:b]]]
+    if d.code[a:b] in ('null', 'undefined', 'nil'):
+        return [['']]
     arms = tr_cut(d, a, b, lang)
     if arms:
-        out = []
-        for x, y in arms:
+        out, either = [], len(arms) == 2 and re.match(r'\s*\)*\s*(?:\?\?|\|\||\?:)', d.code[arms[0][1]:arms[1][0]])
+        while not either and len(arms) <= TR_ALTS:     # c1 ? a : c2 ? b : … 처럼 길게 이은 갈래는 한 번에 편다
+            x, y = tr_shell(d, *arms[-1])
+            more = tr_cut(d, x, y, lang) if x < y and x not in d.strs else None
+            if not more or re.match(r'\s*\)*\s*(?:\?\?|\|\||\?:)', d.code[more[0][1]:more[1][0]] if len(more) == 2 else ''):
+                break
+            arms = arms[:-1] + more
+        for x, y in tr_cap(arms):
             out += [v for v in tr_eval(d, x, y, ctx.at()) if v not in out]
-        return out[:TR_ALTS]
+        if either and any(v != [UNK] for v in out):
+            out = [v for v in out if v != [UNK]]
+        return tr_cap(out)
     plus = tr_split(d, a, b, '+')
     if len(plus) > 1:
         return tr_product([tr_eval(d, x, y, ctx.at()) for x, y in plus])
@@ -1025,7 +1159,7 @@ def tr_format(fmt, args, d, ctx):
             if i < len(p):
                 parts.append([[p[i:]]])
         out += tr_product(parts)
-    return out[:TR_ALTS]
+    return tr_cap(out)
 
 
 def tr_array(d, a, b, ctx):
@@ -1080,7 +1214,7 @@ def tr_returns(fn):
         a, b = tr_trim(d, fn['a'] + 1, fn['b'] - 1)
         if '\n' not in d.live[a:b]:
             out.append((a, b))
-    return out[:4]
+    return tr_cap(out)
 
 
 def tr_inline(fn, args, d, ctx):
@@ -1095,18 +1229,42 @@ def tr_inline(fn, args, d, ctx):
     out = []
     for a, b in rets:
         out += [v for v in tr_eval(tr_doc(fn['rel']), a, b, TrCtx(fn['rel'], a, bind, ctx.depth + 1, ctx.used)) if v not in out]
-    return out[:TR_ALTS]
+    return tr_cap(out)
+
+
+_tr_spots = {}
+_TR_TYPED = re.compile(r'\s*[?!]?\s*:\s*(?:any\s+|some\s+)?([A-Z]\w*)')
+_TR_TYPED_C = re.compile(r'\b([A-Z]\w*)(?:<[^<>;=]*>)?\s+$')
+_TR_TYPED_END = re.compile(r'\s*[;=,)]')
+_TR_TYPED_NEW = re.compile(r'\s*=\s*(?:new\s+)?([A-Z]\w*)\s*(?:<[^<>]*>)?\s*(?:[(.]|$)')
+
+
+def tr_spots(rel):
+    """파일의 낱말마다 나온 자리: {낱말: [위치]}. 변수마다 파일 전체를 다시 훑지 않게 한 번만 모은다."""
+    if rel not in _tr_spots:
+        by = _tr_spots[rel] = {}
+        for m in re.compile(r'[\w$]+').finditer(file_info[rel]['code']):
+            by.setdefault(m.group(0), []).append(m.start())
+    return _tr_spots[rel]
 
 
 def tr_var_type(name, rel, pos):
     """변수 이름 → 선언에 적힌 타입 이름. 이 파일의 선언만 본다(가장 가까운 앞의 것부터)."""
     got = _tr_types.get((rel, name))
     if got is None:
-        code, n, rows = file_info[rel]['code'], re.escape(name), {}
-        for rx in (r'(?<![\w$.])' + n + r'\s*[?!]?\s*:\s*(?:any\s+|some\s+)?([A-Z]\w*)', r'\b([A-Z]\w*)(?:<[^<>;=]*>)?\s+' + n + r'\s*(?=[;=,)])',
-                   r'(?<![\w$])' + n + r'\s*=\s*(?:new\s+)?([A-Z]\w*)\s*(?:<[^<>]*>)?\s*(?:[(.]|$)'):
-            for m in re.finditer(rx, code):
+        code, rows, late = file_info[rel]['code'], {}, []
+        for q in tr_spots(rel).get(name, ()):
+            m = _TR_TYPED.match(code, q + len(name)) if code[q - 1:q] != '.' else None
+            if m:                                     # name: Type
+                rows[q] = m.group(1)
+            m = _TR_TYPED_C.search(code, max(0, q - 200), q) if _TR_TYPED_END.match(code, q + len(name)) else None
+            if m:                                     # Type name
                 rows.setdefault(m.start(), m.group(1))
+            m = _TR_TYPED_NEW.match(code, q + len(name))
+            if m:                                     # name = new Type(…)
+                late.append((q, m.group(1)))
+        for q, t in late:
+            rows.setdefault(q, t)
         at = sorted(rows)
         got = _tr_types[(rel, name)] = (at, [rows[x] for x in at])
     at, types = got
@@ -1129,7 +1287,12 @@ def tr_is_kind(ns, owner, typ):
 def tr_pick(funcs, nargs=None):
     if nargs is not None and len(funcs) > 1:
         funcs = [f for f in funcs if len(f['params']) == nargs] or [f for f in funcs if len(f['params']) >= nargs] or funcs
+    if len(funcs) > 1:
+        tr_torn_now[:] = funcs
     return funcs[0] if len(funcs) == 1 else None
+
+
+tr_torn_now = []         # 방금 tr_pick 이 하나로 정하지 못한 함수들
 
 
 def tr_callee(rel, name, recv, pos, nargs, chain=''):
@@ -1139,7 +1302,7 @@ def tr_callee(rel, name, recv, pos, nargs, chain=''):
     mine = [f for f in tr_named(rel, name)]
     if lang == 'ts':
         if not recv:
-            top = [f for f in mine if f['owner'] in ('', None) or any(g['a'] <= f['start'] < g['b'] and g['a'] <= pos < g['b'] for g in tr_file_funcs(rel))]
+            top = [f for f in mine if f['owner'] in ('', None) or any(g['a'] <= f['start'] < g['b'] for g in tr_enclosing(rel, pos))]
             if top:
                 return tr_pick(top, nargs)
             if name in tr_imports(rel):
@@ -1185,13 +1348,20 @@ def tr_callee(rel, name, recv, pos, nargs, chain=''):
     return tr_pick(hit, nargs)
 
 
+_tr_used = {}
+
+
 def tr_destructured(rel, name):
     """const { get } = useApi() · useApi 를 가져온 파일."""
-    for m in re.finditer(r'\{([^{}]*)\}\s*=\s*(?:await\s+)?([\w$]+)\s*\(', file_info[rel]['code']):
-        if re.search(r'(?<![\w$])' + re.escape(name) + r'(?![\w$])', m.group(1)) and m.group(2) in tr_imports(rel):
-            hit = tr_exported(*tr_imports(rel)[m.group(2)]) if tr_imports(rel)[m.group(2)][1] != '*' else None
-            return hit[0] if hit else None
-    return None
+    if rel not in _tr_used:
+        by = _tr_used[rel] = {}
+        for m in re.finditer(r'\{([^{}]*)\}\s*=\s*(?:await\s+)?([\w$]+)\s*\(', file_info[rel]['code']):
+            if m.group(2) in tr_imports(rel):
+                for w in re.findall(r'[\w$]+', m.group(1)):
+                    by.setdefault(w, m.group(2))
+    src = tr_imports(rel).get(_tr_used[rel].get(name))
+    hit = tr_exported(*src) if src and src[1] != '*' else None
+    return hit[0] if hit else None
 
 
 def tr_owned(rel, recv, name, nargs, pos=0, chain='', depth=0):
@@ -1241,8 +1411,8 @@ _tr_where = {}
 
 
 def tr_place(rel, pos):
-    """(유닛, 멤버|None). 어느 유닛에도 들지 않으면 None."""
-    best = None
+    """(유닛, 멤버|None). 클래스나 함수 밖(파일 맨 바깥)에 적힌 것은 그 파일에서 가장 가까운 유닛의 것으로 본다. 파일에 유닛이 없으면 None."""
+    best, near = None, None
     for ui in file_info[rel]['units']:
         u = units[ui]
         if any(a <= pos <= b for a, b in u['ranges']):
@@ -1250,7 +1420,10 @@ def tr_place(rel, pos):
             if mi is not None:
                 return ui, mi
             best = best or (ui, None)
-    return best
+        elif not best:
+            far = min(min(abs(a - pos), abs(b - pos)) for a, b in u['ranges']) if u['ranges'] else len(file_info[rel]['code'])
+            near = min(near or (far, ui), (far, ui))
+    return best or (near and (near[1], None))
 
 
 def tr_text(v):
@@ -1264,11 +1437,11 @@ _TR_STATIC = re.compile(r'\.(?:html?|png|jpe?g|gif|svg|webp|css|js|mjs|ico|woff2
 def tr_path(v):
     """푼 값 → (경로 후보, 주소) · 'static'(정적 파일) · None(경로를 모른다)."""
     t = re.split(r'[?#]', tr_text(v))[0]
-    if re.match(r'(?:data|blob|file|content|tel|mailto|sms|market|about|javascript|intent):', t):
+    if re.match(r'(?:data|blob|file|content|tel|mailto|sms|market|about|javascript|intent|wss?|chrome-extension):', t):
         return 'static'
     host, m = '', re.match(r'https?://([^/]*)', t)
     if m:
-        host, t = ('' if UNK in m.group(1) else m.group(0)), t[m.end():]
+        host, t = ('' if UNK in m.group(1) else re.sub(r'//[^/]*@', '//', m.group(0))), t[m.end():]      # 주소에 적힌 계정(//아이디:비밀번호@)은 떼고 다룬다
     elif t.startswith(UNK):
         t = t.lstrip(UNK)
         if t and not t.startswith('/'):
@@ -1279,8 +1452,10 @@ def tr_path(v):
         if not re.match(r'[A-Za-z][\w\-.]*(?:/|$)', t) or '/' not in t and not re.fullmatch(r'[A-Za-z][\w\-]*(?:\.\w+)?', t):
             return None
         t = '/' + t
+    if host and t in ('', '/'):
+        return host + '/', host                       # 주소만 적힌 호출: 그 서버의 맨 앞(/)을 부른다
     if not re.search(r'[A-Za-z]', t.replace(UNK, '')) or re.search(r'\s', t):
-        return 'root' if host else None
+        return None                                   # 주소는 알아도 경로를 모르면 모르는 것이다
     if _TR_STATIC.search(t):
         return 'static'
     segs = [':p' if g and not g.strip(UNK) else g.replace(UNK, '') for g in t.split('/')]
@@ -1301,6 +1476,9 @@ def tr_open_param(v):
     return None
 
 
+_TR_LATE = re.compile(r'\s*\.\s*method\s*=(?!=)\s*')
+
+
 def tr_method_vals(R, m, args, d, ctx, fn, end):
     """HTTP 메서드: 정해진 것 · 정규식 묶음 · 인자 · 옵션 객체의 키 · 가까이 적힌 글. 값의 목록(매개변수일 수 있다) 또는 None."""
     if R.get('method_group') and m.group(R['method_group']):
@@ -1318,9 +1496,24 @@ def tr_method_vals(R, m, args, d, ctx, fn, end):
     for k in R.get('method_in', []):
         if k < len(args):
             rows = tr_member([('expr', d, *args[k], ctx)], 'method', ctx) or tr_member([('expr', d, *args[k], ctx)], 'type', ctx)
+            x, y = tr_shell(d, *args[k])
+            late, w = None, d.code[x:y]
+            if re.fullmatch(r'[\w$]+', w) and d is tr_doc(ctx.rel):
+                sets, spots = tr_sets(ctx.rel, w)[0], tr_spots(ctx.rel).get(w, [])
+                k0 = bisect_left(sets, x)
+                lo = max(fn['a'] if fn else 0, sets[k0 - 1] if k0 else 0)      # 이 이름을 만든 자리 뒤에서만, 가까운 것부터
+                for q in reversed(spots[bisect_left(spots, lo):bisect_left(spots, x)][-40:]):
+                    late = _TR_LATE.match(d.code, q + len(w)) if d.code[q - 1:q] != '.' else None
+                    if late:
+                        break
+            if late:                                  # const init = {…}; init.method = 'PUT'
+                at = late.end()
+                while d.code[at - 1] != '=':
+                    at -= 1
+                at, _ = tr_trim(d, at, x)
+                return (tr_verb_rows(rows, ctx) if rows and re.search(r'\bif\b[^;{}]*$|\bif\s*\([^;{}]*\)\s*\{\s*$', d.code[max(0, late.start() - 200):late.start()]) else []) + (tr_verb(d, at, tr_expr_end(d, at, lang), ctx) or [[UNK]])
             if rows:
                 return tr_verb_rows(rows, ctx)
-            x, y = tr_shell(d, *args[k])
             if (d.code[x:x + 1] != '{' or tr_props(d, x, y)[1]) and not (k == 0 and k == R.get('url')):
                 return [[UNK]]                        # 옵션을 다른 곳에서 만들었다: 메서드를 모른다
     if R.get('method_near'):
@@ -1356,10 +1549,11 @@ def tr_verb_rows(rows, ctx):
     return out
 
 
-def tr_verb_of(vals):
-    """메서드 값 → 'POST' | None(모른다)."""
-    got = {v[0].upper() for v in vals or [] if len(v) == 1 and isinstance(v[0], str) and v[0] != UNK}
-    return next(iter(got)) if len(got) == 1 and next(iter(got)) in ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD') else None
+def tr_verbs(vals):
+    """메서드 값 → ['POST'] · 갈래마다 다르면 ['POST', 'PUT']. 하나라도 모르면 []."""
+    got = [v[0].upper() if len(v) == 1 and isinstance(v[0], str) and v[0] != UNK else '' for v in vals or []]
+    got = list(dict.fromkeys(got))
+    return got if got and all(v in ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD') for v in got) else []
 
 
 def tr_url_of(R, m, args, d, ctx, chain):
@@ -1401,7 +1595,7 @@ def tr_url_of(R, m, args, d, ctx, chain):
     if keys and obj:
         rows = next((r for r in (tr_member([('expr', d, a, b, ctx)], k_, ctx) for k_ in keys) if r), [])
         if not rows:
-            return None if not R.get('url_key_only') else ([[UNK]], a)
+            return [[UNK]], a                         # axios({ ...opts }) · 주소 열쇠가 없는 객체: 요청은 맞는데 주소를 모른다
         vals = tr_rows_eval(rows, ctx)
         base = tr_member([('expr', d, a, b, ctx)], 'baseURL', ctx)
         return (tr_product([[tr_rstrip(v) for v in tr_rows_eval(base, ctx)], [tr_slash(v) for v in vals]]) if base else vals), a
@@ -1439,40 +1633,52 @@ def tr_instances(rel):
 
 
 tr_nav_lits, tr_screens = set(), defaultdict(set)     # 화면 이동에 쓰인 문자열 · 시스템이 화면으로 정의한 경로
+tr_sure = set()          # 그 가운데 태그 · 비교 · 화면 정의에 바로 적힌 글. 상수에 담은 글은 요청에도 쓰일 수 있어 가른다
+tr_nav_spans = []        # 화면을 옮기는 호출의 범위: 그 안에 바로 적힌 글은 틀림없이 화면 경로다
 _tr_emitted = []         # (유닛, 멤버, 메서드, 경로, 규칙, 위치, 쓰인 문자열들, 다른 주소들, 부른 자리의 범위)
+tr_partial = set()       # 갈래의 일부만 읽은 자리: 이어진 선이 있어도 '읽지 못한 호출'로 남긴다
 
 
 def tr_emit(rel, pos, vals, method, rid, used):
-    """푼 값들을 호출 후보로. 경로가 하나라도 나오면 참."""
-    where, by, dead = tr_place(rel, pos), {}, False
+    """푼 값들을 호출 후보로. 돌려주는 것은 (읽은 것이 있는가, 읽지 못한 갈래가 있는가)."""
+    where, by, dead, miss = tr_place(rel, pos), {}, False, False
     for v in vals:
         got = tr_path(v)
-        if got in ('static', 'root'):
-            dead = True                              # 정적 파일이나 주소뿐인 것: API 호출이 아니다
+        if got == 'static':
+            dead = True                              # 정적 파일이나 주소가 아닌 것: API 호출이 아니다
         elif got:
             path, host = got
             by.setdefault(path[len(host):], []).append(host)
-    if not where:
-        return bool(by) or dead
-    for n, (path, hosts) in enumerate(by.items()):
+        elif UNK in tr_text(v):
+            miss = True
+    if not where:                                    # 어느 유닛에도 들지 않는 자리
+        trace_stats['outside'] += 1
+        return bool(by) or dead, miss
+    end = max(pos, tr_close(file_info[rel]['code'], file_info[rel]['code'].find('(', pos)))
+    for path, hosts in by.items():
         known = [h for h in dict.fromkeys(hosts) if h]
-        _tr_emitted.append((where[0], where[1], method or 'ANY', (known[0] if known else '') + path, rid, pos + n, set(used), known, (rel, pos, max(pos, tr_close(file_info[rel]['code'], file_info[rel]['code'].find('(', pos))))))
-    return bool(by) or dead
+        for verb in method or ['ANY']:
+            _tr_emitted.append((where[0], where[1], verb, (known[0] if known else '') + path, rid, pos, set(used), known, (rel, pos, end)))
+    return bool(by) or dead, miss
 
 
-def tr_miss(rel, pos, call, why):
+def tr_miss(rel, pos, call, why, partial=False):
     where = tr_place(rel, pos)
     if where:
         unread_calls.append([where[0], where[1], pos, call, why])
+        if partial:
+            tr_partial.add((where[0], pos))
 
 
 tr_wraps = []            # 감싼 함수: dict(fn, vals, method, rid, kind, call, step, quiet)
 _tr_seen_wrap = set()
+tr_settled = defaultdict(list)     # 파일마다 매듭지은 자리들
 
 
 def tr_settle(rel, pos, vals, method, rid, kind, call, used, step, quiet, origin):
     """내보내는 자리(또는 감싼 함수를 부른 자리) 하나를 매듭짓는다: 후보로 내거나, 감싼 함수로 올려 보내거나, 읽지 못했다고 남긴다."""
     up, done = {}, []
+    tr_settled[rel].append(pos)
     for v in vals:
         o = tr_open_param(v)
         if o is None:
@@ -1489,65 +1695,148 @@ def tr_settle(rel, pos, vals, method, rid, kind, call, used, step, quiet, origin
             up.setdefault(fid, []).append(v)
         else:
             done.append(v)
-    mv = tr_verb_of(method) if method else None
+    sure = lambda why: 'maybe' if quiet else why      # 흔한 이름(api.get)이라 요청인지 확실하지 않은 자리도 빠뜨리지 않고, 확실하지 않다고 적는다
     if kind == 'nav':
         tr_nav_lits.update(used)
+        tr_nav_spans.append((rel, pos, tr_close(file_info[rel]['code'], file_info[rel]['code'].find('(', pos))))
     elif done:
-        if tr_emit(rel, pos, done, mv, rid, used):
-            pass
-        elif not quiet and not up:
-            tr_miss(rel, pos, call, 'value')
+        read, miss = tr_emit(rel, pos, done, tr_verbs(method), rid, used)
+        if not read and not up:
+            tr_miss(rel, pos, call, sure('value'))
+        elif miss:
+            tr_miss(rel, pos, call, 'part', True)
+    if tr_over[0] and kind != 'nav':
+        tr_miss(rel, pos, call, 'many', True)
+    tr_over[0] = False
     for fid, vs in up.items():
-        key = (fid, repr(vs), rid)
+        key = (fid, repr(vs), repr(method), rid)       # 한 함수가 같은 주소로 GET 과 POST 를 둘 다 보낼 수 있다
         if key in _tr_seen_wrap or step >= TR_STEPS:
-            if step >= TR_STEPS and not quiet:
-                tr_miss(rel, pos, call, 'deep')
+            if step >= TR_STEPS and kind != 'nav':
+                tr_miss(rel, pos, call, sure('deep'))
             continue
         _tr_seen_wrap.add(key)
         tr_wraps.append(dict(fn=TR_FUNCS[fid], vals=vs, method=method, rid=rid, kind=kind, call=call, used=list(used), step=step, quiet=quiet, at=(rel, pos), origin=origin))
 
 
-_tr_sites = {}
+_tr_sites, _tr_named_sites, _tr_torn_sites = {}, {}, {}
+_tr_alias, _tr_word_files = None, {}
+
+
+def tr_aliases():
+    """다른 이름으로 가져온 함수: {(파일, 이름): {지역 이름}}."""
+    global _tr_alias
+    if _tr_alias is None:
+        _tr_alias, memo = {}, {}
+        for rel, fi in file_info.items():
+            if _TRL(fi['lang']) == 'ts' and fi['units']:
+                for n, hit in tr_imports(rel).items():
+                    if hit[1] != '*':
+                        if hit not in memo:
+                            memo[hit] = tr_exported(*hit)
+                        if memo[hit] and memo[hit][1] != n:
+                            _tr_alias.setdefault(memo[hit], set()).add(n)
+    return _tr_alias
+
+
+def tr_sites_named(ns, lang, name):
+    """name(…) 이라고 부르는 자리를 모두 한 번만 풀어, 가리키는 함수마다 나눠 담는다: {함수 번호: [(파일, 위치, 인자 범위들, new 인가)]}.
+    같은 이름의 함수가 파일마다 있어도(load · save) 부르는 자리를 함수 수만큼 되풀이해 풀지 않는다."""
+    if (ns, lang, name) in _tr_named_sites:
+        return _tr_named_sites[(ns, lang, name)]
+    out = _tr_named_sites[(ns, lang, name)] = {}
+    if not _tr_word_files:
+        for rel, fi in file_info.items():
+            if fi['units'] and 'live' in fi and _TRL(fi['lang']) in TR_LANGS:
+                for w in tr_words(rel):
+                    _tr_word_files.setdefault((tr_ns(rel), _TRL(fi['lang']), w), []).append(rel)
+    rx = re.compile(re.escape(name) + r'\s*(?:<[^<>()]*(?:<[^<>()]*>[^<>()]*)?>)?\s*\(')
+    for rel in _tr_word_files.get((ns, lang, name), ()):
+        d, code, defs = tr_doc(rel), file_info[rel]['code'], tr_starts(rel)
+        for q in tr_words(rel).get(name, ()):
+            m = rx.match(code, q)
+            lead = re.search(r'\b(function|fun|func|void|new)\s+$', code[max(0, q - 12):q]) if m else None
+            if not m or q in defs or lead and lead.group(1) != 'new':
+                continue
+            e = tr_close(code, m.end() - 1)
+            if e < 0:
+                continue
+            head = code[max(0, q - 160):q]
+            rm = re.search(r'([A-Za-z_$][\w$]*)\s*(?:\(\s*\)\s*)?(?:\?|!!?)?\s*\.\s*$', head)
+            if not rm and head.rstrip().endswith('.'):
+                continue
+            args = tr_split(d, m.end(), e)
+            tr_torn_now.clear()
+            got = tr_callee(rel, name, rm.group(1) if rm else '', q, len(args), head[:rm.end(1)] if rm else '')
+            if got:
+                out.setdefault(got['id'], []).append((rel, q, args, bool(lead)))
+            else:
+                if tr_torn_now:                       # 이름이 같은 함수가 여럿이라 정하지 못한 자리
+                    _tr_torn_sites[(rel, q)] = list(tr_torn_now)
+    return out
 
 
 def tr_call_sites(fn):
     """fn 을 부르는 자리: [(파일, 위치, 인자 범위들)]."""
-    if fn['id'] in _tr_sites:
-        return _tr_sites[fn['id']]
+    if fn['id'] not in _tr_sites:
+        name = fn['name']
+        made = name == (fn['owner'] or '').split('.')[-1]          # 생성자
+        ns, lang = tr_ns(fn['rel']), _TRL(file_info[fn['rel']]['lang'])
+        names = [name] + (sorted(tr_aliases().get((fn['rel'], name), ())) if lang == 'ts' else [])
+        _tr_sites[fn['id']] = [(rel, q, args) for n in names for rel, q, args, new in tr_sites_named(ns, lang, n).get(fn['id'], ()) if made or not new]
+    return _tr_sites[fn['id']]
+
+
+_tr_given = {}
+
+
+def tr_handed(fn):
+    """함수를 값으로 넘긴 자리: useSWR('/a', fetcher) 는 앞 인자를, ['/a', '/b'].map(load) 는 목록의 것을 넘겨 부른다. [(파일, 위치, [(a, b)])]."""
     out, name = [], fn['name']
-    made = name == (fn['owner'] or '').split('.')[-1]          # 생성자
-    _tr_sites[fn['id']] = out
-    ns, lang = tr_ns(fn['rel']), _TRL(file_info[fn['rel']]['lang'])
-    rx = re.compile(r'(?<![\w$])' + re.escape(name) + r'\s*(?:<[^<>()]*(?:<[^<>()]*>[^<>()]*)?>)?\s*\(')
-    find = [(fn['rel'], name)]
-    if lang == 'ts':                                 # 다른 이름으로 가져온 것
+    if _TRL(file_info[fn['rel']]['lang']) != 'ts' or not name:
+        return out
+    if not _tr_given:                                 # (이름) · (…, 이름) 처럼 이름만 인자로 넘긴 자리를 이름으로 모아 둔다
+        _tr_given[''] = []
         for rel, fi in file_info.items():
             if _TRL(fi['lang']) == 'ts' and fi['units']:
-                find += [(rel, n) for n, (t, orig) in tr_imports(rel).items() if n != name and orig in (name, 'default') and tr_exported(t, orig) == (fn['rel'], name)]
-    alias = {}
-    for rel, n in find[1:]:
-        alias.setdefault(rel, set()).add(n)
-    for rel, fi in file_info.items():
-        if _TRL(fi['lang']) != lang or not fi['units'] or tr_ns(rel) != ns or (name not in fi['code'] and rel not in alias):
-            continue
-        d, code = tr_doc(rel), fi['code']
-        rxs = [(rx, name)] + [(re.compile(r'(?<![\w$.])' + re.escape(n) + r'\s*(?:<[^<>()]*>)?\s*\('), n) for n in alias.get(rel, ())]
-        defs, words = tr_starts(rel), tr_words(rel)
-        for r_, nm in rxs:
-            for m in (r_.match(code, q) for q in words.get(nm, ())):
-                if not m or m.start() in defs or re.search(r'\b(?:function|fun|func|void)\s+$' if made else r'\b(?:function|fun|func|new|void)\s+$', code[max(0, m.start() - 12):m.start()]):
+                for m in re.finditer(r'[(,]\s*([A-Za-z_$][\w$]*)\s*(?=[,)])', fi['code']):
+                    _tr_given.setdefault(m.group(1), []).append((rel, m))
+    mine = {}
+    for n in sorted({name, *tr_aliases().get((fn['rel'], name), ())}):
+        for rel, m in _tr_given.get(n, ()):
+            if (rel, n) not in mine:
+                src = tr_imports(rel).get(n)
+                mine[(rel, n)] = n == name if rel == fn['rel'] else bool(src) and src[1] != '*' and tr_exported(*src) == (fn['rel'], name)
+            if mine[(rel, n)]:
+                d, code = tr_doc(rel), file_info[rel]['code']
+                depth, k = 0, m.start(1) - 1
+                while k >= 0 and not (code[k] == '(' and depth == 0):       # 이 이름을 인자로 받는 호출의 여는 괄호
+                    depth += (code[k] in ')]}') - (code[k] in '([{')
+                    if depth < 0:
+                        break
+                    k -= 1
+                w = re.search(r'([\w$]+)\s*(?:<[^()]*>)?\s*$', code[max(0, k - 120):k]) if k >= 0 and code[k] == '(' else None
+                if not w or w.group(1) in TR_KEYWORDS or w.group(1) in ('function', 'constructor'):
                     continue
-                e = tr_close(code, m.end() - 1)
-                if e < 0:
-                    continue
-                head = code[max(0, m.start() - 160):m.start()]
-                rm = re.search(r'([A-Za-z_$][\w$]*)\s*(?:\(\s*\)\s*)?(?:\?|!!?)?\s*\.\s*$', head)
-                if not rm and head.rstrip().endswith('.'):
-                    continue
-                args = tr_split(d, m.end(), e)
-                got = tr_callee(rel, nm, rm.group(1) if rm else '', m.start(), len(args), head[:rm.end(1)] if rm else '')
-                if got is fn:
-                    out.append((rel, m.start(), args))
+                at = max(0, k - 120) + w.start(1)
+                if at in tr_starts(rel) or re.match(r'\s*(?::[^=;{}()]*)?(?:=>|\{)', code[tr_close(code, k) + 1:tr_close(code, k) + 200]) or any(p['name'] == n or n in (p['keys'] or ()) for g in tr_enclosing(rel, m.start(1)) for p in g['params']):
+                    continue                          # 함수를 정의하는 자리의 매개변수이거나, 이름이 같은 매개변수를 넘긴 것이다
+                before = tr_split(d, k + 1, m.start(1))
+                if w.group(1) in ('map', 'forEach', 'flatMap') and not before:
+                    b = code.rfind('.', 0, at)
+                    a = b
+                    while a > 0 and (code[a - 1].isalnum() or code[a - 1] in '_$.'):
+                        a -= 1
+                    if code[b - 1:b] == ']':
+                        a, depth = b, 0
+                        while a > 0:
+                            a -= 1
+                            depth += (code[a] in ')]}') - (code[a] in '([{')
+                            if depth == 0:
+                                break
+                    rows = tr_items(d, a, b, TrCtx(rel, at)) if a < b else None
+                    out += [(rel, at, r) for r in rows or ()]
+                elif before:
+                    out.append((rel, at, ('expr', d, *before[0], TrCtx(rel, at))))
     return out
 
 
@@ -1582,84 +1871,186 @@ def tr_subst(v, bound, ctx):
     return tr_product(lists)
 
 
+_TR_NAV_PKG = re.compile(r'^(?:react-router(?:-dom|-native)?|next/(?:navigation|router)|\$app/navigation|wouter(?:/.*)?|vue-router|@tanstack/\w+-router|expo-router|@remix-run/\w+|@reach/router|gatsby|@solidjs/router|solid-app-router|@angular/router|@react-navigation/.+|react-navigation|preact-router|page)$')
+_TR_NAV_HOOK = re.compile(r'(?:^|\.)use\w*(?:Navigat\w*|Router|History|LinkTo)$')
+_TR_NAV_WORDS = {'push', 'replace', 'navigate', 'prefetch', 'jumpTo', 'dismissTo', 'pushRoute', 'replaceRoute', 'navigateTo', 'navigateByUrl', 'linkTo'}
+_TR_NAV_TYPES = {'Router', 'NavigateFunction', 'NavController', 'NavHostController', 'AppRouterInstance', 'NavigationProp', 'NativeStackNavigationProp', 'BrowserHistory', 'GoRouter'}
+_TR_BIND = re.compile(r'\b(?:const|let|var)\s+(?:([\w$]+)|\{([^{}]*)\}|\[([^\[\]]*)\])\s*(?::[^=;\n]+)?=\s*(?:await\s+)?([\w$.]+)\s*(?:<[^()]*?>)?\s*(\(|;|\n|$)')
+
+
+def tr_nav_names(rel):
+    """화면을 옮기는 것으로 묶인 이름: [(이름, 'fn' 그대로 부른다 | 'obj' 그것의 push 등을 부른다, 시작, 끝)].
+    훅에서 받은 것(const nav = useNavigate() · const { push } = useRouter() · const [, go] = useLocation())과 화면 이동 라이브러리에서 가져온 함수."""
+    fi, out = file_info[rel], []
+    code, live = fi['code'], fi['live']
+    for m in re.finditer(r'\bimport\s+(?:type\s+)?(?:([\w$]+)\s*,?\s*)?(?:\{([^{}]*)\}\s*)?from\s*[\'"]([^\'"]+)[\'"]', live):
+        if _TR_NAV_PKG.match(m.group(3)):
+            names = [x.strip().partition(' as ')[::2] for x in (m.group(2) or '').split(',') if x.strip()] + ([(m.group(1), '')] if m.group(1) else [])
+            for orig, alias in names:
+                if re.fullmatch(r'(?:navigate|redirect|permanentRedirect|replace|push|goto|pushState|replaceState|prefetch|preloadData|route|page|linkTo)\w*', orig.strip()):
+                    out.append(((alias or orig).strip(), 'fn', 0, len(code)))
+                elif orig.strip() in ('router', 'history', 'Router', 'navigation'):
+                    out.append(((alias or orig).strip(), 'obj', 0, len(code)))
+    if 'opens' not in fi:
+        fi['opens'] = [b['open'] for b in fi['blocks']]
+    for m in _TR_BIND.finditer(code):
+        src, call = m.group(4), m.group(5) == '('
+        last = src.split('.')[-1]
+        if call and not (_TR_NAV_HOOK.search(src) or last == 'useLocation' and m.group(3) is not None):
+            continue
+        if not call and not re.search(r'(?i)(?:^|\.)(?:router|history|navigation)(?:\.(?:push|replace|navigate))?$', src) and not any(n == last and k == 'obj' for n, k, *_ in out):
+            continue
+        own = tr_callee(rel, last, '', m.start(), 0) if call else None
+        if own and not re.search(r'(?i)navigat|router|history|location', file_info[own['rel']]['code'][own['a']:own['b']]):
+            continue                                  # 이름만 같은 내 함수다
+        k = enclosing(fi['blocks'], fi['opens'], m.start())
+        a, b = (fi['blocks'][k]['open'], fi['blocks'][k]['close']) if k >= 0 else (0, len(code))
+        if m.group(1):
+            whole = last in _TR_NAV_WORDS if not call else re.search(r'Navigat|LinkTo', last)
+            out.append((m.group(1), 'fn' if whole else 'obj', a, b))
+            if whole and call:
+                out.append((m.group(1), 'obj', a, b))          # const navigation = useNavigation()
+        elif m.group(2) is not None:
+            for x in m.group(2).split(','):
+                orig, _, alias = x.partition(':')
+                if orig.strip() in _TR_NAV_WORDS:
+                    out.append((re.sub(r'\s*=.*', '', (alias or orig)).strip(), 'fn', a, b))
+                elif orig.strip() in ('router', 'history', 'navigation'):
+                    out.append(((alias or orig).strip(), 'obj', a, b))
+        elif m.group(3).count(',') == 1 and last == 'useLocation':
+            out.append((m.group(3).split(',')[1].strip(), 'fn', a, b))
+    return [x for x in out if x[0]]
+
+
+_TR_STORE = re.compile(r'=\s*(?:new\s+)?(?:Map|WeakMap|Set|URLSearchParams|Headers|FormData|Redis|IORedis|LRU\w*|\w*Cache|\w*Storage)\b|=\s*(?:redis|memcached|caches)\b')
+
+
+_tr_stores, _TR_GIVEN = {}, re.compile(r'\s*(?::[^=;\n]+)?(?==)')
+
+
+def tr_not_http(rel, recv, pos):
+    """client.get(key) 의 client 가 저장소이거나(Map · Redis), request.get('헤더') 처럼 서버가 받은 요청인가."""
+    if (rel, recv) not in _tr_stores:
+        code = file_info[rel]['code']
+        m = next((m for q in tr_spots(rel).get(recv, ()) if code[q - 1:q] != '.' for m in [_TR_GIVEN.match(code, q + len(recv))] if m), None)
+        _tr_stores[(rel, recv)] = bool(m and _TR_STORE.match(code, m.end()))
+    if _tr_stores[(rel, recv)] or tr_var_type(recv, rel, pos) in ('Map', 'Set', 'Headers', 'Redis', 'RedisClient', 'RedisClientType', 'Cache', 'HttpServletRequest', 'ServerRequest', 'NextRequest'):
+        return True
+    return any(p['name'] == recv and any(re.fullmatch(r'res|response|reply|next', q['name']) for q in f['params']) for f in tr_enclosing(rel, pos) for p in f['params'])
+
+
 def tr_run():
     by_lang = defaultdict(list)
     for pid, k, R in _SINKS:
         for lang in R['langs']:
             by_lang[lang].append((f"{pid}#{R.get('id', k)}", R, re.compile(R['match']), re.compile(R['recv']) if R.get('recv') else None))
     off_of = {s: set(SYS[s].get('rules_off') or []) for s in SYS}
-    for rel, fi in file_info.items():
-        lang = fi['lang']
-        if lang not in by_lang or 'live' not in fi or not fi['units'] or lang == 'objc':
-            continue
-        code, d = fi['code'], tr_doc(rel)
-        off = off_of[units[fi['units'][0]]['sys']]
-        inst = tr_instances(rel) if lang in ('ts', 'js') else {}
-        words = [s for s in by_lang[lang] if s[0].split('#')[0] not in off and (inst or not s[1].get('instance'))]
-        if not words:
-            continue
-        quick = re.compile('|'.join([s[1]['quick'] for s in words if not s[1].get('instance')] + [r'(?<![\w$])' + re.escape(n) + r'(?![\w$])' for n in inst]))
-        if not quick.search(code):
-            continue
-        for m in _TR_CALL.finditer(code):
-            if not quick.search(m.group(1)):
+    makes, handed = set(), []      # (이름공간, 내보내는 자리의 이름) · 이미 만든 요청 객체를 넘긴 자리
+    owned = []           # (내 함수, 파일, 위치): 통신 라이브러리와 이름이 같은 내 함수를 부른 자리
+
+    def sweep(only=None):
+        for rel, fi in file_info.items():
+            lang = fi['lang']
+            if lang not in by_lang or 'live' not in fi or not fi['units'] or lang == 'objc' or only is not None and rel not in only:
                 continue
-            chain = re.sub(r'[\s?!]', '', m.group(1))
-            if chain.split('.')[-1] in TR_KEYWORDS:
+            code, d = fi['code'], tr_doc(rel)
+            off = off_of[units[fi['units'][0]]['sys']]
+            inst = tr_instances(rel) if lang in ('ts', 'js') else {}
+            words = [s for s in by_lang[lang] if s[0].split('#')[0] not in off and (inst or not s[1].get('instance'))]
+            navs = tr_nav_names(rel) if lang in ('ts', 'js') else []
+            nav_rule = next((x for x in words if x[1].get('kind') == 'nav'), None)
+            if not words:
                 continue
-            open_ = m.end() - 1
-            for rid, R, rx, recv in words:
-                sm = rx.search(chain)
-                if not sm:
+            quick = re.compile('|'.join([s[1]['quick'] for s in words if not s[1].get('instance')] + [r'(?<![\w$])' + re.escape(n) + r'(?![\w$])' for n in list(inst) + [x[0] for x in navs]]))
+            if not quick.search(code):
+                continue
+            for m in _TR_CALL.finditer(code):
+                if only is not None and m.start() not in only[rel]:
                     continue
-                before = code[max(0, m.start() - 300):m.start(1) + len(m.group(1)) - len(chain.split('.')[-1])]
-                if recv and not recv.search(before + ' '):
+                if not quick.search(m.group(1)):
                     continue
-                if re.search(r'\b(?:fun|func|function|void|class|extends|implements)\s+$', code[max(0, m.start() - 14):m.start()]) or m.start() in tr_starts(rel):
-                    continue                          # 부르는 것이 아니라 그 이름의 함수를 정의하는 자리
+                chain = re.sub(r'[\s?!]', '', m.group(1))
+                if chain.split('.')[-1] in TR_KEYWORDS:
+                    continue
+                open_ = m.end() - 1
                 parts = chain.split('.')
-                nargs_end = tr_close(code, open_)
-                if nargs_end < 0:
-                    break
-                args = tr_split(d, open_ + 1, nargs_end)
-                base = None
-                if inst:
-                    base = inst.get(parts[-1] if len(parts) == 1 else parts[-2])
-                    if base is None and R.get('instance'):
+                goes = nav_rule and (any(a <= m.start() < b and (kind == 'fn' and chain == n or kind == 'obj' and parts[-1] in _TR_NAV_WORDS and len(parts) > 1 and parts[-2] == n) for n, kind, a, b in navs)
+                                     or len(parts) > 1 and parts[-1] in _TR_NAV_WORDS and tr_var_type(parts[-2], rel, m.start()) in _TR_NAV_TYPES)
+                for rid, R, rx, recv in ([nav_rule] if goes else words):
+                    sm = goes or rx.search(chain)
+                    if not sm:
                         continue
-                if R.get('own_first') and base is None and tr_callee(rel, parts[-1], parts[-2] if len(parts) > 1 else '', m.start(), len(args), '.'.join(parts[:-1])):
-                    break                             # 이 코드에 정의된 함수다: 그 안의 진짜 내보내는 자리에서 거슬러 올라온다
-                ctx = TrCtx(rel, m.start())
-                got = tr_url_of(R, sm, args, d, ctx, chain)
-                if got is None:
-                    continue
-                vals, _ = got
-                if R.get('skip_built') and args:      # 이미 만든 요청 객체를 넘긴 것: 만든 자리에서 읽는다
-                    ax, bx = tr_shell(d, *tr_value(d, args[0]))
-                    word = d.code[ax:bx].strip()
-                    typ = tr_var_type(word, rel, m.start()) if re.fullmatch(r'\w+', word) else None
-                    if typ in R['skip_built'] or re.match(r'(?:new\s+)?(?:' + '|'.join(R['skip_built']) + r')\b', word):
+                    if R.get('new') and not re.search(r'\bnew\s+$', code[max(0, m.start() - 12):m.start()]):
+                        continue
+                    before = code[max(0, m.start() - 300):m.start(1) + len(m.group(1)) - len(chain.split('.')[-1])]
+                    if recv and not recv.search(before + ' '):
+                        continue
+                    if re.search(r'\b(?:fun|func|function|void|class|extends|implements)\s+$', code[max(0, m.start() - 14):m.start()]) or m.start() in tr_starts(rel):
+                        continue                          # 부르는 것이 아니라 그 이름의 함수를 정의하는 자리
+                    nargs_end = tr_close(code, open_)
+                    if nargs_end < 0:
                         break
-                if base:
-                    vals = tr_product([[tr_rstrip(v) for v in base], [tr_slash(v) if isinstance(v[0], str) and v[0] != UNK and not v[0].startswith('http') else v for v in vals]])
-                fn = next(iter(tr_enclosing(rel, m.start())), None)
-                meth = tr_method_vals(R, sm, args, d, ctx, fn, nargs_end + 1)
-                tr_settle(rel, m.start(), vals, meth if meth is not None else [[R.get('default_method', 'GET')]], rid, R.get('kind', 'http'), chain, ctx.used, 0, bool(R.get('quiet')), (rel, m.start()))
-                break
-    done = 0
-    while done < len(tr_wraps):                       # 감싼 함수를 부르는 자리로 한 겹씩 올라간다
-        w = tr_wraps[done]
-        done += 1
-        sites = tr_call_sites(w['fn'])
-        if not sites and w['kind'] == 'http' and not w['quiet']:
-            tr_miss(*w['at'], w['call'], 'caller')
-        for rel, pos, args in sites:
+                    args = tr_split(d, open_ + 1, nargs_end)
+                    base = None
+                    if inst:
+                        base = inst.get(parts[-1] if len(parts) == 1 else parts[-2])
+                        if base is None and R.get('instance'):
+                            continue
+                    if R.get('own_first') and base is None and only is None:
+                        own = tr_callee(rel, parts[-1], parts[-2] if len(parts) > 1 else '', m.start(), len(args), '.'.join(parts[:-1]))
+                        if own:                           # 이 코드에 정의된 함수다: 그 안의 진짜 내보내는 자리에서 거슬러 올라온다
+                            if R.get('kind', 'http') == 'http':
+                                owned.append((own, rel, m.start(), chain))
+                            break
+                    ctx = TrCtx(rel, m.start())
+                    tr_over[0] = False
+                    got = tr_url_of(R, sm, args, d, ctx, chain)
+                    if got is None:
+                        continue
+                    vals, _ = got
+                    if R.get('skip_built') and args:      # 이미 만든 요청 객체를 넘긴 것: 만든 자리에서 읽는다
+                        ax, bx = tr_shell(d, *tr_value(d, args[0]))
+                        word = d.code[ax:bx].strip()
+                        typ = tr_var_type(word, rel, m.start()) if re.fullmatch(r'\w+', word) else None
+                        if typ in R['skip_built'] and not tr_callee(rel, typ, '', m.start(), None) or re.match(r'(?:new\s+)?(?:' + '|'.join(R['skip_built']) + r')\b', word):
+                            if not re.match(r'(?:new\s+)?(?:' + '|'.join(R['skip_built']) + r')\s*\(', word):
+                                handed.append((rel, m.start(), chain, R['skip_built']))
+                            break
+                    if base:
+                        vals = tr_product([[tr_rstrip(v) for v in base], [tr_slash(v) if isinstance(v[0], str) and v[0] != UNK and not v[0].startswith('http') else v for v in vals]])
+                    if R.get('quiet') and not goes and len(parts) > 1 and not any(tr_path(v) for v in vals) and tr_not_http(rel, parts[-2], m.start()):
+                        break
+                    makes.add((tr_ns(rel), parts[-1]))
+                    fn = next(iter(tr_enclosing(rel, m.start())), None)
+                    meth = tr_method_vals(R, sm, args, d, ctx, fn, nargs_end + 1)
+                    tr_settle(rel, m.start(), vals, meth if meth is not None else [[R.get('default_method', 'GET')]], rid, R.get('kind', 'http'), chain, ctx.used, 0, bool(R.get('quiet')), (rel, m.start()))
+                    break
+    sweep()
+    def climb(w, sites=None):
+        """감싼 함수를 부르는 자리로 한 겹 올라간다."""
+        sites = sites or [(rel, pos, args, None) for rel, pos, args in tr_call_sites(w['fn'])] + [(rel, pos, None, row) for rel, pos, row in tr_handed(w['fn'])]
+        if not sites and w['kind'] == 'http' and not any(w['fn'] in fs for fs in _tr_torn_sites.values()):
+            # 기준 주소만 넘겨받고 경로는 여기에 적혀 있으면(base + "/orders") 부르는 곳을 몰라도 읽은 것이다
+            known = [[UNK if isinstance(p, tuple) else p for p in v] for v in w['vals'] for k, lead in [tr_open_param(v) or (0, False)]
+                     if lead and k + 1 < len(v) and isinstance(v[k + 1], str) and re.match(r'/[A-Za-z]', v[k + 1])]
+            if known and tr_emit(*w['at'], known, tr_verbs(w['method']), w['rid'], w['used'])[0] and len(known) == len(w['vals']):
+                return
+            cut = any(not (tr_open_param(v) or (0, True))[1] for v in w['vals'])      # '/api' + path: 규칙이 앞 글만 보고 읽은 경로는 잘린 것이다
+            tr_miss(*w['at'], w['call'], 'maybe' if w['quiet'] else 'caller', cut)
+        ways = {p[2] for v in w['vals'] for p in v if isinstance(p, tuple) and p[1] == w['fn']['id']}
+        for rel, pos, args, row in sites:
+            tr_over[0] = False
             ctx = TrCtx(rel, pos, None, 0, list(w['used']))
-            bound = {w['fn']['id']: (w['fn'], tr_args(w['fn'], args, tr_doc(rel), ctx))}
-            vals = [x for v in w['vals'] for x in tr_subst(v, bound, ctx)][:TR_ALTS]
+            bound = {w['fn']['id']: (w['fn'], tr_args(w['fn'], args, tr_doc(rel), ctx) if row is None else {0: (row[1], row[2], row[3], row[4].at())})}
+            if any(tr_is_built(bound[w['fn']['id']][1].get(k), rel, pos) for k in ways):
+                continue                              # 이미 만든 요청 객체를 넘긴 것: 만든 자리에서 읽는다
+            if row is not None:
+                row[4].used = bound[w['fn']['id']][1][0][3].used = ctx.used
+            vals = [x for v in w['vals'] for x in tr_subst(v, bound, ctx)]
+            vals = tr_cap(vals)
             meth = [x for v in w['method'] or [] for x in (tr_subst(v, bound, ctx) if any(isinstance(p, tuple) for p in v) else [v])]
             meth = [[_tr_verb_word(x[0])] if len(x) == 1 and isinstance(x[0], str) else x for x in meth]
-            if not tr_verb_of(meth):                  # 메서드를 .post 처럼 넘긴 인자
+            if not tr_verbs(meth):                  # 메서드를 .post 처럼 넘긴 인자
                 for v in w['method'] or []:
                     if len(v) == 1 and isinstance(v[0], tuple) and v[0][1] in bound:
                         arg = bound[v[0][1]][1].get(v[0][2])
@@ -1668,13 +2059,66 @@ def tr_run():
                             meth = tr_verb(tr_doc(w['fn']['rel']), *w['fn']['params'][v[0][2]]['dflt'], TrCtx(w['fn']['rel'], w['fn']['start'])) or meth
             tr_settle(rel, pos, vals, meth, w['rid'], w['kind'], w['fn']['name'], ctx.used, w['step'] + 1, w['quiet'], w['origin'])
 
+    def drain():
+        nonlocal done
+        while done < len(tr_wraps):
+            done += 1
+            climb(tr_wraps[done - 1])
+    done, settled = 0, set()
+    drain()
+    # 통신 라이브러리와 이름이 같은 내 함수인데 그 안에서 내보내는 자리를 찾지 못했다(모르는 라이브러리를 감쌌다): 부른 자리를 요청으로 본다
+    inner = {w['fn']['id'] for w in tr_wraps}
+    again = defaultdict(set)
+    for own, rel, pos, chain in owned:
+        if own['id'] not in inner and not any(own['a'] <= p < own['b'] for p in tr_settled.get(own['rel'], ())):
+            again[rel].add(pos)
+    if again:
+        sweep(again)
+        drain()
+    for rel, pos, chain, built in handed:             # 요청 객체를 만드는 자리가 소스에 없다: 어디서 읽을 것도 없으므로 여기서 알린다
+        if not any((tr_ns(rel), b) in makes for b in built):
+            tr_miss(rel, pos, chain, 'value')
+    # 이름이 같은 함수가 여럿이라 정하지 못한 자리: 요청을 보내는 것이 그 가운데 하나뿐이거나 모두 같은 요청이면 그것으로 읽고, 아니면 알린다
+    plain = lambda vals: repr([[p if isinstance(p, str) else p[2:] for p in v] for v in vals or []])
+    for _ in range(TR_STEPS):
+        before = len(tr_wraps)
+        for (rel, pos), funcs in list(_tr_torn_sites.items()):
+            ws = [w for w in tr_wraps for f in funcs if w['fn'] is f and w['kind'] == 'http']
+            if not ws or (rel, pos) in settled:
+                continue
+            settled.add((rel, pos))
+            if len({w['fn']['id'] for w in ws}) > 1 and len({plain(w['vals']) + plain(w['method']) for w in ws}) > 1:
+                tr_miss(rel, pos, ws[0]['fn']['name'], 'which')
+                continue
+            args = tr_split(tr_doc(rel), file_info[rel]['code'].index('(', pos) + 1, tr_close(file_info[rel]['code'], file_info[rel]['code'].index('(', pos)))
+            for w in [w for w in ws if w['fn'] is ws[0]['fn']]:
+                climb(w, [(rel, pos, args, None)])
+        drain()
+        if len(tr_wraps) == before:
+            break
+
+
+def tr_is_built(arg, rel, pos):
+    """인자가 다른 자리에서 이미 읽은 요청 객체인가: new Request(…) · URLRequest(…) 또는 그 타입의 변수."""
+    if not arg:
+        return False
+    a, b = tr_shell(arg[0], arg[1], arg[2])
+    word, built = arg[0].code[a:b].strip(), ('Request', 'URLRequest', 'NSMutableURLRequest')
+    lang = _TRL(file_info[rel]['lang'])
+    if lang not in ('ts', 'swift'):
+        return False
+    if re.match(r'(?:new\s+)?(?:' + '|'.join(built[:1] if lang == 'ts' else built[1:]) + r')\s*\(', word):
+        return True
+    return bool(re.fullmatch(r'[\w$]+', word)) and tr_var_type(word, rel, pos) in (built[:1] if lang == 'ts' else built[1:])
+
 
 def _tr_verb_word(t):
     return t.strip('.').split('.')[-1].upper() if re.fullmatch(r'\.?[\w.]+', t) else t
 
 
 # ── 화면 이동: <Link to="…"> · <Route path="…"> · { path: '…', component: … } ──
-_TR_TAG = re.compile(r'<(Link|NavLink|Navigate|Redirect|Route|RouterLink|router-link|LinkContainer|NextLink|Switch\.Route)\b')
+_TR_TAG = re.compile(r'<([A-Za-z][\w.\-]*)(?=\s)')
+_TR_NAV_TAG = re.compile(r'(?:Link|NavLink|Navigate|Redirect|Route|RouterLink|router-link|LinkContainer|NextLink|Switch\.Route)$')
 _TR_ATTR = re.compile(r'\b(to|href|path|from|pathname|as)\s*=\s*')
 _TR_SCREEN_KEYS = {'component', 'components', 'element', 'Component', 'loadComponent', 'loadChildren', 'redirect', 'redirectTo', 'lazy', 'children', 'loader', 'errorElement', 'builder', 'pageBuilder'}
 _TR_NAV_KEY = re.compile(r'\b(to|pathname|redirectTo|returnTo|linkTo|navigateTo)\s*:\s*$')
@@ -1697,12 +2141,19 @@ def tr_navigation():
                 if t.startswith('/') and UNK not in t:
                     tr_screens[sid].add(shape(t))
         if _TRL(fi['lang']) == 'ts':
+            linked = {x for im in re.finditer(r'\bimport\s+(?:([\w$]+)\s*,?\s*)?(?:\{([^{}]*)\}\s*)?from\s*[\'"]([^\'"]+)[\'"]', fi['live']) if _TR_NAV_PKG.match(im.group(3)) or im.group(3) == 'next/link'
+                      for x in [im.group(1) or ''] + [y.split(' as ')[-1].strip() for y in (im.group(2) or '').split(',')] if x}      # 화면 이동 라이브러리에서 가져온 태그
             for m in _TR_TAG.finditer(fi['code']):
+                tag = bool(_TR_NAV_TAG.match(m.group(1))) or m.group(1) in linked
                 e, depth = m.end(), 0
+                if not tag and not re.compile(r'[^<;]{0,600}?\bto\s*=').match(fi['code'], e):
+                    continue
                 while e < len(fi['code']) and not (depth == 0 and fi['code'][e] == '>' and fi['code'][e - 1] != '='):
                     depth += (fi['code'][e] in '({[') - (fi['code'][e] in ')}]')
                     e += 1
                 for am in _TR_ATTR.finditer(fi['code'], m.end(), e):
+                    if not tag and am.group(1) != 'to':
+                        continue
                     k = am.end()
                     while k > am.start() and fi['code'][k - 1] != '=':
                         k -= 1
@@ -1717,6 +2168,7 @@ def tr_navigation():
                     else:
                         continue
                     tr_nav_lits.update(ctx.used)
+                    tr_sure.update(x for x in ctx.used if tag and x[0] == rel and m.start() <= x[1] <= e)      # 모르는 태그의 to 는 화면 이동으로 보되 알린다
                     if m.group(1).endswith('Route') and am.group(1) == 'path':
                         screens(vals)
             for m in re.finditer(r'\bpath\s*:', fi['code']):
@@ -1729,12 +2181,14 @@ def tr_navigation():
                     ctx = TrCtx(rel, m.start())
                     vals = tr_eval(d, *props['path'], ctx)
                     tr_nav_lits.update(ctx.used)
+                    tr_sure.update(x for x in ctx.used if x[0] == rel and b['open'] <= x[1] <= b['close'])
                     screens(vals)
         for ui in fi['units']:
             for sc in units[ui].get('scalls', []):
                 if sc['chain'] and (_TR_NAV_CHAIN.search(sc['chain']) or _TR_CMP.search(sc['chain'])) or _TR_NAV_KEY.search(fi['code'], max(0, sc['q'] - 40), sc['q']) \
                         or re.search(r'[=!]==?\s*$', fi['code'][max(0, sc['q'] - 6):sc['q']]) or re.match(r'\s*[=!]==?', fi['code'][sc['end']:sc['end'] + 6]):
                     tr_nav_lits.add((rel, sc['q']))
+                    tr_sure.add((rel, sc['q']))
         if fi['lang'] == 'objc':
             for m in re.finditer(r'(?i)\[[^\[\];]*(?:rout|navigat|coordinat)[^;]*?\b(?:navigate|open|push|route|go|show|present)\w*\s*:\s*@"', fi['live']):
                 tr_nav_lits.add((rel, m.end() - 1))
@@ -1744,55 +2198,134 @@ def tr_navigation():
                 tr_nav_lits.add((rel, m.end() - 2))
 
 
+def tr_arg_of(code, a, p):
+    """a 에서 시작하는 호출의 인자 안에 있는 자리 p: (몇 번째 인자인가, 그 안의 다른 호출에 들어 있는가)."""
+    k = code.find('(', a)
+    n, stack = 0, []
+    for x in range(k + 1, p):
+        c = code[x]
+        if c in '([{':
+            w = re.search(r'([\w$]+)\s*$', code[max(0, x - 60):x]) if c == '(' else None
+            stack.append(bool(w) and w.group(1) not in TR_FIRST | TR_JOIN | TR_KEYWORDS)
+        elif c in ')]}':
+            if stack:
+                stack.pop()
+        elif c == ',' and not stack:
+            n += 1
+    return n, any(stack)
+
+
+_TR_ASKS = re.compile(r'(?i)(?:fetch|request|quer(?:y|ies)|mutat|http|ajax|api|server|rest|rpc|sdk|gql|graphql|client|call|send|submit|upload|download|load|save|post|put|patch|delete|invoke|subscribe)')
+_TR_PAGE = re.compile(r'(?:\b(?:location(?:\s*\.\s*(?:href|pathname))?|\.\s*href)\s*=\s*|\blocation\s*\.\s*(?:assign|replace)\s*\(\s*|\bwindow\s*\.\s*open\s*\(\s*|\b(?:href|action|src)\s*=\s*\{?\s*)$')
+http_doubt = {}          # (유닛, 위치) → 'screen'(화면 경로와 같은 글을 요청하는 듯한 함수에 넘겼다) · 'page'(브라우저가 그 주소로 옮겨 간다): 잇되 추정이다
+screen_lits = []         # [유닛, 멤버, 메서드, 경로, 규칙, 위치]: 화면 경로와 같은 글이라 호출로 보지 않은 것. API 와도 맞으면 연결 단계가 알린다
+
+
 def tr_finish():
-    """따라가 읽은 호출을 후보에 더하고, 같은 문자열을 넓은 그물이 따로 잡은 것과 화면 이동에 쓰인 것을 후보에서 뺀다."""
+    """따라가 읽은 호출을 후보에 더하고, 같은 문자열을 넓은 그물이 따로 잡은 것과 화면 이동에 쓰인 것을 후보에서 뺀다.
+    빼는 것은 셋뿐이다: 따라가 읽은 호출과 같은 자리의 것, 화면을 옮기는 호출에 바로 적힌 것, 화면 경로와 같은 글(이것은 screen_lits 로 알린다)."""
     shape = lambda p: tuple(':' if g.startswith((':', '{')) else g for g in p.split('?')[0].strip('/').split('/') if g)
+    bare = lambda p: shape(re.sub(r'^https?://[^/]+', '', p))
     net = {x for e in _tr_emitted for x in e[6]}
     loose = lambda rule: rule.split('#')[0] in SLASH_NETS or rule.split('#')[0] in ('client-base-url', 'client-path-arg')
-    have, near = {}, {}
+    chain_of = {(u['file'], sc['q']): sc['chain'] for u in units for sc in u.get('scalls', []) if u['file']}
+    have, near, strict = {}, {}, {}
     for c in http_cands:
         have.setdefault((units[c[0]]['file'], c[5]), []).append(c)
-        near.setdefault((c[0], c[1]), []).append(c)
-    drop, new = set(), []
+        if loose(c[4]):
+            near.setdefault((c[0], c[1], bare(c[3])), []).append(c)
+        else:
+            strict.setdefault(units[c[0]]['file'], []).append(c)
+    where = {f: sorted(c[5] for c in cs) for f, cs in strict.items()}
+    for f in strict:
+        strict[f].sort(key=lambda c: c[5])
+    drop, keeps, new, done = set(), set(), [], set()
+    taken = {(c[0], c[5]) for c in http_cands}
     for u, mi, method, path, rid, pos, used, alts, span in _tr_emitted:
+        if (u, pos, method, path) in done:
+            continue
+        done.add((u, pos, method, path))
+        rel, code = span[0], file_info[span[0]]['code']
+        objc = file_info[rel]['lang'] == 'objc'
         same = [c for x in used for c in have.get(x, ())]
-        same += [c for c in near.get((u, mi), ()) if c not in same and (span[1] <= c[5] <= span[2] or loose(c[4]) and shape(c[3]) == shape(path))]
-        keep = next((c for c in same if not loose(c[4]) and c[0] == u and c[1] == mi and c[3] == path), None)
-        for c in same:
-            if c is not keep:
-                drop.add(id(c))
+        for k in range(bisect_right(where.get(rel, []), span[1] - 1), len(where.get(rel, []))):      # 다른 규칙이 같은 호출을 읽은 것. 인자 안에 든 다른 호출은 아니다
+            c = strict[rel][k]
+            if c[5] > span[2]:
+                break
+            if c not in same and (objc or c[5] == pos or not tr_arg_of(code, pos, c[5])[1]):
+                same.append(c)
+        for c in near.get((u, mi, bare(path)), ()):      # 같은 메서드의 같은 경로를 그물이 또 잡은 것. 다른 호출에 넘긴 글이면 다른 호출이다
+            if c not in same and (objc or span[1] <= c[5] <= span[2] or not chain_of.get((rel, c[5]))):
+                same.append(c)
+        keep = next((c for c in same if not loose(c[4]) and c[0] == u and c[1] == mi and c[3] == path and c[2] in (method, '*', 'ANY')), None)
+        drop.update(id(c) for c in same)
         if keep is None:
-            new.append([u, mi, method, path, rid, pos])
+            at = pos
+            while (u, at) in taken:                   # 한 자리에서 나온 호출이 여럿이면 자리를 하나씩 비켜 적는다: 연결 단계는 같은 자리를 한 번만 센다
+                at += 1
+            taken.add((u, at))
+            new.append([u, mi, method, path, rid, at])
             if len(alts) > 1:
-                http_alts[(u, pos)] = alts
+                http_alts[(u, at)] = alts
             rule_hits[rid] += 1
-        elif len(alts) > 1:
-            http_alts[(u, keep[5])] = alts
+        else:
+            keeps.add(id(keep))
+            if len(alts) > 1:
+                http_alts[(u, keep[5])] = alts
+    drop -= keeps                                     # 갈래마다 주소가 다른 호출: 한 갈래를 처리하며 다른 갈래의 것을 버리지 않는다
+    spans = defaultdict(list)
+    for rel, a, b in tr_nav_spans:
+        spans[rel].append((a, b))
+    for v in spans.values():
+        v.sort()
     for c in http_cands:
-        f, segs = units[c[0]]['file'], shape(re.sub(r'^https?://[^/]+', '', c[3]))
+        f, q = units[c[0]]['file'], c[5]
         if id(c) in drop or not loose(c[4]):
             continue
-        if ((f, c[5]) in tr_nav_lits and (f, c[5]) not in net) or segs in tr_screens.get(units[c[0]]['sys'], ()):
-            drop.add(id(c))
-            trace_stats['navigation'] += 1
+        fi, chain = file_info[f], chain_of.get((f, q)) or ''
+        asks = bool(re.search(r'\b(?:url|uri|endpoint|api|apiUrl)\s*:\s*$', fi['code'][max(0, q - 24):q])) or bool(_TR_ASKS.search(chain)) and not _TR_NAV_CHAIN.search(chain)
+        screen = bare(c[3]) in tr_screens.get(units[c[0]]['sys'], ())
+        k = bisect_right(spans[f], (q, len(fi['code']))) - 1
+        direct = (f, q) in tr_sure or any(a <= q <= b for a, b in spans[f][max(0, k - 3):k + 1])
+        if (f, q) in tr_nav_lits and (f, q) not in net:
+            if not direct and asks:                   # 비교에도 쓰이고 요청에도 넘긴 글
+                http_doubt[(c[0], q)] = 'screen'
+                continue
+        elif screen and asks:
+            http_doubt[(c[0], q)] = 'screen'
+            continue
+        elif not screen:
+            if _TR_PAGE.search(fi['code'], max(0, q - 60), q):
+                http_doubt[(c[0], q)] = 'page'
+            continue
+        drop.add(id(c))
+        trace_stats['navigation'] += 1
+        if not direct:                                # 화면으로 정의한 경로를 모르는 함수에 넘겼거나, 상수에 담아 여러 곳에서 쓰는 글이다
+            screen_lits.append(c)
     http_cands[:] = [c for c in http_cands if id(c) not in drop] + new
-    seen = {(f, q) for f, q in net | tr_nav_lits}
+    seen = net | tr_nav_lits
     for u in units:
         for sc in u.get('scalls', []):
             if (u['file'], sc['q']) in seen:
                 sc['_used'] = 1
-    # 규칙이 이미 읽은 자리는 읽지 못한 것이 아니다
-    got = defaultdict(set)
+    # 규칙이 이미 읽은 자리는 읽지 못한 것이 아니다. 인자 안에 든 다른 호출을 읽은 것은 이 호출을 읽은 것이 아니다
+    got = defaultdict(list)
     for c in http_cands:
-        got[c[0]].add(c[5])
-    kept, keys = [], set()
+        got[c[0]].append(c[5])
+    for v in got.values():
+        v.sort()
+    kept, keys = [], {}
     for r in unread_calls:
         fi = file_info[units[r[0]]['file']]
         e = tr_close(fi['code'], fi['code'].find('(', r[2])) if fi['lang'] != 'objc' else r[2]
         key = (r[0], r[2])
-        if key in keys or any(r[2] <= p <= e for p in got[r[0]]):
+        if key in keys:
             continue
-        keys.add(key)
+        if key not in tr_partial:
+            ps = got[r[0]][bisect_right(got[r[0]], r[2] - 1):bisect_right(got[r[0]], e)]
+            if any(p == r[2] or (lambda n, deep: n == 0 or not deep)(*tr_arg_of(fi['code'], r[2], p)) for p in ps):
+                continue
+        keys[key] = 1
         kept.append(r)
     unread_calls[:] = sorted(kept, key=lambda r: (r[0], r[2]))
     trace_stats.update(traced=len(new), unread=len(unread_calls), wrappers=len({w['fn']['id'] for w in tr_wraps if w['kind'] == 'http'}))
@@ -1885,7 +2418,7 @@ def oc_run():
                         todo.append((t, tm, a, units[i]['members'][mi]['n'].split('.')[-1], rid, args[k], a, method, up, step + 1, _OC_P.sub(lambda m: '\x02' if int(m.group(1)) == k else UNK, v)))
                 continue
             got = tr_path([_OC_P.sub(UNK, v)]) if v else None
-            if got in ('static', 'root'):
+            if got in ('static',):
                 done = True
             elif got:
                 done = True
