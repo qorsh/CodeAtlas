@@ -3420,22 +3420,30 @@ def log_matcher(cfg, args, records, cmds=None):
                     judged(e, '/' + '/'.join(log_segments(e['rec']['path'], strip)))
         return results.mark(events) if results else events
 
+    fronts = {}
+
     def owners_of(e):
         """지도의 API 와 짝을 맺지 못한 요청이 닿았을 만한 시스템들. 근거는 주소(호스트)와 앞 경로뿐이고, 좁혀지지 않으면 빈 목록이다."""
         if e['cands']:
             return sorted({c['sys'] for c in e['cands']})
         segs, scope = log_segments(e['rec']['path'], strip), scope_of(e['host'])
-        rows = [r for r in table if scope is None or r['sys'] in scope]
-        every, deep = {r['sys'] for r in rows}, {}
+        if scope not in fronts:                            # 앞 경로 → 그것으로 시작하는 API 가 있는 시스템들. :id 자리는 무엇에나 맞으므로 거기서 멈춘다
+            every, front = set(), {}
+            for r in table:
+                if scope is None or r['sys'] in scope:
+                    every.add(r['sys'])
+                    for n, x in enumerate(r['segs'], 1):
+                        if x.startswith(':'):
+                            break
+                        front.setdefault(tuple(r['segs'][:n]), set()).add(r['sys'])
+            fronts[scope] = every, front
+        (every, front), deep = fronts[scope], {}
         for kind, pre, sid, _ in told:
             if kind == 'strip' and sid in every and segs[:len(pre)] == pre:
                 deep[sid] = max(deep.get(sid, 0), len(pre))
-        for r in rows:
-            n = 0
-            while n < min(len(segs), len(r['segs'])) and segs[n] == r['segs'][n]:      # :id 자리는 무엇에나 맞으므로 근거가 아니다
-                n += 1
-            if n:
-                deep[r['sys']] = max(deep.get(r['sys'], 0), n)
+        for n in range(1, len(segs) + 1):
+            for sid in front.get(tuple(segs[:n]), ()):
+                deep[sid] = max(deep.get(sid, 0), n)
         best = {sid for sid, n in deep.items() if n == max(deep.values())}
         if best and (len(best) < len(every) or len(every) == 1) and len(best) <= NEAR_MAX:
             return sorted(best)
