@@ -28,7 +28,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--holo);outline-o
 
 .hud{position:fixed;inset:0;pointer-events:none;display:grid;
   grid-template-columns:minmax(0,336px) minmax(0,1fr) minmax(0,376px);
-  grid-template-rows:auto minmax(0,1fr) auto;gap:10px 14px;
+  grid-template-rows:auto minmax(0,auto) minmax(0,1fr) auto;gap:10px 14px;
   padding-block:calc(12px + env(safe-area-inset-top,0px)) calc(12px + env(safe-area-inset-bottom,0px));
   padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
 .hud>*{pointer-events:auto;min-width:0}
@@ -44,6 +44,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--holo);outline-o
 .brand-id b{font-weight:700;font-size:17px;color:var(--holo)}
 .brand-id span{font-weight:500;font-size:12px;color:var(--ink-dim)}
 .brand-stats{font:400 10px/1.4 var(--font-mono);color:var(--ink-faint);letter-spacing:.04em;font-variant-numeric:tabular-nums}
+.brand-stats .from{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere}
 .brand-stats b{color:var(--ink-dim);font-weight:500}
 
 .search{grid-area:1/2;align-self:start;display:flex;align-items:center;gap:10px;padding:0 12px;height:48px;max-width:760px;width:100%;justify-self:center}
@@ -77,7 +78,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--holo);outline-o
 
 /* 좌/우 패널 */
 .side{display:flex;flex-direction:column;min-height:0;max-height:100%;align-self:start}
-.trace{grid-area:2/1} .insp{grid-area:2/3}
+.trace{grid-area:3/1} .insp{grid-area:2/3/4/4}
 .side-head{padding:12px 14px 10px;border-bottom:1px solid var(--line-soft);display:flex;gap:10px;align-items:flex-start}
 .side-head h2{margin:4px 0 0;font:600 16px/1.3 var(--font-display);letter-spacing:.02em;overflow-wrap:anywhere}
 .side-head .x{margin-left:auto;font:500 11px var(--font-mono);color:var(--ink-dim);border:1px solid var(--line);padding:3px 7px;flex:none}
@@ -172,14 +173,14 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--holo);outline-o
 .lane{margin:8px 0 2px;font:500 10px var(--font-mono);letter-spacing:.12em;color:var(--ink-faint)}
 
 /* 하단 */
-.minimap{grid-area:3/1;align-self:end;width:216px;padding:6px}
+.minimap{grid-area:4/1;align-self:end;width:216px;padding:6px}
 .minimap canvas{display:block;width:204px;height:128px;cursor:crosshair}
-.legend{grid-area:3/2;align-self:end;justify-self:center;display:flex;gap:4px;padding:5px;max-width:100%;overflow-x:auto}
+.legend{grid-area:4/2;align-self:end;justify-self:center;display:flex;gap:4px;padding:5px;max-width:100%;overflow-x:auto}
 .lg{display:flex;align-items:center;gap:6px;padding:5px 6px;font:500 11px var(--font-body);color:var(--ink-dim);white-space:nowrap;border:1px solid transparent}
 .lg i{width:14px;height:2px;background:var(--c);flex:none}
 .lg[aria-pressed="false"]{opacity:.38}
 .lg:hover{border-color:var(--line)}
-.status{grid-area:3/3;align-self:end;justify-self:end;padding:7px 11px;font:400 10.5px/1.5 var(--font-mono);color:var(--ink-dim);text-align:right;font-variant-numeric:tabular-nums;max-width:100%}
+.status{grid-area:4/3;align-self:end;justify-self:end;padding:7px 11px;font:400 10.5px/1.5 var(--font-mono);color:var(--ink-dim);text-align:right;font-variant-numeric:tabular-nums;max-width:100%}
 .status b{color:var(--holo);font-weight:500}
 .status .hint{color:var(--ink-faint)}
 /* 실측 응답: 비정상은 붉은 네온 한 가지 색으로만 알린다 */
@@ -187,7 +188,35 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--holo);outline-o
 .rtbox b{color:#FF5A6A;font-weight:600} .rtbox .ok{color:#6CF0C6}
 .rtbox .mini-act{display:inline-block;margin:4px 6px 0 0}
 .rtbox .lens{color:var(--trace)}
-.pendbox b{color:#FFB454}
+.pendbox,.pendbox b{color:var(--ink-dim);font-weight:400}      /* 분석이 읽지 못한 것: 고장이 아니므로 눈에 띄지 않게 한다 */
+/* 서비스 상태: 첫 화면에서 누르지 않고 어느 서비스의 어느 API 가 고장인지 읽는다. 색만으로 가르지 않게 기호와 말을 함께 적는다 */
+.svc{grid-area:2/1;display:flex;flex-direction:column;min-height:0;align-self:start;max-height:100%}
+.svc-s{min-height:0;overflow:auto;overscroll-behavior:contain;padding:10px 12px}
+.svc-h{display:flex;flex-wrap:wrap;gap:3px 10px;align-items:baseline;margin-bottom:7px}
+.svc-h h2{margin:0;font:600 14px/1.3 var(--font-display);letter-spacing:.04em}
+.svc-h .sum{font:500 11px/1.4 var(--font-mono);color:var(--ink-dim)} .svc-h .sum b{color:#FF7A88;font-weight:600}
+.svc-l{display:grid;grid-template-columns:minmax(0,1fr);gap:3px;align-content:start}
+.svc-l:empty{display:none}
+.sv{display:grid;grid-template-columns:minmax(0,1fr) auto;border:1px solid transparent;border-left:3px solid var(--line)}
+.sv>button:hover{background:var(--panel-2)}
+.svh{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:0 8px;align-items:baseline;padding:3px 6px;min-width:0}
+.svh .st{font:600 11px/1.5 var(--font-body);white-space:nowrap;color:var(--ink-dim)}
+.svh .nm{font:600 13px/1.5 var(--font-body);overflow-wrap:anywhere}
+.svh .ct{font:500 11px/1.5 var(--font-mono);color:var(--ink-dim);white-space:nowrap;font-variant-numeric:tabular-nums}
+.svh .why{grid-column:1/-1;font:400 11px/1.5 var(--font-body);color:var(--ink-dim);overflow-wrap:anywhere}
+.svf{align-self:start;font:500 10px/1 var(--font-mono);color:var(--ink-faint);padding:8px 7px}
+.svf:hover,.svf[aria-pressed="true"]{color:var(--holo)} .svf[aria-pressed="true"]{outline:1px solid var(--holo);outline-offset:-3px}
+.sv.bad{border-color:#8E2A36;border-left-color:#FF3B4E;background:rgba(255,59,78,.13)} .sv.bad .st{color:#FF8A95} .sv.bad .nm{color:#fff} .sv.bad .ct{color:#FFC2C8;font-weight:600}
+.sv.warn{border-left-color:#C98A2B} .sv.warn .st{color:#FFB454}
+.sv.ok{border-left-color:#3C8F76} .sv.ok .st{color:#6CF0C6}
+.sv.off{border-left-style:dotted} .sv.off .nm{color:var(--ink-dim);font-weight:500}
+.sva{grid-column:1/-1;display:block;width:100%;padding:3px 8px 4px;border-top:1px solid rgba(255,59,78,.25)}
+.sva .rt{display:block;font:500 11.5px/1.45 var(--font-mono);color:#fff;overflow-wrap:anywhere}
+.sva .cd{display:block;font:400 11px/1.5 var(--font-mono);color:#FFC2C8;overflow-wrap:anywhere}
+.sva.more{font:500 11px var(--font-body);color:#FFC2C8}
+.svc-f .note{margin:7px 0 0;font-size:11px}
+.svc-f .rtbox{margin-top:8px}
+.hud:has(#trace:not([hidden])) .svc{max-height:32vh}
 /* 시스템 목록 · 배치 편집 */
 .level .lvnav{flex:0 0 auto;flex-direction:row;align-items:center;gap:7px;padding:0 13px;margin-left:8px;border-left:1px solid var(--line);background:rgba(90,215,255,.07)}
 .level .lvnav svg{width:16px;height:16px;flex:none;fill:none;stroke:var(--holo);stroke-width:1.7;stroke-linejoin:round}
@@ -271,7 +300,7 @@ details.tview summary{cursor:pointer;font:500 10.5px var(--font-mono);color:var(
 .stepnav .mini-act,.walk .mini-act{margin-left:0;font-size:11px;padding:4px 8px;color:var(--ink-dim)}
 .stepnav #stepno{color:var(--trace);font-variant-numeric:tabular-nums;min-width:52px;text-align:center}
 .stepnav .kh{margin-left:auto;color:var(--ink-faint);font-size:10px}
-.walk{grid-area:2/2;align-self:end;justify-self:center;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:7px 10px;max-width:100%;font:500 11px var(--font-mono);color:var(--ink-dim)}
+.walk{grid-area:3/2;align-self:end;justify-self:center;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:7px 10px;max-width:100%;font:500 11px var(--font-mono);color:var(--ink-dim)}
 .walk .wt{display:inline-flex;gap:7px;align-items:baseline;min-width:0;max-width:340px}
 .walk .wt i{width:14px;height:2px;align-self:center;flex:none}
 .walk .wt b{color:var(--ink);font:600 13px var(--font-display);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -293,6 +322,8 @@ details.tview summary{cursor:pointer;font:500 10.5px var(--font-mono);color:var(
 
 @media (max-width:860px){
   .hud{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr) auto;gap:8px}
+  .svc{grid-area:3/1;align-self:start;max-height:42vh;z-index:1} .svc-f .rtbox{display:none}
+  .hud:has(#trace:not([hidden])) .svc,.hud:has(#insp:not([hidden])) .svc{display:none}
   .brand,.minimap,.status,.search kbd{display:none}
   .search{grid-area:1/1} .level{grid-area:2/1;height:40px} .legend{grid-area:4/1;justify-self:stretch}
   .trace,.insp{grid-area:3/1;align-self:end;max-height:min(100%,54vh)}
@@ -310,9 +341,11 @@ details.tview summary{cursor:pointer;font:500 10.5px var(--font-mono);color:var(
   <header class="brand panel">
     <div class="brand-id"><b id="brand-name">ATLAS</b><span>CODE ATLAS</span></div>
     <div class="brand-stats" id="stats">&nbsp;</div>
-    <div class="rtbox" id="rtbox" hidden></div>
-    <div class="rtbox pendbox" id="pendbox" hidden></div>
   </header>
+  <section class="svc panel" id="svc" aria-label="서비스 상태" hidden><div class="svc-s">
+    <div id="svcbox"></div>
+    <div class="svc-f"><div id="svcnote"></div><div class="rtbox" id="rtbox" hidden></div><div class="rtbox pendbox" id="pendbox" hidden></div></div>
+  </div></section>
 
   <div class="search panel" id="search">
     <span class="search-ico" aria-hidden="true">TRACE</span>
@@ -390,7 +423,7 @@ const INFRA = {web:'웹서버', was:'WAS', gw:'게이트웨이·L4'}, INFRAC = '
 const EK = {use:{c:'#5AD7FF',ko:'코드 참조'},http:{c:'#FFD166',ko:'API 호출'},db:{c:'#D7A6FF',ko:'DB'},svc:{c:'#5EEAD4',ko:'외부·기기 서비스'},mirror:{c:'#E8F4FF',ko:'플랫폼 간 대응 구현'},msg:{c:'#FF9EC4',ko:'메시지·이벤트'}, nav:{c:'#9BE564',ko:'화면 전환'}};
 const egroup = k => k==='ext' ? 'use' : k==='rel' ? 'db' : k;
 const FD = '"Chakra Petch","IBM Plex Sans KR",sans-serif', FM = '"JetBrains Mono",ui-monospace,Menlo,monospace', FB = '"IBM Plex Sans KR",system-ui,sans-serif';
-const TRACE = '#FF8A3D', HOLO = '#5AD7FF', RED = '#FF3B4E', OKC = '#6CF0C6', CUTC = '#FFB454';
+const TRACE = '#FF8A3D', HOLO = '#5AD7FF', RED = '#FF3B4E', OKC = '#6CF0C6', CUTC = '#FFB454', CUTS = '#8F8267';
 const CW=260, CH=46, MR=15, MAXM=12, GX=24, GY=18, MP=30, MT=64, SPD=90, STT=200, MG=80;
 const TAU = Math.PI*2;
 const clamp = (x,a,b) => Math.min(b, Math.max(a, x));
@@ -411,7 +444,7 @@ let META, UNITS = [], EDGES = [], SYS = {}, SYSL = [], MODS = [], MODE = [], SYS
 let WORLD = {x0:0,y0:0,x1:1,y1:1};
 const byId = new Map();
 const show = {use:true, http:true, db:true, svc:true, mirror:true, msg:true, nav:true, rt:true};
-const state = {sel:null, trace:null, hits:null, impact:null, cap:null, inst:null, trend:null, hover:null, edge:null, hoverEdge:null, walk:null, min:false, nav:false, arrange:false, resetArm:false};
+const state = {sel:null, trace:null, hits:null, impact:null, cap:null, inst:null, trend:null, svc:null, hover:null, edge:null, hoverEdge:null, walk:null, min:false, nav:false, arrange:false, resetArm:false};
 let focus = null, dirty = true, anim = null, inertia = null, zoomTarget = null, drawMs = 0, vis = [];
 const AI = {fn:null, state:'wait', ctl:null, timer:null, notes:{}, hist:[], noteBusy:null, noteErr:null, index:null, local:false, max:Infinity};
 const bySlug = new Map(); let selfHash = null;
@@ -466,7 +499,8 @@ function prepare(recs){
   ADJ = UNITS.map(() => []);
   for (const e of EDGES){ ADJ[e.s].push([e.t,e]); ADJ[e.t].push([e.s,e]); }
   for (const p of META.pending || []){ const u = UNITS[p.u]; if (u && p.cands.every(c => UNITS[c[1]])) (u.pend = u.pend || []).push(p); }   // 대상을 정하지 못한 호출
-  const pal = {}; let pn = 0;
+  readServices();
+  const pal = {}; let pn = 0; for (const g of SVCS) for (const id of g.systems) pal[id] = WSCOLORS[id] || (SVCS.filter(x => x.systems.includes(id)).length > 1 ? SHAREDC : g.color);      // 서비스의 색. 여럿이 함께 쓰는 시스템은 어느 쪽 색도 아니다
   for (const s of META.systems){ const b = s.base||s.id; if (!(b in pal)) pal[b] = WSCOLORS[b] || SYSCOL[b] || (s.ext ? '#A9B7C6' : s.infra ? INFRAC : SYSPAL[pn++ % SYSPAL.length]); SYS[s.id] = {...s, mods:[], units:[], color:pal[b]}; SYSL.push(SYS[s.id]); }
   const mm = new Map();
   for (const u of UNITS){
@@ -498,6 +532,142 @@ function prepare(recs){
   }
   if (SCALE === 1) for (const c of META.chains || []) for (let i = 0; i < c.length-1; i++){ const a = SYS[c[i]], b = SYS[c[i+1]]; if (a && b && a.units.length && b.units.length) trunk(a.id, b.id, 'http', [], true); }   // 아직 지나가는 호출이 없는 길도 보이게
   MODE = [...ma.values()]; SYSE = [...sa.values()];
+}
+
+/* ───────────── 서비스 묶음 (설정의 services) ─────────────
+   한 서비스는 여러 시스템(앱 · 서버)이다. 한 시스템이 여러 서비스에 들 수 있고(공유 서버), 그 안의 API 나 모듈만 골라 들 수도 있다.
+   설정이 없으면 묶지 않는다: 연결을 보고 짐작해 묶지 않고, 요청을 받는 시스템마다 상태를 보인다. */
+let SVCS = []; const SHAREDC = '#A9B7C6', SVCPAL = ['#5AD7FF','#6CF0C6','#B9A3FF','#FFD27A','#86B9FF','#9BE564','#F0A6E0','#7FE3D0','#C8D98A','#A9B8FF','#E8B48A','#8BEBFF'];
+function readServices(){
+  const known = new Set(META.systems.map(s => s.id));
+  SVCS = SCALE !== 1 || !Array.isArray(META.services) ? [] : META.services.filter(g => g && g.name && Array.isArray(g.systems)).map((g, i) => {
+    const own = new Map(); for (const o of g.own || []) if (Array.isArray(o)) own.set(o[0], o.length > 1 ? new Set([...(own.get(o[0]) || []), ...o.slice(1)]) : 1);
+    return {i, id:String(g.id || g.name), name:String(g.name), color:/^#[0-9a-f]{6}$/i.test(g.color || '') ? g.color : SVCPAL[i % SVCPAL.length], systems:g.systems.filter(id => known.has(id)), part:new Set(g.part || []), own};
+  });
+}
+const svcsOf = id => SVCS.filter(g => g.systems.includes(id)), soleSvc = id => { const L = svcsOf(id); return L.length === 1 ? L[0] : null; }, appSvc = id => { const g = soleSvc(id); return g && !g.part.has(id) ? g : null; };          // appSvc: 통째로 한 서비스의 것인 시스템. 부른 쪽을 보고 가를 때 쓴다
+/* 이 자리(유닛 · 메서드)가 어느 서비스의 것인가: 설정만 보고 고른 후보들. 하나면 그 서비스, 여럿이면 함께 쓰는 것, 없으면 묶지 않은 것.
+   경로나 모듈로 나눠 적은 것이 먼저이고, 거기 들지 않으면 그 시스템 전체를 적은 서비스들, 그것도 없으면(모두 일부만 적었으면) 그 시스템을 적은 서비스들이 함께 쓰는 곳이다. */
+function svcCands(ui, mi){
+  const L = svcsOf(UNITS[ui].sys); if (!L.length) return L;
+  const mine = L.filter(g => { const o = g.own.get(ui); return o === 1 || o && mi != null && o.has(mi); }); if (mine.length) return mine;
+  const whole = L.filter(g => !g.part.has(UNITS[ui].sys)); return whole.length ? whole : L.length > 1 ? L : [];
+}
+/* 서비스 상태(SV)를 다시 센다. API 하나의 오류를 서비스에 붙이는 순서:
+     1) 설정에서 한 서비스의 것이면 그 서비스  2) 함께 쓰는 곳이면, 기록에 남은 부른 앱이 한 서비스에만 든 앱일 때 그만큼은 그 서비스
+     3) 부른 쪽을 모르면, 코드에서 그 API 를 부르는 앱이 모두 한 서비스의 앱일 때 그 서비스(추정)  4) 그래도 모르면 어느 서비스에도 몰지 않고 공유 서버의 고장으로 따로 보인다 */
+let SV = {cfg:false, groups:[], unit:new Map()};
+function computeServices(){
+  const groups = [], bySvc = new Map(), loose = new Map(), shared = new Map(), unit = new Map(), from = RT ? RT.from : 400;
+  const blank = (o) => { const g = {n:0, err:0, soft:0, unk:0, lg:0, apis:new Map(), sys:[], dark:[], pool:0, tied:new Set(), guess:false, ...o}; groups.push(g); return g; };
+  for (const s of SYSL) s.fault = null;
+  for (const g of SVCS) bySvc.set(g, blank({key:g.id, name:g.name, svc:g, sys:g.systems.filter(id => SYS[id] && SYS[id].w)}));
+  const real = SCALE === 1 ? SYSL.filter(s => !s.base && !s.infra && s.routes > 0) : [];
+  const looseOf = id => { let g = loose.get(id); if (!g) loose.set(id, g = blank({key:'~' + id, name:SYS[id].name, loose:true, sys:[id]})); return g; };
+  for (const s of real) if (!svcsOf(s.id).length) looseOf(s.id);
+  const sharedOf = (id, cands) => { const k = '^' + id + '|' + cands.map(c => c.id).join('|'); let g = shared.get(k); if (!g) shared.set(k, g = blank({key:k, name:SYS[id].name, shared:cands, sys:[id]})); return g; };
+  const put = (g, x, codes, how) => {
+    if (!codes.length) return; let a = g.apis.get(x.u + ':' + x.mi);
+    for (const [c, n] of codes){
+      g.n += n; if (isUnk(c)) g.unk += n; if (!isBad(c, from)) continue;
+      if (!a) g.apis.set(x.u + ':' + x.mi, a = {u:x.u, mi:x.mi, route:x.route, codes:new Map(), err:0, soft:0, how});
+      a.codes.set(c, (a.codes.get(c) || 0) + n); if (errKind(c) === 'req'){ a.soft += n; g.soft += n; } else { a.err += n; g.err += n; if (how === 'code') g.guess = true; }
+      if (!unit.has(x.u)) unit.set(x.u, new Set()); unit.get(x.u).add(g);
+    }
+  };
+  const minus = (all, parts) => { const m = new Map(all); for (const cs of parts) for (const [c, n] of cs) if (m.has(c)) m.set(c, m.get(c) - n); return [...m].filter(x => x[1] > 0); };
+  for (const x of RT ? RT.list : []){
+    const id = UNITS[x.u].sys, cands = svcCands(x.u, x.mi);
+    if (!cands.length){ put(looseOf(id), x, x.codes, ''); continue; }
+    if (cands.length === 1){ put(bySvc.get(cands[0]), x, x.codes, 'cfg'); continue; }
+    const told = []; for (const b of x.by || []){ const g = b.who ? appSvc(b.who) : null; if (g && cands.includes(g)){ const cs = x.extra ? b.codes.filter(c => isBad(c[0], from)) : b.codes; told.push(cs); put(bySvc.get(g), x, cs, 'caller'); } }
+    const rest = minus(x.codes, told); if (!rest.length) continue;
+    const callers = new Set([...UNITS[x.u].m[x.mi].callers.filter(c => c[2]).map(c => c[0]), ...UNITS[x.u].in.filter(e => e.g === 'http' && e.routes && e.routes.includes(x.route)).map(e => e.s)].map(i => appSvc(UNITS[i].sys)));
+    const only = callers.size === 1 ? [...callers][0] : null;
+    if (only && cands.includes(only)) put(bySvc.get(only), x, rest, 'code');
+    else { const g = sharedOf(id, cands); put(g, x, rest, 'shared'); for (const c of cands) bySvc.get(c).tied.add(g); }
+  }
+  if (LG) for (const u of LG.units) for (const p of u.lg.places) if (p.err){          // 앱 로그의 오류: 그 코드가 든 서비스. 함께 쓰는 곳이면 공유로
+    const cands = svcCands(p.u, p.mi), g = cands.length === 1 ? bySvc.get(cands[0]) : cands.length ? sharedOf(u.sys, cands) : SVCS.length || loose.has(u.sys) ? looseOf(u.sys) : null; if (!g) continue;
+    g.lg += p.err; if (!unit.has(u.i)) unit.set(u.i, new Set()); unit.get(u.i).add(g); if (g.shared) for (const c of cands) bySvc.get(c).tied.add(g);
+  }
+  const seen = new Set(RT ? RT.list.map(x => UNITS[x.u].sys) : []);
+  for (const g of groups){
+    g.list = [...g.apis.values()].sort((a, b) => b.err - a.err || b.soft - a.soft);
+    for (const t of g.tied) g.pool += t.n;
+    g.dark = g.svc ? g.sys.filter(id => SYS[id].routes > 0 && svcsOf(id).length === 1 && !seen.has(id)) : [];
+  }
+  for (const g of groups){
+    const hurt = [...g.tied].some(t => t.err);
+    g.state = g.err ? 'bad' : g.soft || g.unk || g.lg || hurt ? 'warn' : g.n ? 'ok' : 'off';
+    const why = [];
+    if (hurt) why.push(`공유 서버 고장: ${[...g.tied].filter(t => t.err).map(t => t.name).join(' · ')}. 이 서비스의 요청인지는 기록에 없음`);
+    if (g.soft && g.state !== 'bad') why.push(`요청 오류(4xx) ${g.soft.toLocaleString()}건`);
+    if (g.unk) why.push(`모르는 결과 코드 ${g.unk.toLocaleString()}건`);
+    if (g.lg) why.push(`앱 로그 오류 ${g.lg.toLocaleString()}건`);
+    if (g.shared) why.push(`공유 서버(${g.shared.map(c => c.name).join(' · ')}). 어느 서비스의 요청인지 기록에 없음`);
+    if (g.guess) why.push('부른 앱이 기록에 없어 코드의 연결로 본 것(추정)');
+    if (g.state !== 'off' && g.dark.length) why.push(`기록 없는 서버: ${g.dark.map(id => SYS[id].name).join(' · ')}`);
+    if (g.state === 'off' && g.pool) why.push('함께 쓰는 서버의 요청은 있지만 이 서비스의 것인지 모름');
+    g.why = why;
+    if (g.err) for (const a of g.list) if (a.err){ const s = SYS[UNITS[a.u].sys], f = s.fault || (s.fault = {n:0, groups:new Set(), apis:[]}); f.n += a.err; f.groups.add(g); f.apis.push({...a, g}); }
+  }
+  for (const s of SYSL) if (s.fault) s.fault.apis.sort((a, b) => b.err - a.err);
+  const order = {bad:0, warn:1, off:2, ok:3};          // 기록이 없는 것은 정상보다 먼저 보인다: 모르는 것이지 괜찮은 것이 아니다
+  groups.forEach((g, i) => { g.i = i; });
+  const list = groups.filter(g => !(g.shared && g.state === 'ok')).sort((a, b) => order[a.state] - order[b.state] || (a.state === 'bad' ? b.err - a.err : 0) || !!a.loose - !!b.loose || a.i - b.i);
+  SV = {cfg:SVCS.length > 0, groups:list, unit}; if (state.svc && !list.some(g => g.key === state.svc)) state.svc = null;
+}
+const SVST = {bad:['✕', '고장'], warn:['!', '확인 필요'], off:['–', '기록 없음'], ok:['✓', '정상']};
+const svcNames = u => { const L = SV.unit.get(u.i); return L ? [...L].filter(g => g.svc || g.shared).map(g => g.svc ? g.name : g.shared.map(c => c.name).join('·') + ' 공유').slice(0, 2).join(' · ') : ''; };
+const apiCodes = a => [...a.codes].filter(([c]) => a.err ? errKind(c) !== 'req' : true).sort((x, y) => y[1] - x[1]).map(([c, n]) => `${isBiz(c) ? '200 안의 실패 ' + codeName(c).replace(/^\d+·/, '') : codeName(c)} ×${n.toLocaleString()}`).join(' · ');
+let SVH = 0, STH = 0;
+function renderServices(){
+  computeServices();
+  const el = $('#svc'), box = $('#svcbox'), G = SV.groups, cnt = k => G.filter(g => g.state === k).length, any = !!RT || !!LG;
+  if (box){
+    const unit = SV.cfg ? '서비스' : '서버', nbad = cnt('bad'), few = nbad <= 3 ? 3 : nbad <= 6 ? 2 : 1, idle = !SV.cfg && !any;
+    const lens = state.inst && state.inst.narrow && state.inst.row ? ` · ${esc(instLabel(state.inst.row))} 만` : '';
+    box.innerHTML = !G.length ? '' : `<div class="svc-h"><h2>${unit} 상태</h2><span class="sum">${idle ? `읽은 기록이 없습니다 · 서버 ${G.length}곳` : ['bad','warn','off','ok'].filter(cnt).map(k => k === 'bad' ? `<b>고장 ${cnt(k)}</b>` : `${SVST[k][1]} ${cnt(k)}`).join(' · ') + lens}</span></div>
+    <div class="svc-l">${idle ? '' : G.map((g, i) => {
+      const bad = g.state === 'bad', top = bad ? g.list.filter(a => a.err) : [], S = SVST[g.state], on = state.svc === g.key;
+      return `<div class="sv ${g.state}"><button class="svh" data-act="${bad ? 'sv-go' : 'sv-only'}" data-sv="${i}"><span class="st"><span aria-hidden="true">${S[0]}</span> ${S[1]}</span><span class="nm">${esc(g.name)}${g.loose && SV.cfg ? ' <small style="color:var(--ink-dim);font-weight:400">묶지 않음</small>' : ''}</span><span class="ct">${bad ? `오류 ${g.err.toLocaleString()}건` : g.n ? `요청 ${g.n.toLocaleString()}` : ''}</span>${g.why.length ? `<span class="why">${esc(g.why.join(' · '))}</span>` : ''}</button><button class="svf" data-act="sv-only" data-sv="${i}" aria-pressed="${on}" aria-label="${esc(g.name)}만 지도에서 보기">${on ? '전체 보기' : '따로 보기'}</button>`
+        + top.slice(0, few).map(a => `<button class="sva" data-u="${a.u}" data-um="${a.mi}"><span class="rt">${esc(a.route)}</span><span class="cd">${esc(apiCodes(a))}</span></button>`).join('') + (top.length > few ? `<button class="sva more" data-act="sv-go" data-sv="${i}">고장 난 API ${top.length - few}개 더 보기</button>` : '') + `</div>`; }).join('')}</div>`;
+    const R = RT && RT.results, notes = [];
+    if (G.length && !SV.cfg) notes.push('서비스 묶음 설정이 없어 서버마다 보입니다.');
+    if (any && RT) notes.push(R ? (R.missing ? `결과 코드가 없는 요청 ${R.missing.toLocaleString()}건은 HTTP 상태로만 봤습니다.` : '') : 'HTTP 상태로만 봤습니다. 200 안의 실패는 결과 코드 설정이 있어야 보입니다.');
+    $('#svcnote').innerHTML = notes.filter(Boolean).length ? `<p class="note">${esc(notes.filter(Boolean).join(' '))}</p>` : '';
+    el.hidden = !G.length && $('#rtbox').hidden && $('#pendbox').hidden;
+  }
+  svcSize(); invalidate();
+}
+function svcSize(){ const el = $('#svc'); SVH = el && !el.hidden ? el.offsetHeight || 0 : -1; STH = Math.max(104, ($('.status') || {}).offsetHeight || 0); }          // 카메라가 가려진 자리를 비켜 가게 높이를 재 둔다
+function svcGo(i){          // 고장 난 곳으로 간다. 하나면 그 API, 여럿이면 목록과 함께
+  const g = SV.groups[i]; if (!g) return; const L = g.list.filter(a => a.err);
+  if (L.length === 1){ clearAll(); selectUnit(L[0].u, L[0].mi, true); } else if (L.length) showAbnormal(g);
+}
+function svcOnly(i){          // 그 서비스의 시스템만 또렷하게 보인다. 다시 누르면 푼다
+  const g = SV.groups[i]; if (!g) return; const on = state.svc !== g.key; clearAll(); state.svc = on ? g.key : null;
+  computeFocus(); renderServices(); $('#qclear').hidden = !on;
+  if (on && focus) fitUnits([...focus.units], 0.5); else fitAll();
+}
+function svcFocus(){
+  const g = SV.groups.find(x => x.key === state.svc); if (!g) return null; const units = new Set(), edges = new Set();
+  for (const id of g.sys) for (const u of SYS[id].units){ if (!g.svc || u.m.some((_, mi) => svcCands(u.i, mi).includes(g.svc)) || svcCands(u.i, null).includes(g.svc)) units.add(u.i); }
+  for (const e of EDGES) if (units.has(e.s) && units.has(e.t)) edges.add(e.i);
+  return units.size ? {units, edges} : null;
+}
+/* 서비스의 테두리. 그 서비스만 쓰는 시스템들을 감싸고, 남의 시스템이 끼어들면 그리지 않는다(시스템마다 서비스 이름을 적는 것으로 대신한다). */
+const FRM = 260;
+function svcFrame(g){
+  const mine = g.systems.map(id => SYS[id]).filter(s => s && s.w && soleSvc(s.id)); if (!mine.length) return null;
+  const x = Math.min(...mine.map(s => s.x)) - FRM, y = Math.min(...mine.map(s => s.y)) - FRM, r = {x, y, w:Math.max(...mine.map(s => s.x + s.w)) + FRM - x, h:Math.max(...mine.map(s => s.y + s.h)) + FRM - y};
+  return SYSL.some(s => !mine.includes(s) && s.x < r.x + r.w && s.x + s.w > r.x && s.y < r.y + r.h && s.y + s.h > r.y) ? null : roomAround(r, mine);
+}
+function roomAround(r, mine){          // 위아래로 다음 시스템까지 얼마나 비었는가: 멀리서 볼 때 이름 자리를 그만큼까지 넓힌다
+  r.up = r.dn = Infinity;
+  for (const s of SYSL) if (!mine.includes(s) && s.w && s.x < r.x + r.w && s.x + s.w > r.x){ if (s.y + s.h <= r.y) r.up = Math.min(r.up, r.y - s.y - s.h); else if (s.y >= r.y + r.h) r.dn = Math.min(r.dn, s.y - r.y - r.h); }
+  return r;
 }
 
 /* 시스템 사이 선의 이름표: 무엇을 세었는지 함께 적는다 */
@@ -614,10 +784,12 @@ function layout(){
   }
   const GAPX = 1300, GAPY = 800, GAPC = 3200, tag = k => k ? '@' + k : '';
   const sized = COLS.flat().map(id => SYS[id]).filter(s => s && s.w);
-  const HT = WSCOLS ? Infinity : Math.max(Math.sqrt(sized.reduce((a,s) => a + (s.w+GAPX)*(s.h+GAPY), 0)/1.7), ...sized.map(s => s.h));   // 전체가 가로로 조금 긴 꼴이 되게 하는 열 높이
-  const placeCluster = (k, ox, oy) => {
+  const HTALL = WSCOLS ? Infinity : Math.max(Math.sqrt(sized.reduce((a,s) => a + (s.w+GAPX)*(s.h+GAPY), 0)/1.7), ...sized.map(s => s.h));   // 전체가 가로로 조금 긴 꼴이 되게 하는 열 높이
+  const placeCluster = (k, ox, oy, only) => {
+    const HT = !only ? HTALL : Math.max(...only.map(id => SYS[id].h), Math.sqrt(only.reduce((a,id) => a + (SYS[id].w+GAPX)*(SYS[id].h+GAPY), 0)/1.3));
     let x = 0, hmax = 0;
-    for (const col of COLS){
+    for (const col0 of COLS){
+      const col = only ? col0.filter(id => only.includes(id)) : col0;
       const ss = col.map(id => SYS[id + tag(k)]).filter(s => s && s.w);
       if (!ss.length) continue;
       const subs = [[]]; let cur = 0;
@@ -631,7 +803,26 @@ function layout(){
     }
     return {w:x - GAPX, h:hmax};
   };
-  CLUSTER = placeCluster(0, 0, 0);
+  CLUSTER = SVCS.length && !WSCOLS ? placeServices() : placeCluster(0, 0, 0);
+  function placeServices(){          // 서비스마다 한 덩어리로 놓는다. 함께 쓰는 시스템과 묶지 않은 시스템은 따로 모은다
+    const there = COLS.flat().filter(id => SYS[id] && SYS[id].w), blocks = SVCS.map(g => there.filter(id => soleSvc(id) === g));
+    blocks.push(there.filter(id => svcsOf(id).length > 1), there.filter(id => !svcsOf(id).length));
+    const B = blocks.filter(b => b.length).map(ids => { const r = placeCluster(0, 0, 0, ids); return {ids, w:r.w, h:r.h}; });
+    let best = null;          // 한 줄에 몇 덩어리를 둘까: 보통 창(1040×700)에서 가장 크게 보이는 수. 서비스 이름 · 시스템 이름 · 고장 이름표가 들어갈 자리(가로 44 · 세로 150픽셀)를 덩어리마다 남긴다
+    for (let c = 1; c <= B.length; c++){
+      const rows = []; for (let i = 0; i < B.length; i += c) rows.push(B.slice(i, i + c));
+      const w = Math.max(...rows.map(r => r.reduce((a, b) => a + b.w + FRM*2, 0))), h = rows.reduce((a, r) => a + Math.max(...r.map(b => b.h)), 0);
+      const z = Math.max(1e-4, Math.min((1040 - c*44)/w, (700 - rows.length*150)/h)); if (!best || z > best.z) best = {z, c};
+    }
+    const GX2 = FRM*2 + 44/best.z, GY2 = Math.max(FRM*2, 150/best.z); let k = 0;
+    let x = 0, y = 0, rowH = 0, wmax = 0;
+    for (const b of B){
+      if (k && k++ % best.c === 0){ x = 0; y += rowH + GY2; rowH = 0; } else if (!k) k = 1;
+      for (const id of b.ids){ SYS[id].x += x; SYS[id].y += y + b.h/2; }
+      x += b.w + GX2; rowH = Math.max(rowH, b.h); wmax = Math.max(wmax, x - GX2);
+    }
+    return {w:wmax, h:y + rowH};
+  }
   const gcols = clamp(Math.round(Math.sqrt(SCALE*(CLUSTER.h/CLUSTER.w)*1.6)), 1, SCALE);
   for (let k = 1; k < SCALE; k++) placeCluster(k, (k % gcols)*(CLUSTER.w + GAPC), Math.floor(k/gcols)*(CLUSTER.h + GAPC));
   SYSL = SYSL.filter(s => s.w);
@@ -675,8 +866,8 @@ function relayout(){ applyPositions(); placeAbs(); computeGeo(); for (const e of
 /* ───────────── 카메라 ───────────── */
 function insets(){
   const inspOpen = !$('#insp').hidden && !state.min;      // 접힌 패널은 지도를 가리지 않는 것으로 친다
-  if (innerWidth <= 860) return {l:16, r:16, t:110, b: inspOpen || !$('#trace').hidden ? H*0.5 : $('#insp').hidden ? 60 : 110};
-  return {l: $('#trace').hidden ? 30 : 366, r: inspOpen ? 406 : 30, t:76, b:64};
+  if (innerWidth <= 860){ const open = inspOpen || !$('#trace').hidden; return {l:16, r:16, t:!open && $('#insp').hidden && SVH > 0 ? 118 + Math.min(SVH, H*0.42) : 110, b: open ? H*0.5 : $('#insp').hidden ? 60 : 110}; }
+  return {l: $('#trace').hidden && SVH < 0 ? 30 : 366, r: inspOpen ? 406 : 30, t:76, b:Math.max(64, Math.min(STH + 24, H*0.2))};
 }
 /* 시스템 제목 · 부제는 시스템 위쪽 띠(STT) 안에 그린다. 중간 축척에서는 띠가 글보다 낮아 바로 아래 모듈 이름표와 겹치므로,
    모듈 이름표가 보이는 동안에는 띠에 들어가게 맞춘다: 위 여백을 줄이고 → 부제를 빼고 → 제목 글자를 줄인다.
@@ -693,7 +884,7 @@ function titleLayout(s, z){
 /* 시험용: 제목이 보이는 축척이면 글의 아래 끝(bottom)과 넘으면 안 되는 높이(limit). 둘 다 시스템 상자의 위 끝에서 잰 화면 픽셀이다 */
 function titleBox(s, z){ if (smooth(Z_SYS*1.25, Z_SYS*2.2, z) <= 0.02) return null; const L = titleLayout(s, z); return {bottom: L.bottom, limit: L.room, px: L.px, sub: L.sub}; }
 function fitRect(r, opt={}){
-  const ins = insets(), aw = Math.max(120, W-ins.l-ins.r), ah = Math.max(120, H-ins.t-ins.b), pad = opt.pad ?? 1.12;
+  const ins = insets(); if (opt.top) ins.t += opt.top; if (opt.bot) ins.b += opt.bot; const aw = Math.max(120, W-ins.l-ins.r), ah = Math.max(120, H-ins.t-ins.b), pad = opt.pad ?? 1.12;
   const z = clamp(Math.min(aw/(r.w*pad), ah/(r.h*pad)), zMin, opt.maxZ ?? zMax);
   const cx = r.x + r.w/2 - ((ins.l-ins.r)/2)/z, cy = r.y + r.h/2 - ((ins.t-ins.b)/2)/z;
   if (opt.instant){ cam.x = cx; cam.y = cy; cam.z = z; invalidate(); } else flyTo(cx, cy, z);
@@ -769,17 +960,33 @@ function draw(now){
   const aModEdge = smooth(Z_SYS*0.85, Z_SYS*1.5, z)*(1 - smooth(0.17,0.25,z)), aUnitEdge = smooth(0.17,0.25,z);
   const aCard = smooth(0.13,0.2,z), aMem = smooth(0.74,0.9,z), dimAll = focus ? 0.16 : 1;
 
+  // 서비스 테두리
+  const farA = 1 - smooth(Z_SYS*1.3, Z_SYS*3.5, z);          // 가까이 들어가면 붉은 칠을 옅게 한다: 화면 전체가 붉으면 글을 읽을 수 없다
+  nameBoxes = [[-1e5, -1e5, 1e5 + (innerWidth <= 860 ? 0 : ins0.l - 4), 2e5], [-1e5, -1e5, 2e5, 1e5 + ins0.t - 14], [-1e5, H - 58, 2e5, 1e5], [innerWidth <= 860 ? 1e5 : W - 400, H - STH - 22, 1e5, 1e5]];          // 이름표가 피할 자리: 패널 · 시스템 이름 · 선 이름표 [x, y, w, h]
+  const faultOn = show.rt;
+  for (const g of SVCS){
+    const r = g.frame = svcFrame(g); if (!r || !inView(r)) continue;
+    const G = SV.groups.find(x => x.svc === g), bad = faultOn && G && G.state === 'bad', warn = faultOn && G && G.state === 'warn', c = bad ? RED : g.color, named = Math.min(...g.systems.map(id => SYS[id].h ? Math.min(SYS[id].w, SYS[id].h) : Infinity))*z >= 34 && z < Z_SYS*1.75, up = clamp((bad ? 62 : 30) - FRM*z, 0, Math.max(0, r.up*z - (named ? 72 : 34))), dn = named ? clamp(46 - FRM*z, 0, Math.max(0, r.dn*z - 26)) : 0, x = SX(r.x), y = SY(r.y) - up, w = r.w*z, h = r.h*z + up + dn, dim = focus && state.svc !== g.id ? 0.4 : 1;
+    ctx.fillStyle = rgba(c, (bad ? 0.02 + 0.11*farA : 0.025)*dim); ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = rgba(c, (bad ? 0.95 : 0.4)*dim); ctx.lineWidth = bad ? 2.5 : 1; ctx.strokeRect(Math.round(x)+.5, Math.round(y)+.5, w, h);
+    r.top = y; r.px = [x, y - 22, w, h + 22];
+    const off = faultOn && G && G.state === 'off' && (RT || LG), sign = bad ? '✕ ' : warn ? '! ' : off ? '– ' : '', full = sign + g.name + (bad ? ' 고장' : warn ? ' 확인 필요' : off ? ' 기록 없음' : ''), tmax = Math.max(w - 4, 40);
+    ctx.font = `600 13px ${FB}`; const t = ctx.measureText(full).width <= tmax ? full : fit(sign + g.name, tmax, 13), tw = ctx.measureText(t).width, ty = y - 7;
+    ctx.globalAlpha = dim; ctx.fillStyle = bad ? '#FF9AA4' : warn ? CUTC : g.color; ctx.fillText(t, x + 2, ty); ctx.globalAlpha = 1; nameBoxes.push([x, ty - 13, tw + 6, 18]);
+  }
   // 시스템 프레임
   for (const s of SYSL){
     if (!inView(s)) continue;
     const x = SX(s.x), y = SY(s.y), w = s.w*z, h = s.h*z;
-    ctx.fillStyle = rgba(s.color, state.arrange ? 0.1 : 0.03); ctx.fillRect(x,y,w,h);
+    const hurt = faultOn && s.fault && !s.base;
+    ctx.fillStyle = hurt ? rgba(RED, 0.05 + 0.15*farA) : rgba(s.color, state.arrange ? 0.1 : 0.03); ctx.fillRect(x,y,w,h);
+    if (hurt){ ctx.strokeStyle = rgba(RED, 0.95); ctx.lineWidth = 4; ctx.strokeRect(Math.round(x)-1.5, Math.round(y)-1.5, w+3, h+3); }          // 고장 난 시스템은 상자째 붉게
     if (s.ext) ctx.setLineDash([9, 7]);          // 소스 없는 시스템(레거시)
     else if (s.infra) ctx.setLineDash([14, 4, 2, 4]);   // 서버 구성(웹서버·WAS): 코드가 아니라 사람이 적어 둔 것
     ctx.strokeStyle = rgba(s.color, s.ext || s.infra ? 0.7 : 0.32); ctx.lineWidth = 1; ctx.strokeRect(Math.round(x)+.5, Math.round(y)+.5, w, h);
     ctx.setLineDash([]);
-    if (s.cut && w > 26){                        // 요청을 처리하는 곳은 있는데 이어진 선이 없다(또는 호출을 읽지 못했다): 주황 점선 테두리
-      ctx.setLineDash([4, 5]); ctx.strokeStyle = rgba(CUTC, 0.9); ctx.lineWidth = 1.5; ctx.strokeRect(Math.round(x)+3.5, Math.round(y)+3.5, w-6, h-6); ctx.setLineDash([]);
+    if (s.cut && w > 26 && !hurt){               // 요청을 처리하는 곳은 있는데 이어진 선이 없다(또는 호출을 읽지 못했다): 옅은 점선. 분석이 읽지 못한 것이지 고장이 아니다
+      ctx.setLineDash([4, 5]); ctx.strokeStyle = rgba(CUTS, 0.55); ctx.lineWidth = 1; ctx.strokeRect(Math.round(x)+3.5, Math.round(y)+3.5, w-6, h-6); ctx.setLineDash([]);
     }
     const k = clamp(Math.min(w,h)*0.07, 7, 34);
     ctx.beginPath();
@@ -797,11 +1004,11 @@ function draw(now){
       const {px, top, sub} = titleLayout(s, z), ox = clamp(SPD*z*0.6, 10, 54), tx = Math.max(x+ox, Math.min(ins0.l+6, x+w-260));
       const ty = y + top + px*0.7;
       ctx.globalAlpha = aT; ctx.fillStyle = rgba(s.color,1); ctx.font = `600 ${px}px ${FD}`; ctx.textBaseline = 'alphabetic';
-      ctx.fillText(s.name.toUpperCase(), tx, ty);
+      ctx.fillText(s.name.toUpperCase(), tx, ty); nameBoxes.push([tx, y + 2, Math.max(ctx.measureText(s.name).width*1.1, sub ? 260 : 0), top + px*0.7 + (sub ? 26 : 4)]);
       if (sub){
       ctx.font = `500 ${clamp(px*0.3,9.5,13)}px ${FM}`; ctx.fillStyle = rgba('#86B6CB',1);
       ctx.fillText(s.infra ? `${s.sub}  ·  요청이 서버에 닿기 전에 거치는 곳` : `${s.sub}  ·  ${s.mods.length} MODULES  ·  ${s.units.length} UNITS  ·  ${s.nm.toLocaleString()} METHODS${s.open ? `  ·  부르는 곳 없는 API ${s.open}/${s.routes}` : ''}`, tx+2, ty + clamp(px*0.5, 13, 22));
-      if (s.cut){ ctx.font = `600 ${clamp(px*0.34,10.5,14)}px ${FB}`; ctx.fillStyle = CUTC; ctx.fillText('연결을 찾지 못함 · ' + s.cut.short, tx+2, ty + clamp(px*0.5, 13, 22) + clamp(px*0.48, 15, 22)); }
+      if (s.cut){ ctx.font = `400 ${clamp(px*0.34,10.5,13)}px ${FB}`; ctx.fillStyle = CUTS; ctx.fillText('연결을 찾지 못함 · ' + s.cut.short, tx+2, ty + clamp(px*0.5, 13, 22) + clamp(px*0.48, 15, 22)); }
       }
       ctx.globalAlpha = 1;
     }
@@ -818,7 +1025,7 @@ function draw(now){
       if (px){
         const ty = band >= 17 ? y + band*0.5 + px*0.36 : y - 3.5;
         ctx.font = `600 ${px}px ${FD}`; ctx.fillStyle = rgba(m.sys.color, 0.92*aMod*dim);
-        ctx.fillText(fit(m.name, w - 14 - px*2.2, px), x + (band >= 17 ? Math.max(6, MP*z*0.8) : 1), ty);
+        ctx.fillText(fit(m.name, w - 14 - px*2.2, px), x + (band >= 17 ? Math.max(6, MP*z*0.8) : 1), ty); if (RT || LG) nameBoxes.push([x, ty - px, Math.min(w, m.name.length*px*0.75 + 12), px + 4]);
         if (band >= 17){ ctx.font = `400 ${Math.max(9, px*0.55)}px ${FM}`; ctx.fillStyle = rgba('#86B6CB', 0.8*aMod*dim); ctx.textAlign = 'right'; ctx.fillText(`${m.units.length} UNITS`, x + w - Math.max(6, MP*z*0.8), ty); ctx.textAlign = 'left'; }
       }
     }
@@ -1025,10 +1232,12 @@ function draw(now){
     for (const e of SYSE){
       if (!show[e.g] || e.g === 'use' && e.w < 6 || Math.min(e.a.w, e.b.w)*z < 70) continue;
       if (dense && !(state.hoverEdge && state.hoverEdge.e === e)) continue;
-      const p = bez(e.geo, e.lt), x = SX(p[0]), y = SY(p[1]), label = e.hop && !e.w ? '들어가는 길' : `${trunkLabel(e)}${e.hop ? ' · 경유' : ''}`, tw = ctx.measureText(label).width + 12;
+      const label = e.hop && !e.w ? '들어가는 길' : `${trunkLabel(e)}${e.hop ? ' · 경유' : ''}`, tw = ctx.measureText(label).width + 12;
+      const spot = [e.lt, 0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74].map(t => bez(e.geo, t)).map(p => [SX(p[0]), SY(p[1])]).find(([x, y]) => !hits([x-tw/2-2, y-9, tw+4, 18], nameBoxes)); if (!spot) continue;      // 다른 이름을 덮지 않는 자리. 없으면 적지 않는다(선을 가리키면 설명이 나온다)
+      const [x, y] = spot;
       ctx.globalAlpha = aTrunk; ctx.fillStyle = 'rgba(2,10,18,.9)'; ctx.fillRect(x-tw/2, y-8, tw, 16);
       ctx.strokeStyle = rgba(EK[e.g].c, 0.7); ctx.lineWidth = 1; ctx.strokeRect(Math.round(x-tw/2)+.5, Math.round(y-8)+.5, tw, 16);
-      ctx.fillStyle = EK[e.g].c; ctx.fillText(label, x, y+0.5);
+      ctx.fillStyle = EK[e.g].c; ctx.fillText(label, x, y+0.5); nameBoxes.push([x-tw/2, y-8, tw, 16]);
     }
     ctx.globalAlpha = 1; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
   }
@@ -1036,8 +1245,17 @@ function draw(now){
   drawMini();
   drawMs = drawMs*0.9 + (performance.now()-t0)*0.1;
 }
-let ins0 = {l:0,r:0,t:0,b:0};
+let ins0 = {l:0,r:0,t:0,b:0}, nameBoxes = [];
 
+/* 상자보다 긴 이름을 어디까지 적어도 되는가(픽셀): 이름 줄의 높이에 걸치는 옆 시스템의 상자나 이름을 건드리지 않는 폭 */
+function nameRoom(s, ly){
+  const cx = s.x + s.w/2; let half = innerWidth/2;
+  for (const o of SYSL) if (o !== s && !o.base && o.w){
+    const top = SY(o.y) - 30, bot = SY(o.y + o.h) + 44; if (ly < top || ly > bot) continue;
+    half = Math.min(half, Math.abs(o.x + o.w/2 - cx)*cam.z/2 - 5);          // 옆 시스템과의 가운데까지
+  }
+  return half*2;
+}
 function drawEmblem(s, now, alpha){
   const cx = SX(s.x+s.w/2), cy = SY(s.y+s.h/2), R = clamp(Math.min(s.w,s.h)*cam.z*0.3, 16, 120), col = s.color, rot = reduceMotion ? 0.4 : now*0.00013;
   ctx.save(); ctx.globalAlpha = alpha;
@@ -1054,8 +1272,11 @@ function drawEmblem(s, now, alpha){
     for (let i = 0; i < 60; i++){ const a = i*TAU/60, l = i%5 === 0 ? R*0.07 : R*0.035, c = Math.cos(a), sn = Math.sin(a); ctx.moveTo(cx+c*R*1.03, cy+sn*R*1.03); ctx.lineTo(cx+c*(R*1.03+l), cy+sn*(R*1.03+l)); }
     ctx.strokeStyle = rgba(col,0.55); ctx.lineWidth = 1; ctx.stroke();
   }
+  const tag = SVCS.length ? svcsOf(s.id) : [], tagText = !tag.length ? '' : tag.length > 1 ? '함께 씀 · ' + tag.map(g => g.name).join(' · ') : tag[0].frame ? '' : tag[0].name;
+  if (tagText && s.w*cam.z > 84){ ctx.textAlign = 'left'; ctx.font = `500 10.5px ${FB}`; ctx.fillStyle = tag.length > 1 ? '#C6D2DE' : tag[0].color; const t = fit(tagText, s.w*cam.z - 14, 10.5), tx = SX(s.x) + 7, ty = SY(s.y) + 16; ctx.fillText(t, tx, ty); nameBoxes.push([tx, ty - 11, ctx.measureText(t).width, 14]); }
   ctx.textAlign = 'center'; ctx.fillStyle = col;
   if (R >= 46){
+    nameBoxes.push([cx - R*0.72, cy - R*0.32, R*1.44, R*0.32 + clamp(R*0.17, 12, 18) + clamp(R*0.14, 12, 16) + 10]);
     let px = clamp(R*0.19, 11, 21); const nm = s.name.toUpperCase();
     ctx.font = `700 ${px}px ${FD}`; const tw = ctx.measureText(nm).width;
     if (tw > R*1.3){ px = Math.max(9, px*R*1.3/tw); ctx.font = `700 ${px}px ${FD}`; }
@@ -1063,12 +1284,12 @@ function drawEmblem(s, now, alpha){
     ctx.font = `500 ${clamp(R*0.085, 8.5, 10.5)}px ${FM}`; ctx.fillStyle = '#86B6CB';
     ctx.fillText(s.infra ? '거치는 곳' : `${s.units.length} UNITS`, cx, cy + px*0.1 + clamp(R*0.17, 12, 18));
     ctx.fillText(s.sub, cx, cy - px*0.95);
-    if (s.cut){ ctx.font = `600 ${clamp(R*0.09, 9.5, 11.5)}px ${FB}`; ctx.fillStyle = CUTC; ctx.fillText('연결을 찾지 못함', cx, cy + px*0.1 + clamp(R*0.17, 12, 18) + clamp(R*0.14, 12, 16)); }
+    if (s.cut){ ctx.font = `400 ${clamp(R*0.08, 9, 10.5)}px ${FB}`; ctx.fillStyle = CUTS; ctx.fillText('연결을 찾지 못함', cx, cy + px*0.1 + clamp(R*0.17, 12, 18) + clamp(R*0.14, 12, 16)); }
   } else {
-    const tiny = Math.min(s.w,s.h)*cam.z < 60, above = s.y + s.h/2 < (WORLD.y0+WORLD.y1)/2 - 200, ly = above ? SY(s.y) - (tiny ? 7 : 22) : SY(s.y+s.h) + 16;
-    ctx.font = `600 ${tiny ? 10 : 11.5}px ${FD}`; ctx.fillText(s.name, cx, ly);
+    const tiny = Math.min(s.w,s.h)*cam.z < 60, above = !SVCS.length && s.y + s.h/2 < (WORLD.y0+WORLD.y1)/2 - 200, ly = above ? SY(s.y) - (tiny ? 7 : 22) : SY(s.y+s.h) + 16;
+    ctx.font = `600 ${tiny ? 10 : 11.5}px ${FD}`; { const own = Math.max(s.w*cam.z + 20, 64), room = ctx.measureText(s.name).width <= own ? own : Math.max(own, nameRoom(s, ly)), t = fit(s.name, room, tiny ? 10 : 11.5), tw = ctx.measureText(t).width; ctx.fillStyle = 'rgba(2,10,18,.72)'; ctx.fillRect(cx - tw/2 - 3, ly - 11, tw + 6, tiny ? 14 : 27); ctx.fillStyle = col; ctx.fillText(t, cx, ly); const nw = Math.max(ctx.measureText(t).width, tiny ? 0 : 60, s.cut ? 84 : 0) + 6; nameBoxes.push([cx - nw/2, ly - 11, nw, (tiny ? 13 : 27) + (s.cut ? 12 : 0)]); }
     if (!tiny){ ctx.font = `500 9px ${FM}`; ctx.fillStyle = '#86B6CB'; ctx.fillText(s.infra ? (INFRA[s.infra] || '거치는 곳') : `${s.units.length} UNITS`, cx, ly + 13); }
-    if (s.cut){ ctx.font = `600 ${tiny ? 9 : 10}px ${FB}`; ctx.fillStyle = CUTC; ctx.fillText('연결을 찾지 못함', cx, ly + (tiny ? 11 : 26)); }
+    if (s.cut){ ctx.font = `400 9px ${FB}`; ctx.fillStyle = CUTS; ctx.fillText('연결을 찾지 못함', cx, ly + (tiny ? 11 : 26)); }
   }
   ctx.restore(); ctx.textAlign = 'left';
 }
@@ -1087,6 +1308,8 @@ function drawFlow(g, rt, now, px1, seed, pulse){
   }
 }
 /* 붉은 네온. 실측에서 비정상 응답이 나온 유닛, 그리고 고른 메서드가 오류 코드를 내려줄 수 있는 자리에서 깜박인다. 어느 배율에서도 보이게 멀리서는 표지로 바꾼다. */
+/* 상자 b 가 목록의 상자들과 겹친 넓이 */
+const hits = (b, L) => L.reduce((n, p) => n + Math.max(0, Math.min(b[0]+b[2], p[0]+p[2]) - Math.max(b[0], p[0])) * Math.max(0, Math.min(b[1]+b[3], p[1]+p[3]) - Math.max(b[1], p[1])), 0);
 function drawAlarms(now, pulse){
   const z = cam.z, labels = [], ALARM = RED;
   const neon = (x, y, w, h, label, RED=ALARM) => {
@@ -1098,30 +1321,53 @@ function drawAlarms(now, pulse){
       if (label) labels.push([cx + 13, cy - 8, label, RED]);
     } else {
       ctx.save(); ctx.shadowColor = RED; ctx.shadowBlur = (6 + 22*pulse)*DPR; ctx.strokeStyle = rgba(RED, 0.38 + 0.62*pulse); ctx.lineWidth = 2; ctx.strokeRect(x-2, y-2, w+4, h+4); ctx.restore();
-      if (label) labels.push([x - 2, y - 21, label, RED]);
+      if (label) labels.push([x - 2, y - 21, label, RED, h + 4]);
     }
   };
   const lgTag = u => u.lg ? ('로그 ' + lgText(u.lg) + (u.lg.ex.size ? ' ' + lgEx(u.lg.ex, 1) : '')) : '';
-  if (RT && show.rt) for (const u of RT.badUnits){
-    const by = {none:new Map(), srv:new Map(), req:new Map()}; for (const x of u.rt.routes) for (const [c,n] of x.codes) if (isBad(c, RT.from)){ const m = by[errKind(c)]; m.set(c, (m.get(c) || 0) + n); }
-    neon(SX(u.x), SY(u.y), u.w*z, u.h*z, `${u.name} · ` + KIND_ORDER.filter(k => by[k].size).map(k => (k === 'none' ? '' : EKIND[k][0] + ' ') + [...by[k]].map(([c,n]) => `${codeName(c)}×${n}`).join(' ')).join(' · ') + (LG && u.lg ? ' · ' + lgTag(u) : ''), kindColor(u.rt.kinds));
-  }
-  if (LG && show.rt) for (const u of LG.units) if (!(RT && u.rt && u.rt.bad)) neon(SX(u.x), SY(u.y), u.w*z, u.h*z, `${u.name} · ${lgTag(u)}`, u.lg.err ? RED : AMBER);      // 앱 로그에 오류가 남은 유닛(실측으로 이미 표시한 것은 그 이름표에 붙였다)
+  const far = !focus && (z < Z_SYS*1.6 || z <= fitZ*1.12 && z < 0.3);          // 멀리서는 시스템마다 이름표 하나: 서비스 이름과 고장 난 API
+  const label = u => {
+    const by = {none:new Map(), srv:new Map(), biz:new Map(), req:new Map()}; for (const x of u.rt.routes) for (const [c,n] of x.codes) if (isBad(c, RT.from)){ const m = by[errKind(c)]; m.set(c, (m.get(c) || 0) + n); }
+    const sv = svcNames(u), bads = u.rt.routes.filter(x => x.bad).sort((a, b) => b.bad - a.bad);
+    return `${sv ? sv + ' · ' : ''}${bads[0].route}${bads.length > 1 ? ` 외 ${bads.length - 1}` : ''} · ` + KIND_ORDER.filter(k => by[k].size).map(k => (k === 'none' ? '' : EKIND[k][0] + ' ') + [...by[k]].map(([c,n]) => `${codeName(c)}×${n}`).join(' ')).join(' · ') + (LG && u.lg ? ' · ' + lgTag(u) : '');
+  };
+  if (RT && show.rt) for (const u of RT.badUnits) neon(SX(u.x), SY(u.y), u.w*z, u.h*z, far ? '' : label(u), kindColor(u.rt.kinds));
+  if (LG && show.rt) for (const u of LG.units) if (!(RT && u.rt && u.rt.bad)) neon(SX(u.x), SY(u.y), u.w*z, u.h*z, far ? '' : `${svcNames(u) ? svcNames(u) + ' · ' : ''}${u.name} · ${lgTag(u)}`, u.lg.err ? RED : AMBER);      // 앱 로그에 오류가 남은 유닛(실측으로 이미 표시한 것은 그 이름표에 붙였다)
   if (state.sel && state.sel.m != null) for (const x of selExits()){
     const u = UNITS[x.u], rows = z >= 0.74 && rowsOf(u).includes(x.mi); if (!rows && x.u === state.sel.u) continue;
     const r = rows ? memberRect(u, x.mi) : u; neon(SX(r.x), SY(r.y), r.w*z, r.h*z, rows || x.u === state.sel.u ? '' : `${x.code} ${u.name}`);
   }
+  const placed = []; lastLabels = placed;
+  /* 이름표 자리: 바라는 자리부터 차례로, 다른 이름(시스템 · 서비스 · 모듈 · 선)과 패널, 먼저 놓은 이름표를 덮지 않는 첫 자리에 놓는다. 빈 자리가 없으면 적지 않는다(왼쪽 상태 판과 붉은 상자는 남는다). */
+  const place = (tw, th, spots, more=[]) => { for (const [x0, y0] of spots){ const b = [clamp(x0, 4, Math.max(4, W - tw - 4)), y0, tw, th]; if (b[1] < 0 || b[1] + th > H || hits(b, nameBoxes) + hits(b, placed) + hits(b, more) > 0) continue; return b; } return null; };
+  if (far && show.rt) for (const s of SYSL.filter(s => s.fault && !s.base).sort((a, b) => b.fault.n - a.fault.n)){
+    const x = SX(s.x), y = SY(s.y), w = s.w*z, h = s.h*z; if (x > W || y > H || x + w < 0 || y + h < 0) continue;
+    const f = s.fault, top = f.apis[0], names = [...f.groups].map(g => g.svc ? g.name : g.shared ? g.shared.map(c => c.name).join('·') + ' 가운데 모름' : g.name);
+    const fr = (soleSvc(s.id) || {}).frame || null, others = SYSL.filter(o => o !== s && !o.base).map(o => [SX(o.x), SY(o.y), o.w*z, o.h*z]).concat(SVCS.filter(g => g.frame && g.frame !== fr && g.frame.px).map(g => g.frame.px));
+    let b = null, l1, l2, l3, tw; const th = 50;
+    for (const room of [fr ? Math.min(360, fr.w*z - 28) : 0, Math.max(170, Math.min(360, W - ins0.l - 20)), 200, 128]){
+      if (room < 90) continue;          // 자리가 없으면 좁혀서 다시 본다. 다른 시스템의 상자도 덮지 않는다
+      ctx.font = `600 12px ${FB}`; l1 = fit(`✕ 고장 · ${f.n.toLocaleString()}건 · ${[...new Set(names)].slice(0, 3).join(', ')}`, room, 12, 0.6); const w1 = ctx.measureText(l1).width;
+      ctx.font = `500 11px ${FM}`; l2 = fit(`${top.route}${f.apis.length > 1 ? ` 외 ${f.apis.length - 1}` : ''}`, room, 11, 0.62); l3 = fit(apiCodes(top), room, 11, 0.62); tw = Math.max(w1, ctx.measureText(l2).width, ctx.measureText(l3).width) + 14; const mx = x + w/2 - tw/2, rx = x + w - tw;
+      b = place(tw, th, (fr && fr.top != null ? [[Math.max(SX(fr.x) + 6, Math.min(mx, SX(fr.x + fr.w) - tw - 6)), fr.top + 6]] : []).concat([mx, rx, x].flatMap(X => [[X, y + h + 6], [X, y - th - 6], [X, y + h + 34], [X, y + h + 46], [X, y + h - th - 6], [X, y + 6]]).concat([[x + w + 8, y + h/2 - th/2], [x - tw - 8, y + h/2 - th/2]])), others); if (b) break;
+    }
+    if (!b) continue; placed.push(b);
+    ctx.fillStyle = 'rgba(48,6,13,.96)'; ctx.fillRect(...b); ctx.strokeStyle = RED; ctx.lineWidth = 1.5; ctx.strokeRect(Math.round(b[0])+.5, Math.round(b[1])+.5, tw, th);
+    ctx.textBaseline = 'alphabetic'; ctx.font = `600 12px ${FB}`; ctx.fillStyle = '#fff'; ctx.fillText(l1, b[0] + 7, b[1] + 15);
+    ctx.font = `500 11px ${FM}`; ctx.fillStyle = '#FFE3E6'; ctx.fillText(l2, b[0] + 7, b[1] + 30); ctx.fillStyle = '#FFB3BB'; ctx.fillText(l3, b[0] + 7, b[1] + 44);
+  }
   if (!labels.length) return;
-  ctx.font = `600 10.5px ${FM}`; ctx.textBaseline = 'middle'; const placed = [];
-  for (const [x, y, text, RED] of labels.slice(0, 24)){
-    const t = fit(text, 230, 10.5, 0.62), tw = ctx.measureText(t).width + 10;
-    if (placed.some(p => Math.abs(p[0]-x) < Math.max(p[2], tw) && Math.abs(p[1]-y) < 17)) continue;
-    placed.push([x, y, tw]);
-    ctx.fillStyle = RED === AMBER ? 'rgba(22,13,2,.92)' : 'rgba(20,3,6,.92)'; ctx.fillRect(x, y, tw, 16); ctx.strokeStyle = rgba(RED, 0.5 + 0.5*pulse); ctx.lineWidth = 1; ctx.strokeRect(Math.round(x)+.5, Math.round(y)+.5, tw, 16);
-    ctx.fillStyle = RED === AMBER ? '#FFE2B8' : '#FFC2C8'; ctx.fillText(t, x + 5, y + 8.5);
+  if (z > 0.2 && vis.length < 400) for (const u of vis) nameBoxes.push([SX(u.x), SY(u.y), u.w*z, Math.min(u.h, CH)*z]);          // 카드의 이름
+  ctx.font = `600 10.5px ${FM}`; ctx.textBaseline = 'middle';
+  for (const [x, y, text, RED, uy] of labels.slice(0, 24)){
+    const t = fit(text, Math.max(230, Math.min(460, W*0.36)), 10.5, 0.62), tw = ctx.measureText(t).width + 10;
+    const b = place(tw, 16, [[x, y], [x, y + 21 + (uy || 0)], [x - tw - 26, y], [x, y - 18], [x, y + 39 + (uy || 0)]]); if (!b) continue; placed.push(b);
+    ctx.fillStyle = RED === AMBER ? 'rgba(22,13,2,.92)' : 'rgba(20,3,6,.92)'; ctx.fillRect(...b); ctx.strokeStyle = rgba(RED, 0.5 + 0.5*pulse); ctx.lineWidth = 1; ctx.strokeRect(Math.round(b[0])+.5, Math.round(b[1])+.5, tw, 16);
+    ctx.fillStyle = RED === AMBER ? '#FFE2B8' : '#FFC2C8'; ctx.fillText(t, b[0] + 5, b[1] + 8.5);
   }
   ctx.textBaseline = 'alphabetic';
 }
+let lastLabels = [];
 function memberRect(u, mi){ const k = mi == null ? -1 : rowsOf(u).indexOf(mi); return k >= 0 ? {x:u.x, y:u.y+CH+k*MR+1, w:u.w, h:MR-1} : u; }
 function drawMemberWires(px1, now){
   const u = UNITS[state.sel.u], m = u.m[state.sel.m]; if (!m) return;
@@ -1198,7 +1444,7 @@ function drawMini(){
   const ox = (mw - ww*k)/2 - WORLD.x0*k, oy = (mh - wh*k)/2 - WORLD.y0*k;
   mini._k = k; mini._ox = ox; mini._oy = oy;
   mctx.clearRect(0,0,mw,mh);
-  for (const s of SYSL){ mctx.fillStyle = rgba(s.color,0.16); mctx.fillRect(s.x*k+ox, s.y*k+oy, s.w*k, s.h*k); mctx.strokeStyle = rgba(s.color,0.8); mctx.lineWidth = 1; mctx.strokeRect(s.x*k+ox+.5, s.y*k+oy+.5, s.w*k, s.h*k); }
+  for (const s of SYSL){ mctx.fillStyle = show.rt && s.fault ? rgba(RED, 0.5) : rgba(s.color,0.16); mctx.fillRect(s.x*k+ox, s.y*k+oy, s.w*k, s.h*k); mctx.strokeStyle = rgba(s.color,0.8); mctx.lineWidth = 1; mctx.strokeRect(s.x*k+ox+.5, s.y*k+oy+.5, s.w*k, s.h*k); }
   const pts = state.trace ? state.trace.units : state.hits ? state.hits.list.map(h => h.u) : state.sel ? [state.sel.u] : [];
   mctx.fillStyle = TRACE; for (const i of pts){ const u = UNITS[i]; mctx.fillRect((u.x+u.w/2)*k+ox-2, (u.y+u.h/2)*k+oy-2, 4, 4); }
   if (RT && show.rt){ mctx.fillStyle = RED; for (const u of RT.badUnits) mctx.fillRect((u.x+u.w/2)*k+ox-2.5, (u.y+u.h/2)*k+oy-2.5, 5, 5); }
@@ -1230,6 +1476,7 @@ function computeFocus(){
     focus = units.size ? {units, edges} : null;
   } else if (state.inst && state.inst.focus) focus = state.inst.focus;          // 인스턴스 하나만 보기: 그 주소에 붙는 쪽과 받은 API
   else if (state.trend && state.trend.focus) focus = state.trend.focus;          // 추이: 달라진 곳, 또는 고른 시각에 오류가 난 곳
+  else if (state.svc) focus = svcFocus();          // 서비스 하나만 보기
   else focus = null;
   if (focus) for (const i of focus.units) UNITS[i].module.hot = true;
   computeRows();
@@ -1352,6 +1599,7 @@ function clearAll(){
   cancelAI(); capStop(true);
   const lens = state.inst && state.inst.narrow, side = state.inst || state.trend; state.inst = null; state.trend = null;
   state.trace = null; state.hits = null; state.impact = null; state.sel = null; state.edge = null;
+  if (state.svc){ state.svc = null; renderServices(); }
   if (lens) showRuntime();          // 한 인스턴스로 좁혀 둔 실측을 전체로 되돌린다
   else if (side) renderRuntime();          // 요약에 다시 들어가는 단추를 되살린다
   $('#q').value = ''; $('#qclear').hidden = true; computeFocus(); renderTrace(); renderInspector();
@@ -1690,7 +1938,7 @@ function renderTrace(){
       : API.ok && AI.state === 'off' && !h.kind ? `<div class="acts"><button class="act" data-act="cfg-ai">AI 연결을 설정하면 경로까지 추적합니다</button></div>` : '';
     el.innerHTML = `<div class="side-head"><div><span class="eyebrow">${h.ai ? 'AI 추적' : esc(h.kind || '검색')}</span><h2>${esc(h.q)}</h2></div><button class="x" data-act="clear" aria-label="검색 닫기">닫기</button></div>
     <div class="side-body">${bar}${h.errs && h.list.length ? `<p class="note" id="valhint">${VALS && VALS.total ? `API 아래의 줄은 실제로 실패한 요청입니다(${VALS.total}건). 누르면 요청과 응답 값이 펴집니다. ‹가림› 은 가린 값입니다.` : API.ok && !VALS ? VALS_OFF : ''}</p>` : ''}${h.list.length ? `
-      <section><h3>${h.ai && h.ai.phase === 2 ? 'AI가 고른 후보' : '걸린 곳'} <em>${h.list.length}곳${h.ai ? '' : ` · 서로 이어지는 경로 포함 ${h.units.size}곳 강조`}</em></h3><div class="steps">${h.list.map((x,i) => { const u = UNITS[x.u], head = x.k && (i === 0 || h.list[i-1].k !== x.k) ? `<div class="lane" style="color:${x.k === 'req' ? AMBER : RED}">${EKIND[x.k][0]}</div><p class="note" style="margin:0 0 4px">${esc(EKIND[x.k][1])}</p>` : ''; return `${head}<button class="step" data-u="${u.i}"${x.m != null ? ` data-um="${x.m}"` : ''}><span class="no"${x.k ? ` style="color:${x.k === 'req' ? AMBER : RED};border-color:${x.k === 'req' ? AMBER : RED}"` : ''}>${i+1}</span><span><span class="who">${sysTag(u)}${esc(u.name)}${x.m != null ? '.' + esc(u.m[x.m].n) : ''}</span><span class="what">${esc(KIND[u.kind][1])} · ${esc(u.mod)} · ${esc(x.why.slice(0,4).join(', '))}</span></span></button>${h.errs && x.m != null && valRows(u.i, x.m) ? `<div class="vals in-list">${valRows(u.i, x.m)}</div>` : ''}`; }).join('')}</div></section>
+      <section><h3>${h.ai && h.ai.phase === 2 ? 'AI가 고른 후보' : '걸린 곳'} <em>${h.list.length}곳${h.ai ? '' : ` · 서로 이어지는 경로 포함 ${h.units.size}곳 강조`}</em></h3><div class="steps">${h.list.map((x,i) => { const u = UNITS[x.u], head = x.k && (i === 0 || h.list[i-1].k !== x.k) ? `<div class="lane" style="color:${x.k === 'req' ? AMBER : RED}">${EKIND[x.k][0]}</div><p class="note" style="margin:0 0 4px">${esc(EKIND[x.k][1])}</p>` : ''; return `${head}<button class="step" data-u="${u.i}"${x.m != null ? ` data-um="${x.m}"` : ''}><span class="no"${x.k ? ` style="color:${x.k === 'req' ? AMBER : RED};border-color:${x.k === 'req' ? AMBER : RED}"` : ''}>${i+1}</span><span><span class="who">${sysTag(u)}${esc(u.name)}${x.m != null ? '.' + esc(u.m[x.m].n) : ''}</span><span class="what">${esc(KIND[u.kind][1])} · ${esc(u.mod)} · ${esc(x.why.slice(0,5).join(', '))}</span></span></button>${h.errs && x.m != null && valRows(u.i, x.m) ? `<div class="vals in-list">${valRows(u.i, x.m)}</div>` : ''}`; }).join('')}</div></section>
       ${h.errs ? `<section><div class="acts"><button class="act" data-act="handoff-all">${h.text ? '전달용 글 닫기' : '전체 오류를 전달용 글로'}</button>${h.text ? `<button class="act" data-act="copy-pre">복사</button>` : ''}</div>${h.text ? `<pre class="copyable">${esc(handoffAll())}</pre>` : ''}</section>` : ''}
       <p class="note">${h.ai ? '후보를 먼저 지도에 띄워 두었습니다. 경로 분석은 보통 20초에서 1분쯤 걸립니다.' : esc(h.note || '이름·메서드·주석·코드 속 문구에 대한 키워드 매칭 결과입니다. 한국어는 미리 넣어 둔 용어 사전으로 바꿔 찾습니다.')}</p>` : `<p class="sum">걸리는 곳이 없습니다. 기능 이름이나 화면에 뜬 문구로 적어 보세요. 예: 알림, 백업, 휴지통, 위젯, 동기화</p>`}
     </div>`;
@@ -1772,14 +2020,14 @@ function renderPending(){
   const el = $('#pendbox'); if (!el) return;
   const n = pendingCount(), off = SCALE === 1 && META.offmap ? META.offmap.length : 0, cuts = cutSystems().length;
   const sum = (SCALE === 1 && MAN && MAN.summary) || {}, none = (sum.findings || []).some(f => f.kind === 'no-routes'), un = (sum.unread || []).filter(x => !x.weak).length, miss = ((sum.diag || {}).systems || []).reduce((a, x) => a + (x.unread_calls || 0), 0), auto = (sum.auto || []).length;      // 서버 API 를 통째로 못 읽은 경우, 규칙이 없는 방식, 스스로 읽은 꼴
-  if (!n && !off && !cuts && !none && !un && !auto && !miss){ el.hidden = true; el.innerHTML = ''; return; }
+  if (!n && !off && !cuts && !none && !un && !auto && !miss){ el.hidden = true; el.innerHTML = ''; renderServices(); return; }
   el.innerHTML = (none ? `<b>서버 API 를 하나도 읽지 못했습니다</b><br>` : '') + (cuts ? `<b>연결을 찾지 못한 시스템 ${cuts}곳</b><br>` : '') + (un ? `<b>읽지 못한 꼴 ${un}가지</b> · 규칙으로 만들 수 있습니다<br>` : '')
     + (miss ? `<b>읽지 못한 호출 ${miss}</b> · 선이 없는 요청입니다<br>` : '')
     + (auto ? `<span class="ok">스스로 읽은 꼴 ${auto}가지</span><br>` : '')
     + (n ? `<b>확인이 필요한 호출 ${n}</b><br>` : '') + (off ? `지도에 없는 주소로 가는 호출 ${off}곳<br>` : '')
-    + (cuts || none || un || miss ? `<button class="mini-act" data-act="cuts" style="color:#FFB454;border-color:#FFB454">이유 보기</button>` : '')
-    + (n ? `<button class="mini-act" data-act="pending" style="color:#FFB454;border-color:#FFB454">목록 보기</button>` : '') + (API.ok ? `<button class="mini-act" data-act="cfg">설정</button>` : '');
-  el.hidden = false;
+    + (cuts || none || un || miss ? `<button class="mini-act" data-act="cuts">이유 보기</button>` : '')
+    + (n ? `<button class="mini-act" data-act="pending">목록 보기</button>` : '') + (API.ok ? `<button class="mini-act" data-act="cfg">설정</button>` : '');
+  el.hidden = false; renderServices();
 }
 function showPending(){
   const by = new Map();
@@ -1875,6 +2123,7 @@ function handoffText(u, mi){
   const m = u.m[mi], x = m.rt && RT ? m.rt : null, L = [], badCodes = cs => cs.filter(c => isBad(c[0], RT.from)).map(([c,n]) => `${codeName(c)}×${n}`).join(' ');
   L.push(`[${x && x.bad ? '오류 전달' : '확인 요청'}] ${m.route || u.name + '.' + m.n}`);
   L.push(`받는 곳: ${SYS[u.sys].name} · ${u.name}.${m.n}${u.file ? ` (${u.file}:${m.l || u.line})` : ''}`);
+  { const sv = SVCS.length ? svcCands(u.i, mi) : []; if (sv.length) L.push(`서비스: ${sv.map(g => g.name).join(' · ')}${sv.length > 1 ? ' (함께 쓰는 곳)' : ''}`); }
   if (x){
     L.push(`실측: ${RT.source} · ${RT.window}${state.inst && state.inst.narrow && state.inst.row ? ` · 인스턴스 ${instLabel(state.inst.row)} 만` : ''}`);
     L.push(`  이 API 요청 ${x.n.toLocaleString()}건 가운데 오류 ${x.bad.toLocaleString()}건${x.bad ? ` (${kindText(x.kinds)})` : ''}`);
@@ -2369,7 +2618,7 @@ let MAN = null, manNew = false;
 function renderManifest(){
   const el = $('#manline'); if (!el || SCALE > 1) return;
   const c = MAN && MAN.change_counts, n = c ? c.added + c.changed : 0;
-  el.innerHTML = (n ? `<br><button class="mini-act" data-act="changes" style="margin:4px 0 0">최근 변경 ${n}곳 보기</button>` : '')
+  el.innerHTML = (n ? `<button class="mini-act" data-act="changes" style="margin:4px 0 0">최근 변경 ${n}곳 보기</button>` : '')
     + (manNew ? `<br><button class="mini-act" data-act="reload" style="margin:4px 0 0;color:var(--trace);border-color:var(--trace)">새 버전이 있습니다 · 새로 고침</button>` : '');
 }
 function showChanges(){
@@ -2392,16 +2641,29 @@ async function checkManifest(first){
 
 /* ───────────── 요청·응답: 코드가 내려주는 응답 코드(정적)와 접속 로그에서 온 실측(atlas-runtime.json) ───────────── */
 let RT = null, RT_RAW = null;
-const isBad = (c, from) => c === 0 || c >= from, codeName = c => c === 0 ? '응답 없음' : c;      // 0: 응답을 받지 못한 요청(연결 실패 · 시간 초과)
+/* 응답 코드는 수(200 · 500 · 0)이거나, 결과 코드까지 본 글이다: '200!E102' 200 안의 실패 · '200?W7' 모르는 값 · '200~' 결과 코드가 없음.
+   앱 로그에서 읽어 HTTP 상태 코드를 모르면 앞의 수가 없다('!E102'), 'ok' 는 그렇게 읽은 성공이다. 값을 적지 않은 것은 '*' 다. */
+const codeKey = c => /^\d+$/.test(c) ? +c : /^(?:(?:\d{3})?(?:[!?][\w.\-*]*|~)|ok)$/.test(c) ? String(c) : NaN;
+const httpOf = c => typeof c === 'number' ? c : +((/^\d+/.exec(c) || [200])[0]);
+const isBiz = c => typeof c === 'string' && c.includes('!'), isUnk = c => typeof c === 'string' && c.includes('?');
+const isBad = (c, from) => isBiz(c) || httpOf(c) === 0 || httpOf(c) >= from;      // 0: 응답을 받지 못한 요청(연결 실패 · 시간 초과)
+const codeName = c => {
+  if (c === 0) return '응답 없음'; if (typeof c === 'number') return String(c); if (c === 'ok') return '성공';
+  const m = /^(\d*)([!?~])(.*)$/.exec(c); if (!m) return String(c); const h = m[1] ? m[1] + '·' : '';
+  return m[2] === '~' ? h + '결과 코드 없음' : m[2] === '?' ? h + (m[3] === '*' ? '모르는 값' : m[3] + '(모르는 값)') : h + (m[3] === '*' ? '실패' : m[3]);
+};
 /* 비정상 응답의 종류. 운영에서 대응이 갈리는 셋으로 나눈다: 응답 없음(연결 실패 · 시간 초과), 서버 오류(5xx), 요청 오류(4xx). */
-const AMBER = '#FFB454', errKind = c => c === 0 ? 'none' : c >= 500 ? 'srv' : 'req', KIND_ORDER = ['none', 'srv', 'req'];
+const AMBER = '#FFB454', errKind = c => isBiz(c) ? 'biz' : httpOf(c) === 0 ? 'none' : httpOf(c) >= 500 ? 'srv' : 'req', KIND_ORDER = ['none', 'srv', 'biz', 'req'];
 const EKIND = {none:['응답 없음', '서버나 그 앞단이 요청을 받지 못했습니다(연결 실패 · 시간 초과). 서버가 떠 있는지와 네트워크를 먼저 봅니다.'],
                srv:['서버 오류', '요청은 닿았고 서버 쪽에서 실패했습니다. 그 응답을 내는 코드와 뒤에서 부르는 시스템을 봅니다.'],
+               biz:['200 안의 실패', 'HTTP 로는 성공(200)인데 응답의 결과 코드가 실패입니다. 결과 코드를 정하는 업무 코드와 뒤에서 부르는 시스템을 봅니다.'],
                req:['요청 오류', '서버가 요청을 거절했습니다. 보낸 쪽(입력값 · 권한 · 앱 버전)을 먼저 봅니다.']};
-const kindsOf = (codes, from) => { const k = {none:0, srv:0, req:0}; for (const [c,n] of codes) if (isBad(c, from)) k[errKind(c)] += n; return k; };
+const noKinds = () => ({none:0, srv:0, biz:0, req:0});
+const kindsOf = (codes, from) => { const k = noKinds(); for (const [c,n] of codes) if (isBad(c, from)) k[errKind(c)] += n; return k; };
+const errSum = v => v.none + v.srv + v.biz + v.req;
 const kindText = k => KIND_ORDER.filter(x => k[x]).map(x => `${EKIND[x][0]} ${k[x].toLocaleString()}`).join(' · ');
-const kindColor = k => k.none || k.srv ? RED : AMBER, worstKind = k => KIND_ORDER.find(x => k[x]) || 'req';
-const codeChips = (codes, from) => codes.map(([c,n]) => `<span class="code${isBad(c, from) ? ' bad' + (errKind(c) === 'req' ? ' req' : '') : ''}">${codeName(c)}<i>×${n.toLocaleString()}</i></span>`).join('');
+const kindColor = k => k.none || k.srv || k.biz ? RED : AMBER, worstKind = k => KIND_ORDER.find(x => k[x]) || 'req';
+const codeChips = (codes, from) => codes.map(([c,n]) => `<span class="code${isBad(c, from) ? ' bad' + (errKind(c) === 'req' ? ' req' : '') : ''}">${esc(codeName(c))}<i>×${n.toLocaleString()}</i></span>`).join('');
 const badText = (x, from) => x.codes.filter(c => isBad(c[0], from)).map(([c,n]) => `${codeName(c)}×${n}`).join(' ');
 /* 메서드 하나에서 출발해, 그것이 부르는 메서드들을 따라가며 응답 코드를 내려주는 자리를 모은다. 다른 시스템의 API 를 부르면 그쪽도 이어서 본다. */
 /* 한 메서드가 같은 코드를 여러 줄에서 내려주면(검사마다 던지는 400) 목록에 같은 줄이 되풀이된다. 메서드 · 코드 · 문구 · 거친 길이 같으면 한 줄로 묶고 줄 번호를 모은다. */
@@ -2443,7 +2705,7 @@ function applyAppLog(d){
     LG = {list:list.sort((a,b) => b.err-a.err || b.n-a.n), units:units.sort((a,b) => b.lg.err-a.lg.err || b.lg.n-a.lg.n), err:+(d.levels || {}).ERROR || 0, warn:+(d.levels || {}).WARN || 0, matched:+d.matched || 0,
           unmatched:pairs(d.unmatched), source:String(d.source || ''), window:String(d.window || ''), at:String(d.generated || ''), live:L};
   }
-  computeRows(); renderRuntime(); if (state.sel) renderInspector(); invalidate();
+  computeRows(); renderRuntime(); renderServices(); if (state.sel) renderInspector(); invalidate();
 }
 const lgText = x => [x.err ? `오류 ${x.err.toLocaleString()}` : '', x.warn ? `경고 ${x.warn.toLocaleString()}` : ''].filter(Boolean).join(' · ');
 const lgEx = (ex, k=2) => [...ex].slice(0, k).map(([e,n]) => `${e}×${n}`).join(' ');
@@ -2471,13 +2733,13 @@ function applyRuntime(d){
   RT = null;
   if (d && Array.isArray(d.routes) && SCALE === 1){
     const from = +d.abnormal_from || 400, list = [];
-    const codesOf = o => Object.entries(o || {}).map(([c,n]) => [+c, +n]).filter(c => (c[0] === 0 || c[0] >= 100) && c[1] > 0).sort((a,b) => a[0]-b[0]);
+    const codesOf = o => Object.entries(o || {}).map(([c,n]) => [codeKey(c), +n]).filter(c => (typeof c[0] === 'string' || c[0] === 0 || c[0] >= 100) && c[1] > 0).sort((a,b) => httpOf(a[0]) - httpOf(b[0]) || (String(a[0]) < String(b[0]) ? -1 : 1));
     const tally = codes => ({n:codes.reduce((a,c) => a + c[1], 0), bad:codes.reduce((a,c) => a + (isBad(c[0], from) ? c[1] : 0), 0)});
     for (const r of d.routes){
       const u = byId.get(r.id); if (!u) continue;
       let mi = u.m.findIndex(m => m.route === r.route); if (mi < 0) mi = u.m.findIndex(m => m.n === r.m); if (mi < 0) continue;
       const codes = codesOf(r.codes), {n, bad} = tally(codes); if (!n) continue;
-      const x = {u:u.i, mi, route:String(r.route || u.m[mi].n), n, bad, codes, kinds:kindsOf(codes, from), p95:+r.p95 || 0, by:null};
+      const x = {u:u.i, mi, route:String(r.route || u.m[mi].n), n, bad, codes, kinds:kindsOf(codes, from), p95:+r.p95 || 0, by:null, extra:!!r.extra};
       if (r.by && typeof r.by === 'object'){          // 부르는 쪽별로 나눈 것. 지도에 없는 이름은 '가리지 못한 요청'에 합친다
         const per = new Map();
         for (const [who, cs] of Object.entries(r.by)){ const k = SYS[who] ? who : '', cur = per.get(k) || {}; for (const [c,k2] of codesOf(cs)) cur[c] = (cur[c] || 0) + k2; per.set(k, cur); }
@@ -2488,7 +2750,7 @@ function applyRuntime(d){
         const at = Object.entries(r.at).map(([key, a]) => { const sum = {}; for (const cs of Object.values((a && a.by) || {})) for (const [c,k2] of codesOf(cs)) sum[c] = (sum[c] || 0) + k2; const c = codesOf(sum); return {key, codes:c, p95:+(a && a.p95) || 0, ...tally(c)}; }).filter(a => a.n).sort((a,b) => b.n - a.n);
         if (at.some(a => a.key !== '?')) x.at = at;
       }
-      u.m[mi].rt = x; u.rt = u.rt || {n:0, bad:0, routes:[], kinds:{none:0, srv:0, req:0}}; u.rt.n += n; u.rt.bad += bad; u.rt.routes.push(x); list.push(x);
+      u.m[mi].rt = x; u.rt = u.rt || {n:0, bad:0, routes:[], kinds:noKinds()}; u.rt.n += n; u.rt.bad += bad; u.rt.routes.push(x); list.push(x);
       for (const k of KIND_ORDER) u.rt.kinds[k] += x.kinds[k];
     }
     const se = new Map(SYSE.map(e => [e.a.id+'|'+e.b.id+'|'+e.g, e])), me = new Map(MODE.map(e => [e.a.idx+'|'+e.b.idx+'|'+e.g, e]));
@@ -2508,19 +2770,20 @@ function applyRuntime(d){
     const steps = Array.isArray(d.steps) ? d.steps.map(s => {          // 한 기기의 동작 기록: 요청이 일어난 순서
       const u = s.id != null ? byId.get(s.id) : null; let mi = u ? u.m.findIndex(m => m.route === s.route) : -1; if (u && mi < 0) mi = u.m.findIndex(m => m.n === s.m);
       const ok = u && mi >= 0;
-      return {t:s.t != null && Number.isFinite(+s.t) ? +s.t : null, code:+s.code || 0, ms:s.ms != null && Number.isFinite(+s.ms) ? +s.ms : null, by:SYS[s.by] ? s.by : null, at:s.at ? String(s.at) : null,
+      return {t:s.t != null && Number.isFinite(+s.t) ? +s.t : null, code:codeKey(String(s.code)) || 0, ms:s.ms != null && Number.isFinite(+s.ms) ? +s.ms : null, by:SYS[s.by] ? s.by : null, at:s.at ? String(s.at) : null,
               u:ok ? u.i : null, mi:ok ? mi : null, label:String(ok ? (u.m[mi].route || s.route || u.m[mi].n) : (s.shape || s.route || ''))};
     }) : null;
-    RT = {from, kinds:list.reduce((a,x) => { for (const k of KIND_ORDER) a[k] += x.kinds[k]; return a; }, {none:0, srv:0, req:0}), list:list.sort((a,b) => b.bad-a.bad || b.n-a.n), badUnits:badUnits.sort((a,b) => b.rt.bad-a.rt.bad), total:+d.total||0, matched:+d.matched||0,
+    RT = {from, kinds:list.reduce((a,x) => { for (const k of KIND_ORDER) a[k] += x.kinds[k]; return a; }, noKinds()), list:list.sort((a,b) => b.bad-a.bad || b.n-a.n), badUnits:badUnits.sort((a,b) => b.rt.bad-a.rt.bad), total:+d.total||0, matched:+d.matched||0,
           callers:d.callers && typeof d.callers === 'object' ? Object.entries(d.callers).map(([k,n]) => [SYS[k] ? SYS[k].name : '가리지 못함', +n || 0]) : null,
           steps:steps && steps.length ? steps : null, stepsTotal:+d.steps_total || 0, off:Array.isArray(d.off_hosts) ? d.off_hosts.filter(x => Array.isArray(x)).slice(0, 8) : [],
           amb:d.ambiguous && +d.ambiguous.n > 0 ? {n:+d.ambiguous.n, ex:Array.isArray(d.ambiguous.ex) ? d.ambiguous.ex.slice(0, 5).map(String) : []} : null, inferred:+d.inferred || 0,
           insts:RT_RAW && RT_RAW.instances && typeof RT_RAW.instances === 'object' ? Object.keys(RT_RAW.instances).filter(k => k !== '?' && k !== '*').length : 0,
+          results:d.results && typeof d.results === 'object' && ['ok', 'fail', 'unknown', 'missing'].some(k => +d.results[k] > 0) ? {fail:+d.results.fail || 0, unknown:+d.results.unknown || 0, missing:list.reduce((a, x) => a + x.codes.reduce((b, [c, n]) => b + (String(c).endsWith('~') ? n : 0), 0), 0), ex:(Array.isArray(d.results.unknown_ex) ? d.results.unknown_ex : []).filter(Array.isArray).map(x => [String(x[0]), +x[1] || 0]), unsure:!!d.results.unsure} : null, app:+d.app_results || 0,
           source:String(d.source||''), window:String(d.window||''), at:String(d.generated||''),
           live:d.live && typeof d.live === 'object' && Array.isArray(d.live.sources) ? {on:!!d.live.on, sources:d.live.sources.filter(x => x && typeof x === 'object').slice(0, 12).map(x => ({name:String(x.name||''), state:String(x.state||''), lines:+x.lines||0}))} : null};
   }
   if (state.cap){ capStop(); if (RT && RT.steps) state.cap.cur = null; else state.cap = null; computeFocus(); renderTrace(); }   // 기록이 바뀌면 따라가던 자리는 처음으로
-  computeRows(); renderRuntime(); if (state.sel) renderInspector(); invalidate();
+  computeRows(); renderRuntime(); renderServices(); if (state.sel) renderInspector(); invalidate();
 }
 /* 실시간(ingest --live): 설정에 적은 명령을 돌려 읽는 중인지, 명령마다 받고 있는지. 적힌 지 오래됐으면 멈춘 것으로 본다(끄지 않고 죽은 경우) */
 const LIVE_TXT = {wait:'기다리는 중', up:'받는 중', retry:'다시 잇는 중', off:'꺼짐'}, LIVE_STALE = 30000;
@@ -2544,6 +2807,8 @@ function renderRuntime(){
   const bad = RT.list.reduce((a,x) => a + x.bad, 0), nb = RT.badUnits.length;
   const lens = state.inst && state.inst.narrow && state.inst.row ? state.inst.row : null;
   el.innerHTML = `실측 응답 · ${esc(RT.source)} · ${esc(RT.window)}<br>${liveLine()}${lens ? `<span class="lens">인스턴스 · ${esc(instLabel(lens))} 만 보는 중</span><br>` : ''}요청 ${RT.matched.toLocaleString()}건 · ${bad ? `<b>비정상 ${bad.toLocaleString()}건 · ${nb}곳</b>` : '<span class="ok">비정상 없음</span>'}<br>${bad ? `<span class="kinds">${esc(kindText(RT.kinds))}</span><br>` : ''}`
+    + (RT.results && (RT.results.unknown || RT.results.unsure) ? `<span style="color:#FFB454">모르는 결과 코드 ${RT.results.unknown.toLocaleString()}건${RT.results.ex.some(x => x[0] !== '*') ? ` (${esc(RT.results.ex.filter(x => x[0] !== '*').slice(0, 4).map(([k, n]) => `${k}×${n}`).join(' '))})` : ''} · 정상으로도 오류로도 세지 않음${RT.results.unsure ? '. 설정의 칸 이름을 확인하세요' : ''}</span><br>` : '')
+    + (RT.app ? `앱 로그의 결과 코드 ${RT.app.toLocaleString()}건을 함께 봄<br>` : '')
     + (RT.callers ? `부르는 쪽 · ${RT.callers.slice(0,4).map(([k,n]) => `${esc(k)} ${n.toLocaleString()}`).join(' · ')}${RT.callers.length > 4 ? ' …' : ''}<br>` : '')
     + (RT.amb ? `<span style="color:#FFB454" title="${esc(RT.amb.ex.join('\n'))}">여러 API 에 똑같이 맞아 고르지 않은 요청 ${RT.amb.n.toLocaleString()}건</span><br>` : '') + (RT.inferred ? `추정한 앞 경로로 맞춘 요청 ${RT.inferred.toLocaleString()}건<br>` : '')
     + lg + tr + lgBtn + (lens ? `<button class="mini-act" data-act="inst-all" style="color:var(--trace);border-color:var(--trace)">전체 보기</button>` : '')
@@ -2553,18 +2818,18 @@ function renderRuntime(){
     + `<button class="mini-act" data-act="rt-toggle">${show.rt ? '지도에서 숨기기' : '지도에 표시'}</button>`;
   el.hidden = false;
 }
-function showAbnormal(){
+function showAbnormal(g){          // g: 서비스 하나의 고장만
   if (!RT || !RT.badUnits.length) return;
-  const list = [];
-  for (const u of RT.badUnits) for (const x of u.rt.routes) if (x.bad){          // API 마다 한 줄. 대응이 급한 종류부터: 응답 없음 → 서버 오류 → 요청 오류
+  const list = [], mine = g && g.apis ? new Set(g.list.filter(a => a.err).map(a => a.u + ':' + a.mi)) : null;
+  for (const u of RT.badUnits) for (const x of u.rt.routes) if (x.bad && (!mine || mine.has(x.u + ':' + x.mi))){          // API 마다 한 줄. 대응이 급한 종류부터: 응답 없음 → 서버 오류 → 요청 오류
     const who = x.by ? x.by.filter(b => b.bad).map(b => `${b.who ? SYS[b.who].name : '가리지 못한 요청'} ${b.bad}`).join(' · ') : '';
     const at = x.at ? x.at.filter(a => a.bad && a.key !== '?').map(a => `${instLabel(a)} ${a.bad}`).join(' · ') : '';
     const tr = trendOf(u.i, x.mi), since = tr ? tr.ch.filter(c => x.kinds[c.k]).map(c => `${EKIND[c.k][0]} ${TSTATE[c.st][0]}(${trendWhen(c)})`).join(' / ') : '';
-    list.push({u:u.i, m:x.mi, s:x.bad, k:worstKind(x.kinds), why:[`${x.route} → ${badText(x, RT.from)}`, ...(since ? ['추이 ' + since] : []), ...(who ? ['부른 쪽 ' + who] : []), ...(at ? ['받은 주소 ' + at] : [])]});
+    list.push({u:u.i, m:x.mi, s:x.bad, k:worstKind(x.kinds), why:[...(svcNames(u) ? [svcNames(u)] : []), `${x.route} → ${badText(x, RT.from)}`, ...(since ? ['추이 ' + since] : []), ...(who ? ['부른 쪽 ' + who] : []), ...(at ? ['받은 주소 ' + at] : [])]});
   }
   list.sort((a,b) => KIND_ORDER.indexOf(a.k) - KIND_ORDER.indexOf(b.k) || b.s - a.s);
   cancelAI(); state.trace = null; state.impact = null; state.sel = null; state.edge = null;
-  state.hits = {q:'비정상 응답이 나온 곳', kind:'실측 응답', errs:true, note:`${RT.source} · ${RT.window} 의 기록에서 응답을 받지 못했거나 ${RT.from} 이상의 응답 코드가 나온 API 입니다. 고르면 코드에서 그 응답을 내려주는 자리가 붉게 표시되고, 설명의 "전달용 글"로 담당자에게 넘길 내용을 만들 수 있습니다.`, list:list.slice(0,60), units:new Set(list.map(x => x.u)), edges:new Set()};
+  state.hits = {q:mine ? `${g.name} · 고장 난 곳` : '비정상 응답이 나온 곳', kind:'실측 응답', errs:true, note:`${RT.source} · ${RT.window} 의 기록에서 응답을 받지 못했거나 ${RT.from} 이상의 응답 코드가 나온 API 입니다. 고르면 코드에서 그 응답을 내려주는 자리가 붉게 표시되고, 설명의 "전달용 글"로 담당자에게 넘길 내용을 만들 수 있습니다.`, list:list.slice(0,60), units:new Set(list.map(x => x.u)), edges:new Set()};
   computeFocus(); renderTrace(); renderInspector(); $('#qclear').hidden = false; fitUnits(list.map(x => x.u), 0.5);
 }
 /* 동작 따라가기: 한 기기에서 잡은 기록(앱 쪽 캡처)의 요청을 일어난 순서대로 하나씩 지도에서 짚는다. */
@@ -2631,7 +2896,7 @@ function instRows(){
       for (const [who, cs] of Object.entries(a.by)) for (const [c, n0] of Object.entries(cs || {})){
         const n = +n0 || 0, w = SYS[who] ? who : ''; if (n <= 0) continue;
         const b = p.by.get(w) || {n:0, bad:0}; p.by.set(w, b); b.n += n; p.n += n;
-        if (isBad(+c, from)){ b.bad += n; p.bad += n; rb += n; }
+        if (isBad(codeKey(c), from)){ b.bad += n; p.bad += n; rb += n; }
       }
       p.sys.add(u.sys); if (rb) p.badRoutes.push({u:u.i, route:String(r.route), n:rb});
     }
@@ -2667,10 +2932,31 @@ function narrowRuntime(d, keys, skip){          // 기록 전체에서 고른 �
   if (steps.length) out.steps = steps;
   return out;
 }
+/* 앱 로그에서 읽은 결과 코드(atlas-applog.json 의 results)를 접속 로그의 실측에 합친다. 같은 요청이 두 기록에 다 있을 수 있어 더하지 않는다:
+     · 접속 로그에서도 결과 코드를 읽은 API 면 접속 로그 것만 쓴다
+     · 아니면 접속 로그의 성공(2xx) 가운데 그만큼을 '200 안의 실패'로 바꿔 적는다. 앱 로그에 상태 코드가 없으면 HTTP 오류로 이미 센 만큼을 먼저 뺀다
+     · 접속 로그에 없는 API 면 앱 로그의 것을 그대로 쓴다 */
+function withAppResults(d){
+  const R = SCALE === 1 && LG_RAW && LG_RAW.results; if (!R || !Array.isArray(R.routes) || !R.routes.length) return d;
+  const from = d ? +d.abnormal_from || 400 : +R.abnormal_from || 400, key = r => r.id + '\n' + r.route, routes = d && Array.isArray(d.routes) ? d.routes.slice() : [], at = new Map(routes.map((r, i) => [key(r), i])); let used = 0, add = 0;
+  for (const r of R.routes){
+    const i = at.get(key(r)); if (i == null){ routes.push(r); used += +r.n || 0; add += +r.n || 0; continue; }
+    const o = routes[i]; if (o.rs) continue;
+    const codes = {...o.codes}, okc = Object.keys(codes).filter(c => /^2\d\d~?$/.test(c)).sort((a, b) => b.length - a.length || codes[b] - codes[a]), was = used, fail = Object.entries(r.codes || {}).filter(([c]) => isBiz(c) || isUnk(c)).sort((a, b) => isUnk(a[0]) - isUnk(b[0])), known = fail.filter(([c]) => /^\d/.test(c)), blank = fail.filter(([c]) => !/^\d/.test(c));
+    let room = okc.reduce((a, c) => a + codes[c], 0); const http = Object.entries(codes).reduce((a, [c, n]) => a + (isBad(codeKey(c), from) ? n : 0), 0);
+    let skip = http; const put = (c, n) => { n = Math.min(n, room); if (n <= 0) return; room -= n; let left = n; for (const k of okc){ const m = Math.min(left, codes[k]); codes[k] -= m; left -= m; if (!codes[k]) delete codes[k]; } const k = '200' + c.replace(/^\d+/, ''); codes[k] = (codes[k] || 0) + n; used += n; };
+    for (const [c, n] of known) put(c, +n || 0);
+    for (const [c, n0] of blank){ const cut = isUnk(c) ? 0 : Math.min(skip, +n0 || 0); skip -= cut; put(c, (+n0 || 0) - cut); }
+    if (used > was) routes[i] = {...o, codes, extra:1};
+  }
+  const sumR = (a, b) => { const o = {...a}; for (const k of ['ok', 'fail', 'unknown', 'missing']) o[k] = (+(a || {})[k] || 0) + (+b[k] || 0); if (b.unknown_ex) o.unknown_ex = [...((a || {}).unknown_ex || []), ...b.unknown_ex]; return o; };
+  if (d) return used ? {...d, routes, total:(+d.total || 0) + add, matched:(+d.matched || 0) + add, app_results:used, results:sumR(d.results, R)} : d.results ? d : {...d, results:R};
+  return {generated:LG_RAW.generated, source:`${LG_RAW.source || ''} (앱 로그의 결과 코드)`, window:LG_RAW.window || '', abnormal_from:from, total:R.total, matched:R.matched, routes, results:R, app_results:used, ...(LG_RAW.live ? {live:LG_RAW.live} : {})};
+}
 function showRuntime(){          // 실측을 지도에 얹는다. 인스턴스를 하나 골라 두었으면 그 주소가 받은 것만
   const I = state.inst;
   if (I && I.row){ const r = instRows().find(x => x.key === I.row.key && x.sys === I.row.sys) || null; I.row = r; I.narrow = !!(r && RT_RAW && RT_RAW.instances); }
-  applyRuntime(I && I.row && I.narrow ? narrowRuntime(RT_RAW, I.row.keys, instElsewhere(I.row)) : RT_RAW);
+  applyRuntime(I && I.row && I.narrow ? narrowRuntime(RT_RAW, I.row.keys, instElsewhere(I.row)) : withAppResults(RT_RAW));
   if (I){ I.focus = I.row ? instFocus(I.row, I.narrow) : null; computeFocus(); if (!state.trace && !state.hits && !state.impact && !state.cap) renderTrace(); }
 }
 function instElsewhere(row){          // 같은 서버의 다른 주소만 코드에 적어 둔 시스템들. 이 주소로 붙는다는 근거가 없고, 다른 주소로 붙는다는 근거는 있다
@@ -2751,7 +3037,7 @@ function instPanel(){
    지도에 얹는 실측은 마지막에 읽은 기록 하나다. 추이는 읽을 때마다 쌓인 것이라, 언제부터 오류가 났는지와 평소와 달라졌는지를 볼 수 있다.
    들어 있는 것은 시각(1시간 단위) × API 의 요청 수와 종류별 오류 수뿐이다. */
 let TREND = null, TREND_RAW = null;
-const TKC = {none:'#9D7BFF', srv:RED, req:AMBER}, TREQ = '#3F6E86';          // 차트의 색. 이름은 범례와 표에 함께 적는다
+const TKC = {none:'#9D7BFF', srv:RED, biz:'#FF8FD0', req:AMBER}, TREQ = '#3F6E86';          // 차트의 색. 이름은 범례와 표에 함께 적는다
 const TSTATE = {new:['새로 생김', '최근에 처음 나타났고, 그 전의 요청은 정상이었습니다. 무엇이 바뀌었는지(배포 · 설정 · 뒤쪽 시스템)부터 봅니다.'],
                 up:['늘어남', '전에도 났지만 비율이 두 배 이상이 됐습니다.'], first:['이전 기록 없음', '처음 나타났는데, 견줄 만한 그 전의 요청이 쌓여 있지 않습니다.'],
                 same:['평소 수준', '전과 비슷한 비율로 나고 있습니다. 늘 나던 오류일 수 있습니다.'], down:['줄어듦', '비율이 절반 이하로 줄었습니다.'],
@@ -2771,7 +3057,7 @@ function applyTrend(d){
   TREND = null;
   const grid = g => g && TKEY.test(String(g.start)) && +g.n > 0 ? {start:String(g.start), n:Math.min(+g.n, 400)} : null, H = d ? grid(d.hours) : null, D = d ? grid(d.days) : null;
   if (H && D && Array.isArray(d.routes) && SCALE === 1){
-    const series = (g, rows) => { const out = new Map(); for (const r of Array.isArray(rows) ? rows : []) if (Array.isArray(r) && Number.isInteger(r[0]) && r[0] >= 0 && r[0] < g.n) out.set(r[0], {n:+r[1] || 0, none:+r[2] || 0, srv:+r[3] || 0, req:+r[4] || 0}); return out; };
+    const series = (g, rows) => { const out = new Map(); for (const r of Array.isArray(rows) ? rows : []) if (Array.isArray(r) && Number.isInteger(r[0]) && r[0] >= 0 && r[0] < g.n) out.set(r[0], {n:+r[1] || 0, none:+r[2] || 0, srv:+r[3] || 0, req:+r[4] || 0, biz:+r[5] || 0}); return out; };
     const find = r => { const u = r ? byId.get(r.id) : null; if (!u) return null; let mi = u.m.findIndex(m => m.route === r.route); if (mi < 0) mi = u.m.findIndex(m => m.n === r.m); return mi < 0 ? null : {u, mi}; };
     const rows = new Map(), changes = [], key = v => TKEY.test(String(v)) ? String(v) : '', num = (a, i) => +(Array.isArray(a) ? a[i] : 0) || 0;
     for (const r of d.routes){ const hit = find(r); if (hit) rows.set(hit.u.i + ':' + hit.mi, {u:hit.u.i, mi:hit.mi, route:String(r.route || hit.u.m[hit.mi].n), h:series(H, r.h), d:series(D, r.d), ch:[]}); }
@@ -2793,7 +3079,7 @@ function trendBrief(){
 function trendFocus(){          // 지도에서 강조할 곳: 시각을 골랐으면 그때 오류가 난 곳, 아니면 달라진 곳(새로 생김 · 늘어남 · 이전 기록 없음). 없으면 견준 곳 전부
   const S = state.trend; if (!S) return; S.focus = null; if (!TREND) return;
   const units = new Set();
-  if (S.pick != null){ for (const r of TREND.rows.values()){ const v = (S.g === 'd' ? r.d : r.h).get(S.pick); if (v && v.none + v.srv + v.req) units.add(r.u); } }
+  if (S.pick != null){ for (const r of TREND.rows.values()){ const v = (S.g === 'd' ? r.d : r.h).get(S.pick); if (v && errSum(v)) units.add(r.u); } }
   else { for (const c of TREND.changes) if (c.st === 'new' || c.st === 'up' || c.st === 'first') units.add(c.u); if (!units.size) for (const c of TREND.changes) units.add(c.u); }
   if (units.size) S.focus = {units, edges:new Set()};
 }
@@ -2816,7 +3102,7 @@ function trendGrid(g){ const S = state.trend; if (!S || S.g === g) return; S.g =
 const tfx = n => +n.toFixed(1), tNice = v => { const p = Math.pow(10, Math.floor(Math.log10(v))), f = v / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p; };
 function trendChart(G, hours, pick){          // 위: 오류(종류별로 쌓은 막대) · 아래: 요청. 크기가 다른 두 값을 한 축에 겹치지 않고 그림을 둘로 나눈다
   const W = 300, L = 26, pw = W - L - 2, slot = pw / G.n, bw = Math.max(2, Math.min(24, slot - 2)), eh = 44, rh = 12, y1 = 13, y2 = y1 + eh + 17, H = y2 + rh + 13;
-  const rows = [...G.all].sort((a,b) => a[0] - b[0]), maxE = tNice(Math.max(1, ...rows.map(([,v]) => v.none + v.srv + v.req))), maxN = tNice(Math.max(1, ...rows.map(([,v]) => v.n)));
+  const rows = [...G.all].sort((a,b) => a[0] - b[0]), maxE = tNice(Math.max(1, ...rows.map(([,v]) => errSum(v)))), maxN = tNice(Math.max(1, ...rows.map(([,v]) => v.n)));
   const x = i => L + i * slot + (slot - bw) / 2, key = i => tKey(G.start, i, hours);
   const cap = (x0, y, w, h) => { const r = Math.min(2, w / 2, h); return `M${tfx(x0)},${tfx(y + h)}V${tfx(y + r)}Q${tfx(x0)},${tfx(y)} ${tfx(x0 + r)},${tfx(y)}H${tfx(x0 + w - r)}Q${tfx(x0 + w)},${tfx(y)} ${tfx(x0 + w)},${tfx(y + r)}V${tfx(y + h)}Z`; };
   let marks = '', hits = '';
@@ -2824,7 +3110,7 @@ function trendChart(G, hours, pick){          // 위: 오류(종류별로 쌓은
     const segs = KIND_ORDER.filter(k => v[k]).map(k => [k, Math.max(2.5, v[k] / maxE * eh)]); let y = y1 + eh;          // 아래부터 응답 없음 → 서버 오류 → 요청 오류. 사이는 1px 띄운다
     segs.forEach(([k, h], j) => { y -= h; const hh = h - (j ? 1 : 0); marks += j === segs.length - 1 ? `<path d="${cap(x(i), y, bw, hh)}" fill="${TKC[k]}"/>` : `<rect x="${tfx(x(i))}" y="${tfx(y)}" width="${tfx(bw)}" height="${tfx(hh)}" fill="${TKC[k]}"/>`; });
     if (v.n){ const h = Math.max(2, v.n / maxN * rh); marks += `<path d="${cap(x(i), y2 + rh - h, bw, h)}" fill="${TREQ}"/>`; }
-    hits += `<rect class="tb${pick === i ? ' on' : ''}" data-tb="${i}" tabindex="0" role="button" aria-pressed="${pick === i}" aria-label="${esc(tLabel(key(i)))} 요청 ${v.n}건, 응답 없음 ${v.none}, 서버 오류 ${v.srv}, 요청 오류 ${v.req}" x="${tfx(L + i * slot)}" y="${y1 - 4}" width="${tfx(slot)}" height="${y2 + rh - y1 + 5}"/>`;
+    hits += `<rect class="tb${pick === i ? ' on' : ''}" data-tb="${i}" tabindex="0" role="button" aria-pressed="${pick === i}" aria-label="${esc(tLabel(key(i)))} 요청 ${v.n}건, 응답 없음 ${v.none}, 서버 오류 ${v.srv}, 200 안의 실패 ${v.biz}, 요청 오류 ${v.req}" x="${tfx(L + i * slot)}" y="${y1 - 4}" width="${tfx(slot)}" height="${y2 + rh - y1 + 5}"/>`;
   }
   const line = y => `<line x1="${L}" x2="${W - 2}" y1="${y}" y2="${y}" stroke="var(--line-soft)" stroke-width="1"/>`, tick = (y, t) => `<text x="${L - 4}" y="${y + 3}" text-anchor="end">${t}</text>`;
   const mid = Math.floor((G.n - 1) / 2), xl = (i, a) => `<text x="${tfx(i === 0 ? L : i === G.n - 1 ? W - 2 : L + (i + .5) * slot)}" y="${H - 3}" text-anchor="${a}">${esc(tLabel(key(i)))}</text>`;
@@ -2851,7 +3137,7 @@ function trendPanel(){
   const hours = S.g !== 'd', G = hours ? T.H : T.D, key = i => tKey(G.start, i, hours), unit = u => `${sysTag(u)}${esc(u.name)}`;
   const data = [...G.all].sort((a,b) => a[0] - b[0]);
   const table = `<details class="tview"><summary>표로 보기</summary><table class="ttable"><thead><tr><th>${hours ? '시각' : '날짜'}</th><th>요청</th><th>응답 없음</th><th>서버 오류</th><th>요청 오류</th></tr></thead><tbody>${data.map(([i,v]) => `<tr><td>${esc(tLabel(key(i)))}</td><td>${v.n.toLocaleString()}</td><td>${v.none.toLocaleString()}</td><td>${v.srv.toLocaleString()}</td><td>${v.req.toLocaleString()}</td></tr>`).join('')}</tbody></table></details>`;
-  const chart = data.length ? `<div class="tlegend" aria-hidden="true">${KIND_ORDER.map(k => `<span><i style="--c:${TKC[k]}"></i>${esc(EKIND[k][0])}</span>`).join('')}<span><i style="--c:${TREQ}"></i>요청</span></div>${trendChart(G, hours, S.pick)}`
+  const chart = data.length ? `<div class="tlegend" aria-hidden="true">${KIND_ORDER.filter(k => k !== 'biz' || data.some(([, v]) => v.biz)).map(k => `<span><i style="--c:${TKC[k]}"></i>${esc(EKIND[k][0])}</span>`).join('')}<span><i style="--c:${TREQ}"></i>요청</span></div>${trendChart(G, hours, S.pick)}`
     : `<p class="note">${hours ? `가장 최근 기록에서 ${G.n}시간 안에는 요청이 없습니다.` : '이 기간에는 요청이 없습니다.'}</p>`;
   let picked = '';
   if (S.pick != null && G.all.has(S.pick)){
@@ -2989,9 +3275,9 @@ function valRows(ui, mi){            // 그 API 의 비정상 응답 하나하�
   return v.samples.map(s => {
     const line = `${verb} ${s.path}${s.query ? '?' + s.query : ''}`, key = [u.id, m.n, s.t || '', s.code, line].join('|');
     const meta = [s.t ? String(s.t).replace('T', ' ').slice(5) : '', s.by && SYS[s.by] ? SYS[s.by].name : '', s.ms != null ? s.ms + 'ms' : ''].filter(Boolean).join(' · ');
-    return `<details class="val" data-vk="${esc(key)}"${VALOPEN.has(key) ? ' open' : ''}><summary><span class="code bad${errKind(s.code) === 'req' ? ' req' : ''}">${codeName(s.code)}</span><span class="p">${esc(line)}${meta ? `<span class="w">${esc(meta)}</span>` : ''}</span></summary>
+    return `<details class="val" data-vk="${esc(key)}"${VALOPEN.has(key) ? ' open' : ''}><summary><span class="code bad${errKind(s.code) === 'req' ? ' req' : ''}">${esc(codeName(s.code))}</span><span class="p">${esc(line)}${meta ? `<span class="w">${esc(meta)}</span>` : ''}</span></summary>
       <div class="vb"><div><div class="vk">요청</div><pre>${esc(line + (s.req ? '\n' + valueText(s.req) : ''))}</pre>${s.req ? '' : `<p class="note">이 기록에는 요청 본문이 없습니다.</p>`}</div>
-      <div><div class="vk">응답 ${codeName(s.code)}</div>${s.res ? `<pre>${esc(valueText(s.res))}</pre>` : `<p class="note">${s.code === 0 ? '응답을 받지 못했습니다.' : '이 기록에는 응답 본문이 없습니다.'}</p>`}</div></div></details>`; }).join('');
+      <div><div class="vk">응답 ${esc(codeName(s.code))}</div>${s.res ? `<pre>${esc(valueText(s.res))}</pre>` : `<p class="note">${s.code === 0 ? '응답을 받지 못했습니다.' : '이 기록에는 응답 본문이 없습니다.'}</p>`}</div></div></details>`; }).join('');
 }
 const VALS_OFF = '요청·응답 값은 남기지 않았습니다. 값을 보려면 기록을 <code>ingest … --values</code> 로 읽습니다(가려서 이 컴퓨터에만 둡니다).';
 function valsBlock(ui, mi){           // API 설명에 붙는 값
@@ -3011,8 +3297,9 @@ async function checkRuntime(){
   } catch (e){}
   try {
     const r = await fetch('atlas-applog.json', {cache:'no-store'});
-    if (!r.ok){ if (LG_RAW){ LG_RAW = null; applyAppLog(null); } }
-    else { const d = await r.json(); if (!LG_RAW || d.generated !== LG_RAW.generated){ LG_RAW = d; applyAppLog(d); } else if (LG && LG.live && LG.live.on) renderRuntime(); }
+    const had = !!(LG_RAW && LG_RAW.results);
+    if (!r.ok){ if (LG_RAW){ LG_RAW = null; applyAppLog(null); if (had) showRuntime(); } }
+    else { const d = await r.json(); if (!LG_RAW || d.generated !== LG_RAW.generated){ LG_RAW = d; applyAppLog(d); if (had || d.results) showRuntime(); } else if (LG && LG.live && LG.live.on) renderRuntime(); }
   } catch (e){}
   await checkTrend();
   await checkValues();
@@ -3038,7 +3325,9 @@ function pick(sx, sy){
   }
   return null;
 }
+let touched = false;          // 사람이 지도를 만졌는가
 function bindInput(){
+  for (const ev of ['pointerdown', 'wheel', 'keydown']) addEventListener(ev, () => { touched = true; }, {capture:true, passive:true});
   const ptrs = new Map(); let drag = null, sdrag = null, pinch = null, moved = 0, pinched = false, wheelAt = 0, wheelMouse = false;
   cv.addEventListener('pointerdown', e => {
     cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, {x:e.clientX, y:e.clientY}); anim = null; inertia = null; zoomTarget = null; hideTip();
@@ -3155,6 +3444,8 @@ function bindInput(){
     else if (t.dataset.act === 'ai-stop') cancelAI(true);
     else if (t.dataset.act === 'changes') showChanges();
     else if (t.dataset.act === 'rt-list') showAbnormal();
+    else if (t.dataset.act === 'sv-go') svcGo(+t.dataset.sv);
+    else if (t.dataset.act === 'sv-only') svcOnly(+t.dataset.sv);
     else if (t.dataset.act === 'lg-list') showAppLog();
     else if (t.dataset.act === 'open-src') openSource(+t.dataset.ou, +t.dataset.line || 0, t.dataset.file || '');
     else if (t.dataset.act === 'rt-toggle'){ show.rt = !show.rt; renderRuntime(); invalidate(); }
@@ -3256,6 +3547,7 @@ function bindInput(){
 
 function fitAll(instant){
   const r = {x:WORLD.x0, y:WORLD.y0, w:WORLD.x1-WORLD.x0, h:WORLD.y1-WORLD.y0};
+  if (SVCS.length) return fitRect({x:r.x - FRM, y:r.y, w:r.w + FRM*2, h:r.h}, {pad:1.02, instant, top:innerWidth <= 860 ? 34 : 82, bot:innerWidth <= 860 ? 8 : 42});      // 서비스 이름과 고장 이름표가 들어갈 자리를 위아래로 남긴다
   return fitRect(r, {pad:1.06, instant});
 }
 function resize(){
@@ -3314,9 +3606,10 @@ function load(K){
   applyFindings();
   computeGeo();
   buildIndex(); renderTrace(); renderPending(); renderInspector(); $('#q').value = ''; $('#qclear').hidden = true;
-  resize(); fitAll(true);
+  RT = null; renderServices(); resize(); fitAll(true);
   const nm = UNITS.reduce((a,u) => a+u.m.length, 0);
-  $('#stats').innerHTML = `<b>${SYSL.length}</b> SYSTEMS · <b>${MODS.length.toLocaleString()}</b> MODULES · <b>${UNITS.length.toLocaleString()}</b> UNITS<br><b>${nm.toLocaleString()}</b> METHODS · <b>${EDGES.length.toLocaleString()}</b> EDGES${K > 1 ? ' · 가상 복제 ×' + K : ''}${(META.sources || []).length ? `<br>기준 ${META.sources.map(x => esc(x.name) + (x.commit ? ' ' + esc(x.branch) + '@' + esc(x.commit) + (x.dirty ? '+수정' : '') : '')).join(' · ')} · ${esc(META.analyzed || '')}` : ''}<span id="manline"></span>`;
+  const srcs = (META.sources || []).map(x => x.name + (x.commit ? ' ' + x.branch + '@' + x.commit + (x.dirty ? '+수정' : '') : '')).join(' · ');
+  $('#stats').innerHTML = `<b>${SYSL.length}</b> SYSTEMS · <b>${MODS.length.toLocaleString()}</b> MODULES · <b>${UNITS.length.toLocaleString()}</b> UNITS<br><b>${nm.toLocaleString()}</b> METHODS · <b>${EDGES.length.toLocaleString()}</b> EDGES${K > 1 ? ' · 가상 복제 ×' + K : ''}${(META.sources || []).length ? `<span class="from" title="${esc(srcs)}">기준 ${esc(META.analyzed || '')} · ${esc(srcs)}</span>` : ''}<span id="manline"></span>`;
   renderManifest(); showRuntime(); applyTrend(TREND_RAW); applyChanges(CHG_RAW); renderWalk();
   document.querySelectorAll('#scale button').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.scale === K)));
   if (needPin && UNITS.length) savePositions(true);       // 새로 놓인 시스템의 자리를 기억해 둔다
@@ -3330,17 +3623,17 @@ async function boot(){
   loadLocal(); load(1); bindInput();
   if (API.ok && !UNITS.length) openConfig();
   $('#boot').remove();
-  addEventListener('resize', () => { resize(); });
+  addEventListener('resize', () => { svcSize(); resize(); if (!anim && !touched) fitAll(true); });
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(invalidate);
   requestAnimationFrame(frame);
   addEventListener('hashchange', applyHash); applyHash();
   initAI();
   checkManifest(true); setInterval(() => checkManifest(false), 60000);
-  checkRuntime(); setInterval(checkRuntime, 10000);
+  checkRuntime().then(() => { if (!touched && cam.z <= Z_SYS*1.6) fitAll(true); }); setInterval(checkRuntime, 10000);          // 상태 판이 채워지면 첫 화면을 다시 맞춘다. 이미 움직였으면 그대로 둔다
   checkChanges();
 }
 /* 시험용 손잡이: 주소에 ?debug 를 붙여 열었을 때만 안쪽 상태를 내놓는다 (tests/ui-check.js 가 쓴다) */
-if (/[?&]debug\b/.test(location.search)) window.__T = {cam, API, CFG, AI, ERRS, titleBox, checkRuntime, selectEdge, selectUnit, instRows, handoffText, handoffAll, get state(){ return state; }, get UNITS(){ return UNITS; }, get EDGES(){ return EDGES; }, get SYS(){ return SYS; }, get SYSL(){ return SYSL; }, get META(){ return META; }, get POS(){ return POS; }, get RT(){ return RT; }, get TREND(){ return TREND; }, showTrend, trendPick, get CHG(){ return CHG; }, chgOf, checkChanges, get VALS(){ return VALS; }, checkValues, unitCard, get focus(){ return focus; }};
+if (/[?&]debug\b/.test(location.search)) window.__T = {cam, API, CFG, AI, ERRS, titleBox, checkRuntime, selectEdge, selectUnit, instRows, handoffText, handoffAll, get state(){ return state; }, get UNITS(){ return UNITS; }, get EDGES(){ return EDGES; }, get SYS(){ return SYS; }, get SYSL(){ return SYSL; }, get META(){ return META; }, get POS(){ return POS; }, get RT(){ return RT; }, get TREND(){ return TREND; }, showTrend, trendPick, get CHG(){ return CHG; }, chgOf, checkChanges, get VALS(){ return VALS; }, checkValues, unitCard, get focus(){ return focus; }, get SV(){ return SV; }, get SVCS(){ return SVCS; }, get labels(){ return lastLabels; }, get names(){ return nameBoxes; }, svcFrame, svcGo, svcOnly, fitAll, get drawMs(){ return drawMs; }, get loadMs(){ return loadMs; }};
 boot().catch(err => { $('#boot').textContent = '데이터를 불러오지 못했습니다: ' + err.message; noteError(err.name || 'BootError', err.message, err.stack, 'boot'); });
 })();
 </script>
