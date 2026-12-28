@@ -280,7 +280,7 @@ setTimeout(() => { console.log(out.join('\n')); console.log('시간 초과'); do
   ok('보낸 시스템의 선에만 흐른다 (같은 API 를 부르는 다른 시스템의 선은 비어 있다)', flows.some(f => /^mobile:[1-9]/.test(f)) && flows.filter(f => f.startsWith('web:')).length > 0 && flows.filter(f => f.startsWith('web:')).every(f => f === 'web:0'), flows.join(' '));
   await tap('#rtbox [data-act="rt-steps"]'); await sleep(500);
   const capText = await text('#trace');
-  ok('동작 따라가기: 요청이 순서대로 놓이고, 지도에 없는 요청과 뺀 주소도 보인다', await ev(`document.querySelectorAll('#trace .step[data-cap]').length`) === 7 && capText.includes('지도에 없는 요청') && capText.includes('GET /api/coupons')
+  ok('동작 따라가기: 요청이 순서대로 놓이고, 지도에 없는 요청과 뺀 주소도 보인다', await ev(`document.querySelectorAll('#trace .step[data-cap]').length`) === 7 && capText.includes('지도에 없는 요청') && capText.includes('GET /api/*') && !capText.includes('coupons')
      && capText.includes('metrics.vendor.example') && capText.includes('응답 없음') && !capText.includes('capture-secret'), capText.slice(0, 400));
   ok('단계를 고르기 전에는 기록에 나온 곳 전부를 강조한다', await ev(`!!__T.focus && !__T.focus.cap && __T.focus.units.size >= 2 && [...__T.focus.edges].every(i => __T.UNITS[__T.EDGES[i].s].sys === 'mobile')`));
   await tap('#trace .step[data-cap="3"]'); await sleep(900);
