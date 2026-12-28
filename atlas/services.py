@@ -73,6 +73,17 @@ def read(cfg):
     return out
 
 
+def near(rows, ids, path):
+    """지도에 없는 경로가 그 시스템들(ids)에 닿았다면 어느 서비스의 것일 수 있는가: 서비스 id 의 목록. rows 는 read 의 결과다.
+    설정의 paths 에 맞으면 그 서비스, 아니면 그 시스템을 통째로 적은 서비스들, 그것도 없으면 그 시스템을 적은 서비스들."""
+    out = []
+    for sid in ids:
+        mine = [(s['id'], p) for s in rows for p in s['parts'] if p['id'] == sid]
+        hit = [i for i, p in mine if p.get('paths') and path_match(path, p['paths'])] or [i for i, p in mine if not (p.get('paths') or p.get('modules'))] or [i for i, p in mine]
+        out += [i for i in hit if i not in out]
+    return out
+
+
 def resolve(cfg, units, known):
     """분석 결과에 맞춰 푼다: (화면에 줄 목록, 알릴 말들).
     own 은 일부만 적은 시스템에서 이 서비스의 것인 자리다: [유닛, 메서드 번호…]. 메서드가 없으면 그 유닛 전체다."""
