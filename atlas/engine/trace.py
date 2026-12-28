@@ -1919,15 +1919,20 @@ _TR_BIND = re.compile(r'\b(?:const|let|var)\s+(?:([\w$]+)|\{([^{}]*)\}|\[([^\[\]
 
 
 # 이름만 화면 이동 같은 호출. 화면 이동이라고 확인된 것(화면 이동 라이브러리의 훅 · 타입)이 아닌데 통신으로 보이면 잇지는 않고 자리를 알린다
-_TR_NAV_BARE = re.compile(r'(?i)^[_$]*(?:app|web|root|main|nav)?_?(?:router|history|navigation|navigator|nav|navcontroller|navigationcontroller|navigationref|coordinator|arouter\w*|context|location|window)$')
+_TR_NAV_BARE = re.compile(r'(?i)^[_$]*(?:app|web|root|main|nav)?_?(?:router|history|navigation|navigator|nav|navctrl|navcontroller|navigationcontroller|navigationref|coordinator|arouter\w*|context|location|window)$')
 _TR_API_PATH = re.compile(r'(?i)^(?:https?://[^/]+)?/(?:[\w\-]+/)?(?:api|apis|openapi|rest|rpc|graphql|v\d+)(?:/|$)')
+_TR_NAV_STD = re.compile(r'^use(?:Navigate|Navigation|Router|History|Location|LinkTo)$')      # 화면 이동 라이브러리들이 함께 쓰는 훅 이름. 감싸서 다시 내보낸 것(@/i18n/routing)도 화면 이동이다
+tr_nav_sure = set()      # (파일, 여는 괄호 자리): 화면 이동 라이브러리에서 온 것으로 확인된 호출
 tr_nav_guess = {}        # (파일, 여는 괄호 자리) → [부른 꼴, 이름이 통신 같은가, 모르는 패키지에서 온 것인가, 경로들]
 tr_nav_from = {}         # (파일, 호출이 시작하는 자리) → tr_nav_guess 의 열쇠
 
 
 def tr_nav_doubt(rel, open_, chain, foreign, paths, src=''):
     """화면 이동으로 본 호출 가운데 이름만 보고 그렇게 본 것을 적어 둔다. src: 훅에서 받은 이름이면 그 훅."""
-    recv = chain.split('.')[-2] if '.' in chain else ''
+    way = [x for x in chain.split('.')[:-1] if x != 'current']          # navigationRef.current.navigate
+    recv = way[-1] if way else ''
+    if (rel, open_) in tr_nav_sure or (_TR_NAV_STD.match(src) if src else not recv or _TR_NAV_BARE.match(recv)):
+        return                                            # 화면 이동 그 자체의 이름이다(this.$router · 넘겨받은 router · useRouter 로 받은 것). 경로가 /api 로 시작하는 화면도 있다
     asks = any(x and not _TR_NAV_BARE.match(x) and _TR_ASKS.search(x) for x in (recv, src))
     g = tr_nav_guess.setdefault((rel, open_), [chain, False, False, []])
     g[1], g[2] = g[1] or asks, g[2] or foreign or bool(recv) and not _TR_NAV_BARE.match(recv)
@@ -2103,6 +2108,7 @@ def tr_run():
                     if R.get('kind') == 'nav':
                         if '' in bound or typed:
                             tr_nav_guess.pop((rel, open_), None)      # 화면 이동이 맞다
+                            tr_nav_sure.add((rel, open_))
                         else:
                             tr_nav_from[(rel, m.start())] = (rel, open_)
                             tr_nav_doubt(rel, open_, chain, any(w.startswith('?') for w in bound), [tr_text(v) for v in vals if tr_open_param(v) is None], bound[0].lstrip('?') if bound else '')

@@ -519,6 +519,15 @@ export function nine() { return fetch('/api/tea/save', { method: 'POST' }); }
             check(f'화면 이동 같은 통신({a}): 모르는 패키지의 훅이고 경로가 API 와 같으면 확인하라고 알린다', {(e['line'], e['path']) for e in m.diag[a]['screen_ex']} == {(7, '/shelf/list')}, m.diag[a]['screen_ex'])
             check(f'화면 이동 같은 통신({a}): 억지로 잇지 않고, 진짜 요청만 잇는다', {x[1] for x in m.http.get((a, 'srv'), ())} == {'nine'}, m.http.get((a, 'srv')))
         check('화면 이동 같은 통신: Kotlin 도 알리고, NavController 는 알리지 않는다', [(e['line'], e['why']) for e in m.diag['app']['unread_ex']] == [(3, 'nav')] and not m.diag['app']['screens'], m.diag['app'])
+        quiet = {'this.$router': "export default { methods: { go(){ this.$router.push('/api/docs/view'); } } }", 'expo-router': "import { router } from 'expo-router';\nexport const f = () => router.push('/api/docs/view');",
+                 'expo-router 를 다른 이름으로': "import { router as r } from 'expo-router';\nexport const f = () => r.push('/api/docs/view');", '넘겨받은 router': "export function A({ router }: any){ return () => router.push('/api/docs/view'); }",
+                 'props.history': "export function A(props: any){ return () => props.history.push('/api/docs/view'); }", '감싼 useRouter': "import { useRouter } from '@/i18n/routing';\nexport function A(){ const router = useRouter(); return () => router.push('/v2/pricing'); }",
+                 '감싼 useRouter 의 push': "import { useRouter } from '@/i18n/routing';\nexport function A(){ const { push } = useRouter(); return () => push('/api/docs/view'); }", 'navigationRef.current': "export const f = () => navigationRef.current?.navigate('/api/docs/view');"}
+        loud = {'모르는 훅을 router 로 받음': "import { useCupRouter } from 'cup-kit';\nexport function A(){ const router = useCupRouter(); return () => router.push('/api/tea/save'); }", 'navigationApi': "import { navigationApi } from './n';\nexport const f = () => navigationApi.push('/api/tea/save');"}
+        names = list(quiet) + list(loud)
+        q = Map(os.path.join(tmp, 'q'), dict({'srv/src/TeaController.java': spring('TeaController', 'POST /api/tea/save')}, **{f'w{i}/src/a.tsx': {**quiet, **loud}[n] + '\n' for i, n in enumerate(names)}), [('srv', 'java', 'src')] + [(f'w{i}', 'ts', 'src') for i in range(len(names))])
+        said = {n for i, n in enumerate(names) if q.diag[f'w{i}'].get('unread_ex') or q.diag[f'w{i}'].get('screen_ex')}
+        check('화면 이동: 라우터 그 자체의 이름이면 경로가 /api 로 시작해도 알리지 않고, 이름만 비슷한 통신은 계속 알린다', said == set(loud), said)
         check('화면 이동 같은 통신: 터미널에도 자리와 까닭이 나온다', 'a.ts:5 navigationApi.push(…) · 이름은 화면 이동 같은데' in m.out, m.out[-2000:])
 
 
