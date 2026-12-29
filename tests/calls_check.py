@@ -2,7 +2,7 @@
 """연결 정확도 시험: 이어져야 하는 것은 이어지고, 근거가 없는 것은 이어지지 않는지 본다.
 
   python3 tests/calls_check.py              # 묶음들을 나눠 동시에 돌린다
-  python3 tests/calls_check.py nav wrap     # 고른 묶음만 (nav wrap alts doubt grow host logs impl proc samedb)
+  python3 tests/calls_check.py nav wrap     # 고른 묶음만 (nav wrap alts doubt grow host logs impl proc samedb table navapi)
 
 이름은 모두 지어낸 것이다(찻집 · 책방 · 화분 가게). 임시 폴더에 여러 언어의 작은 앱과 서버를 만들고, 실제 명령(sync · ingest)을 돌려 결과 파일을 본다.
 """
@@ -446,6 +446,10 @@ def grow():
             files = {'web/src/a.ts': 'export async function all(b) {\n' + ''.join(f"  let u{i} = '/pot/r{i}'; if (b) u{i} = '/pot/s{i}'; await fetch(u{i}, {{ method: 'POST', body: b }});\n" for i in range(n)) + '}\n'}
         elif kind == 'miss':                          # 주소를 읽지 못하는 함수가 몰린 꼴
             files = {'web/src/a.ts': ''.join(f'export function f{i}(o) {{ return axios({{ ...o }}); }}\nexport function g{i}() {{ return api.get(u{i}); }}\n' for i in range(n))}
+        elif kind in ('table', 'default'):            # 주소를 한 객체에 모으고 요청마다 그 이름을 쓰는 꼴
+            head = 'export const P = {\n' if kind == 'table' else 'export default {\n'
+            files = {'web/src/paths.ts': head + ''.join(f"  k{i}: '/pot/t{i}',\n" for i in range(n)) + '};\n',
+                     'web/src/a.ts': ("import { P } from './paths';\n" if kind == 'table' else "import P from './paths';\n") + ''.join(f'export function f{i}() {{ return fetch(P.k{i}); }}\n' for i in range(n))}
         else:                                         # 같은 이름의 함수가 파일마다 있는 꼴
             files = {f'web/src/p{i}.ts': f"const get = (u: string) => fetch(BASE + u);\nexport async function load() {{ return get('/pot/r{i}'); }}\nexport async function save(b) {{ const x = await load(); return fetch('/pot/w{i}', {{ method: 'POST', body: b }}); }}\n" for i in range(n)}
         with tempfile.TemporaryDirectory() as tmp:
@@ -464,6 +468,67 @@ def grow():
     check('분석 시간: 같은 이름의 함수가 파일마다 있어도 제곱으로 늘지 않는다', *ratio('files', 100))
     check('분석 시간: 한 함수에 변수와 요청이 몰려 있어도 제곱으로 늘지 않는다', *ratio('fn', 400))
     check('분석 시간: 주소를 읽지 못하는 함수가 많아도 제곱으로 늘지 않는다', *ratio('miss', 400))
+    check('분석 시간: 주소를 한 객체에 모은 큰 표도 제곱으로 늘지 않는다', *ratio('table', 400))
+    check('분석 시간: export default 로 내보낸 큰 표도 제곱으로 늘지 않는다', *ratio('default', 400))
+
+
+def table():
+    print('주소표: 한 객체에 모은 주소를 꼴마다 그대로 읽는다')
+    n = 60
+    rows = ''.join(f"  k{i}: '/pot/t{i}',\n" for i in range(n))
+    with tempfile.TemporaryDirectory() as tmp:
+        m = Map(tmp, {
+            'srv/src/PotController.java': spring('PotController', *[f'GET /pot/t{i}' for i in range(n)]),
+            'one/src/paths.ts': f'export const P = {{\n{rows}}};\n',
+            'one/src/a.ts': "import { P } from './paths';\n" + ''.join(f'export function f{i}() {{ return fetch(P.k{i}); }}\n' for i in range(n)) + 'export function none() { return fetch(P.missing); }\n',
+            'dflt/src/paths.ts': f'export default {{\n{rows}}};\n',
+            'dflt/src/a.ts': "import P from './paths';\n" + ''.join(f'export function f{i}() {{ return fetch(P.k{i}); }}\n' for i in range(n)),
+            'deep/src/a.ts': f'const P = {{ tea: {{\n{rows}}}, cup: {{ k0: "/pot/t1" }} }} as const;\n' + ''.join(f'export function f{i}() {{ return fetch(P.tea.k{i}); }}\n' for i in range(n)) + 'export function c() { return fetch(P.cup.k0); }\n',
+        }, [('srv', 'java', 'src'), ('one', 'ts', 'src'), ('dflt', 'ts', 'src'), ('deep', 'ts', 'src')])
+        want = {(f'f{i}', f'GET /pot/t{i}') for i in range(n)}
+        got = lambda a: {(x[1], x[2]) for x in m.http.get((a, 'srv'), ())}
+        check('주소표: 이름으로 가져온 표의 주소가 저마다 제 API 로 이어지고, 없는 이름은 읽지 못했다고 남는다', got('one') == want and m.diag['one']['unread_calls'] == 1, (len(got('one')), m.diag['one']))
+        check('주소표: export default 로 내보낸 표도 같다', got('dflt') == want, len(got('dflt')))
+        check('주소표: 겹친 표는 가지마다 다른 값이다', got('deep') == want | {('c', 'GET /pot/t1')}, len(got('deep')))
+
+
+def navapi():
+    print('이름만 화면 이동 같은 통신 호출: 억지로 잇지 않고 위치와 함께 알린다')
+    with tempfile.TemporaryDirectory() as tmp:
+        web = '''import { navigationApi } from './net';
+import { useCupRouter } from '@teahouse/kit';
+import { useRouter } from 'next/navigation';
+import { useNavigate } from 'react-router-dom';
+export function one() { return navigationApi.push('/api/tea/save', { a: 1 }); }
+export function two() { const h = useCupRouter(); return h.push('/api/cup/put', { b: 1 }); }
+export function three() { const h = useCupRouter(); return h.push('/shelf/list'); }
+export function four() { const h = useCupRouter(); return h.push('/my/page'); }
+export function five() { const r = useRouter(); r.push('/shelf/list'); r.push('/api/docs'); }
+export function six() { const go = useNavigate(); go('/shelf/list'); }
+export function seven() { router.push('/shelf/list'); history.replace('/my/page'); }
+export function send(p) { const h = useCupRouter(); return h.push(p); }
+export function eight() { return send('/api/cup/more'); }
+export function nine() { return fetch('/api/tea/save', { method: 'POST' }); }
+'''
+        m = Map(tmp, {'srv/src/TeaController.java': spring('TeaController', 'POST /api/tea/save', 'POST /api/cup/put', 'GET /shelf/list'), 'web/src/a.ts': web, 'net/src/a.ts': web,
+                      'app/src/K.kt': 'package k\nclass K(private val navigationApi: NavigationApi, private val navController: NavController) {\n    fun a() { navigationApi.push("/api/tea/save") }\n    fun b() { navController.navigate("/shelf/list") }\n}\n'},
+                [('srv', 'java', 'src'), ('web', 'ts', 'src'), ('net', 'ts', 'src', NET), ('app', 'kotlin', 'src')])
+        for a in ('web', 'net'):
+            seen = {(e['line'], e['call'], e['why']) for e in m.diag[a]['unread_ex']}
+            check(f'화면 이동 같은 통신({a}): 이름이나 경로가 통신 같으면 파일과 줄로 알린다', {(5, 'navigationApi.push', 'nav'), (6, 'h.push', 'nav'), (13, 'send', 'nav')} == seen, seen)
+            check(f'화면 이동 같은 통신({a}): 모르는 패키지의 훅이고 경로가 API 와 같으면 확인하라고 알린다', {(e['line'], e['path']) for e in m.diag[a]['screen_ex']} == {(7, '/shelf/list')}, m.diag[a]['screen_ex'])
+            check(f'화면 이동 같은 통신({a}): 억지로 잇지 않고, 진짜 요청만 잇는다', {x[1] for x in m.http.get((a, 'srv'), ())} == {'nine'}, m.http.get((a, 'srv')))
+        check('화면 이동 같은 통신: Kotlin 도 알리고, NavController 는 알리지 않는다', [(e['line'], e['why']) for e in m.diag['app']['unread_ex']] == [(3, 'nav')] and not m.diag['app']['screens'], m.diag['app'])
+        quiet = {'this.$router': "export default { methods: { go(){ this.$router.push('/api/docs/view'); } } }", 'expo-router': "import { router } from 'expo-router';\nexport const f = () => router.push('/api/docs/view');",
+                 'expo-router 를 다른 이름으로': "import { router as r } from 'expo-router';\nexport const f = () => r.push('/api/docs/view');", '넘겨받은 router': "export function A({ router }: any){ return () => router.push('/api/docs/view'); }",
+                 'props.history': "export function A(props: any){ return () => props.history.push('/api/docs/view'); }", '감싼 useRouter': "import { useRouter } from '@/i18n/routing';\nexport function A(){ const router = useRouter(); return () => router.push('/v2/pricing'); }",
+                 '감싼 useRouter 의 push': "import { useRouter } from '@/i18n/routing';\nexport function A(){ const { push } = useRouter(); return () => push('/api/docs/view'); }", 'navigationRef.current': "export const f = () => navigationRef.current?.navigate('/api/docs/view');"}
+        loud = {'모르는 훅을 router 로 받음': "import { useCupRouter } from 'cup-kit';\nexport function A(){ const router = useCupRouter(); return () => router.push('/api/tea/save'); }", 'navigationApi': "import { navigationApi } from './n';\nexport const f = () => navigationApi.push('/api/tea/save');"}
+        names = list(quiet) + list(loud)
+        q = Map(os.path.join(tmp, 'q'), dict({'srv/src/TeaController.java': spring('TeaController', 'POST /api/tea/save')}, **{f'w{i}/src/a.tsx': {**quiet, **loud}[n] + '\n' for i, n in enumerate(names)}), [('srv', 'java', 'src')] + [(f'w{i}', 'ts', 'src') for i in range(len(names))])
+        said = {n for i, n in enumerate(names) if q.diag[f'w{i}'].get('unread_ex') or q.diag[f'w{i}'].get('screen_ex')}
+        check('화면 이동: 라우터 그 자체의 이름이면 경로가 /api 로 시작해도 알리지 않고, 이름만 비슷한 통신은 계속 알린다', said == set(loud), said)
+        check('화면 이동 같은 통신: 터미널에도 자리와 까닭이 나온다', 'a.ts:5 navigationApi.push(…) · 이름은 화면 이동 같은데' in m.out, m.out[-2000:])
 
 
 def host():
@@ -785,7 +850,7 @@ def samedb():
         check('같은 테이블: 판정 개수가 요약에 나온다', m.summary['same_tables'] == dict(same=0, other=1, unknown=2) and '다른 DB 라 잇지 않음 1' in m.out, m.summary['same_tables'])
 
 
-GROUPS = dict(nav=nav, wrap=wrap, alts=alts, doubt=doubt, grow=grow, host=host, logs=logs, impl=impl, proc=proc, samedb=samedb)
+GROUPS = dict(nav=nav, wrap=wrap, alts=alts, doubt=doubt, grow=grow, host=host, logs=logs, impl=impl, proc=proc, samedb=samedb, table=table, navapi=navapi)
 
 if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == '--one':

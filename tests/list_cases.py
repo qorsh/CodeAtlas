@@ -20,14 +20,18 @@ FILES = {
     'link': ('tests/link_check.py', '분석 · 실측 (명령줄)', re.compile(r"\s*print\('([^'%]+)'\)\s*$"), re.compile(r"\bcheck\(\s*f?(['\"])((?:\\.|(?!\1).)*)\1")),
     'calls': ('tests/calls_check.py', '연결 정확도 (지어낸 프로젝트)', re.compile(r"\s*print\('([^'%]+)'\)\s*$"), re.compile(r"\bcheck\(\s*f?(['\"])((?:\\.|(?!\1).)*)\1")),
     'screens': ('tests/screens_check.py', '화면과 코드 잇기 · 가리기 (지어낸 앱)', re.compile(r"\s*print\('([^'%]+)'\)\s*$"), re.compile(r"\bcheck\(\s*f?(['\"])((?:\\.|(?!\1).)*)\1")),
+    'services': ('tests/services_check.py', '서비스 묶음 · 결과 코드 (지어낸 서비스)', re.compile(r"\s*print\('([^'%]+)'\)\s*$"), re.compile(r"\bcheck\(\s*f?(['\"])((?:\\.|(?!\1).)*)\1")),
     'server': ('tests/server_check.py', '로컬 서버 (설정용 주소)', re.compile(r"\s*print\('([^'%]+)'\)\s*$"), re.compile(r"\bcheck\(\s*f?(['\"])((?:\\.|(?!\1).)*)\1")),
     'leak': ('tests/leak_check_test.py', '반출 검사 (임시 git 저장소)', re.compile(r"\s*print\('([^'%]+)'\)\s*$"), re.compile(r"\bcheck\(\s*f?(['\"])((?:\\.|(?!\1).)*)\1")),
     'ui': ('tests/ui-check.js', '화면 (실제 Chrome 에 마우스 입력)', re.compile(r"\s*// (\d+[a-z]?\)\s*.+)$"), re.compile(r"\bok\(\s*(['\"`])((?:\\.|(?!\1).)*)\1")),
+    'svcui': ('tests/services-ui.js', '서비스 상태 (실제 Chrome 의 첫 화면)', re.compile(r"\s*// (\d+[a-z]?\)\s*.+)$"), re.compile(r"\bok\(\s*(['\"`])((?:\\.|(?!\1).)*)\1")),
 }
 
 # 기능 → 그 기능을 보는 묶음들 (시험 파일 열쇠, 묶음 제목의 앞부분). 새 묶음을 만들면 여기에 적는다.
 FEATURES = [
-    ('연결 정확도: 화면 이동과 호출 가르기 · 감싼 호출 · 갈래 · 함께 쓰는 주소 · 앞 경로 · 구현 클래스 · 프로시저 · 어느 DB 인지', [('calls', '화면 이동:'), ('calls', '감싼 호출:'), ('calls', '갈래:'), ('calls', '화면인지 요청인지:'), ('calls', '분석 시간:'), ('calls', '같은 주소:'), ('calls', '접속 로그:'), ('calls', '인터페이스:'), ('calls', '저장 프로시저:'), ('calls', '같은 테이블:')]),
+    ('서비스 상태: 어느 서비스의 어느 API 가 고장인지 첫 화면에서', [('services', '서비스 묶음:'), ('services', '지도의 API 와 맞추지 못한'), ('services', '실시간의 원본'), ('svcui', '1) '), ('svcui', '1b) '), ('svcui', '2) '), ('svcui', '4) '), ('svcui', '5) '), ('svcui', '6) '), ('svcui', '7) ')]),
+    ('200 안의 실패: 결과 코드로 가르기', [('services', '200 안의 실패:'), ('services', '앱 로그의 결과 코드:'), ('services', '결과 코드 칸에 든'), ('services', '결과 코드를 읽는 자리'), ('services', '앱 로그의 요청 번호'), ('svcui', '3) '), ('svcui', '3b) ')]),
+    ('연결 정확도: 화면 이동과 호출 가르기 · 감싼 호출 · 갈래 · 함께 쓰는 주소 · 앞 경로 · 구현 클래스 · 프로시저 · 어느 DB 인지', [('calls', '화면 이동:'), ('calls', '주소표:'), ('calls', '이름만 화면 이동'), ('calls', '감싼 호출:'), ('calls', '갈래:'), ('calls', '화면인지 요청인지:'), ('calls', '분석 시간:'), ('calls', '같은 주소:'), ('calls', '접속 로그:'), ('calls', '인터페이스:'), ('calls', '저장 프로시저:'), ('calls', '같은 테이블:')]),
     ('호출과 API 잇기: 여러 제품을 한 지도에', [('link', '1) '), ('link', '3) '), ('link', '5) '), ('link', '7) '), ('link', '9) '), ('link', '더해 이은 경로'), ('link', 'Objective-C:'), ('link', '접두어 동점:'), ('ui', '5) ')]),
     ('데이터 흐름: 서버 코드에서 DB 테이블 · 컬럼까지, 보내는 값과 400 가능', [('link', '데이터 흐름:'), ('link', '데이터 흐름 · ')]),
     ('메서드 간 호출 · 화면 파일의 동작 연결 · 민감값 가리기', [('link', 'Objective-C 메서드 간 호출'), ('link', 'Objective-C 호출: 잘못 잇지'), ('link', '민감값 가리기: 내보내는'), ('link', '민감값 가리기 규칙'), ('ui', '7o) ')]),

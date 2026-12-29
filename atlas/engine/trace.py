@@ -33,10 +33,10 @@ _TRL = lambda lang: 'ts' if lang == 'js' else lang
 
 class TrDoc:
     """식을 푸는 글 하나: 파일 전체, 또는 템플릿 안의 식 조각."""
-    __slots__ = ('live', 'code', 'strs')
+    __slots__ = ('live', 'code', 'strs', 'memo')
 
     def __init__(self, live, code, strs):
-        self.live, self.code, self.strs = live, code, strs
+        self.live, self.code, self.strs, self.memo = live, code, strs, {}
 
 
 class TrCtx:
@@ -61,6 +61,18 @@ def tr_doc(rel):
 
 
 # ── 글자 도구 ──
+def tr_once(fn):
+    """같은 글의 같은 범위를 두 번 훑지 않게 답을 글에 적어 둔다. 주소 수천 개를 담은 객체를 부르는 자리마다 처음부터 다시 읽으면 시간이 제곱으로 는다.
+    돌려준 것은 여럿이 함께 쓰므로 고치지 않는다."""
+    def look(d, *key):
+        key = (fn, *key)
+        if key not in d.memo:
+            d.memo[key] = fn(d, *key[1:])
+        return d.memo[key]
+    look.__doc__ = fn.__doc__
+    return look
+
+
 def tr_trim(d, a, b):
     while a < b and d.live[a].isspace():
         a += 1
@@ -100,6 +112,7 @@ def tr_split(d, a, b, sep=','):
 _TR_CONT = re.compile(r'\s*(?:\.(?!\.)|\?\.|\?:|\?\?|&&|\|\||\+(?!\+)|\?|:|=(?!=)|else\b)')
 
 
+@tr_once
 def tr_expr_end(d, i, lang):
     """i 에서 시작하는 식의 끝. ; · , · 닫는 괄호, 그리고 줄로 문장을 끝내는 언어에서는 이어지지 않는 줄바꿈."""
     code, live, depth, n = d.code, d.live, 0, len(d.code)
@@ -378,12 +391,18 @@ def tr_imports(rel):
     return out
 
 
+@tr_once
+def tr_default_name(d):
+    """export default 가 내보내는 것의 이름. 이름이 없으면 'default'."""
+    m = re.search(r'\bexport\s+default\s+(?:async\s+)?(?:function\s*\*?\s*|class\s+)?([\w$]+)\s*(?=[;\n(<{]|$)', d.code)
+    return m.group(1) if m and m.group(1) not in ('function', 'class', 'async', 'new') else 'default'
+
+
 def tr_exported(rel, name, depth=0):
     """그 파일이 name 으로 내보내는 것이 실제로 적힌 (파일, 이름). 다른 파일의 것을 되내보내면 따라간다."""
     fi = file_info[rel]
     if name == 'default':
-        m = re.search(r'\bexport\s+default\s+(?:async\s+)?(?:function\s*\*?\s*|class\s+)?([\w$]+)\s*(?=[;\n(<{]|$)', fi['code'])
-        return (rel, m.group(1)) if m and m.group(1) not in ('function', 'class', 'async', 'new') else (rel, 'default')
+        return rel, tr_default_name(tr_doc(rel))
     if name in tr_consts(rel) or tr_named(rel, name) or tr_declares(rel, name) & {'class', 'enum', 'namespace'}:
         return rel, name
     if name in tr_imports(rel) and depth < 4:
@@ -577,6 +596,13 @@ def tr_name(name, ctx):
     return []
 
 
+@tr_once
+def tr_default_at(d):
+    """export default 뒤의 식이 시작하는 자리. 없으면 -1."""
+    m = re.search(r'\bexport\s+default\s+', d.code)
+    return m.end() if m else -1
+
+
 def tr_top(hit, ctx):
     """(파일, 이름)의 맨 위 선언."""
     rel, name = hit
@@ -584,8 +610,8 @@ def tr_top(hit, ctx):
     if rows:
         return [('expr', tr_doc(rel), rows[0][1], rows[0][2], ctx.at(rel, rows[0][1]))]
     if name == 'default':
-        m = re.search(r'\bexport\s+default\s+', file_info[rel]['code'])
-        return [('expr', tr_doc(rel), m.end(), tr_expr_end(tr_doc(rel), m.end(), 'ts'), ctx.at(rel, m.end()))] if m else []
+        at = tr_default_at(tr_doc(rel))
+        return [('expr', tr_doc(rel), at, tr_expr_end(tr_doc(rel), at, 'ts'), ctx.at(rel, at))] if at >= 0 else []
     return [('type', rel, name)]
 
 
@@ -650,6 +676,13 @@ def tr_locals(name, f, ctx, d, code, lang):
     return out
 
 
+@tr_once
+def tr_braced(d, a, b):
+    """a..b 가 통째로 객체 리터럴 하나인가."""
+    return d.code[a:a + 1] == '{' and tr_close(d.code, a, b) == b - 1
+
+
+@tr_once
 def tr_props(d, a, b):
     """객체 리터럴 a..b → ({키: (a, b)}, [펼친 것 …x 의 범위])."""
     props, spreads = {}, []
@@ -672,6 +705,7 @@ def tr_props(d, a, b):
 _TR_AS = re.compile(r'\s+(?:as[?!]?|satisfies)\s+[\w$.<>\[\], |\'"?]+$')
 
 
+@tr_once
 def tr_shell(d, a, b):
     """식을 감싼 것을 벗긴다: 괄호, as const, Object.freeze(…), 뒤의 !, await · try."""
     for _ in range(6):
@@ -718,7 +752,7 @@ def tr_member(rows, key, ctx):
         elif r[0] in ('expr', 'field'):
             _, d, a, b, c = r
             a, b = tr_shell(d, a, b)
-            if d.code[a:a + 1] == '{' and tr_close(d.code, a, b) == b - 1:
+            if tr_braced(d, a, b):
                 props, spreads = tr_props(d, a, b)
                 if key in props:
                     out.append(('expr', d, *props[key], c))
@@ -853,7 +887,10 @@ def tr_index(rows, d, a, b, ctx):
         if r[0] in ('expr', 'field'):
             x, y = tr_shell(r[1], r[2], r[3])
             if r[1].code[x:x + 1] == '{':
-                out += [('expr', r[1], *v, r[4]) for v in tr_props(r[1], x, y)[0].values()]
+                props = tr_props(r[1], x, y)[0]
+                if len(props) > TR_TABLE:             # 어차피 버릴 것을 부를 때마다 다 꺼내지 않는다
+                    return [('unk',)]
+                out += [('expr', r[1], *v, r[4]) for v in props.values()]
         elif r[0] == 'param':
             out.append(('unk',))
     return out if len(out) <= TR_TABLE else [('unk',)]          # 환경마다 다른 주소를 담은 표가 아니라 목록이다. 앞의 몇 개만 고르지 않는다
@@ -1698,6 +1735,9 @@ def tr_settle(rel, pos, vals, method, rid, kind, call, used, step, quiet, origin
     sure = lambda why: 'maybe' if quiet else why      # 흔한 이름(api.get)이라 요청인지 확실하지 않은 자리도 빠뜨리지 않고, 확실하지 않다고 적는다
     if kind == 'nav':
         tr_nav_lits.update(used)
+        g = tr_nav_guess.get(tr_nav_from.get(origin)) if step else None
+        if g:                                         # 감싼 함수를 부른 자리: 근거는 감싼 함수 안의 호출과 같다
+            tr_nav_guess.setdefault((rel, file_info[rel]['code'].find('(', pos)), [call, g[1], g[2], []])[3].extend(tr_text(v) for v in done)
         tr_nav_spans.append((rel, pos, tr_close(file_info[rel]['code'], file_info[rel]['code'].find('(', pos))))
     elif done:
         read, miss = tr_emit(rel, pos, done, tr_verbs(method), rid, used)
@@ -1878,8 +1918,44 @@ _TR_NAV_TYPES = {'Router', 'NavigateFunction', 'NavController', 'NavHostControll
 _TR_BIND = re.compile(r'\b(?:const|let|var)\s+(?:([\w$]+)|\{([^{}]*)\}|\[([^\[\]]*)\])\s*(?::[^=;\n]+)?=\s*(?:await\s+)?([\w$.]+)\s*(?:<[^()]*?>)?\s*(\(|;|\n|$)')
 
 
+# 이름만 화면 이동 같은 호출. 화면 이동이라고 확인된 것(화면 이동 라이브러리의 훅 · 타입)이 아닌데 통신으로 보이면 잇지는 않고 자리를 알린다
+_TR_NAV_BARE = re.compile(r'(?i)^[_$]*(?:app|web|root|main|nav)?_?(?:router|history|navigation|navigator|nav|navctrl|navcontroller|navigationcontroller|navigationref|coordinator|arouter\w*|context|location|window)$')
+_TR_API_PATH = re.compile(r'(?i)^(?:https?://[^/]+)?/(?:[\w\-]+/)?(?:api|apis|openapi|rest|rpc|graphql|v\d+)(?:/|$)')
+_TR_NAV_STD = re.compile(r'^use(?:Navigate|Navigation|Router|History|Location|LinkTo)$')      # 화면 이동 라이브러리들이 함께 쓰는 훅 이름. 감싸서 다시 내보낸 것(@/i18n/routing)도 화면 이동이다
+tr_nav_sure = set()      # (파일, 여는 괄호 자리): 화면 이동 라이브러리에서 온 것으로 확인된 호출
+tr_nav_guess = {}        # (파일, 여는 괄호 자리) → [부른 꼴, 이름이 통신 같은가, 모르는 패키지에서 온 것인가, 경로들]
+tr_nav_from = {}         # (파일, 호출이 시작하는 자리) → tr_nav_guess 의 열쇠
+
+
+def tr_nav_doubt(rel, open_, chain, foreign, paths, src=''):
+    """화면 이동으로 본 호출 가운데 이름만 보고 그렇게 본 것을 적어 둔다. src: 훅에서 받은 이름이면 그 훅."""
+    way = [x for x in chain.split('.')[:-1] if x != 'current']          # navigationRef.current.navigate
+    recv = way[-1] if way else ''
+    if (rel, open_) in tr_nav_sure or (_TR_NAV_STD.match(src) if src else not recv or _TR_NAV_BARE.match(recv)):
+        return                                            # 화면 이동 그 자체의 이름이다(this.$router · 넘겨받은 router · useRouter 로 받은 것). 경로가 /api 로 시작하는 화면도 있다
+    asks = any(x and not _TR_NAV_BARE.match(x) and _TR_ASKS.search(x) for x in (recv, src))
+    g = tr_nav_guess.setdefault((rel, open_), [chain, False, False, []])
+    g[1], g[2] = g[1] or asks, g[2] or foreign or bool(recv) and not _TR_NAV_BARE.match(recv)
+    g[3] += [p for p in paths if p not in g[3]]
+
+
+def tr_note_nav():
+    """적어 둔 것을 알린다. 경로나 이름이 통신 같으면 읽지 못한 호출로, 모르는 것이면 API 와도 맞을 때만 알리도록 연결 단계에 넘긴다."""
+    for (rel, open_), (chain, asks, foreign, paths) in tr_nav_guess.items():
+        last = chain.split('.')[-1]
+        pos = max(file_info[rel]['code'].rfind(last, 0, open_), 0)
+        where = tr_place(rel, pos)
+        if not where:
+            continue
+        if any(_TR_API_PATH.match(p) for p in paths) or asks and any(p.startswith(('/', 'http')) for p in paths):
+            tr_miss(rel, pos, chain, 'nav')
+        elif foreign:
+            screen_lits.extend([where[0], where[1], '*', p, 'nav', pos] for p in paths if p.startswith('/'))
+
+
 def tr_nav_names(rel):
-    """화면을 옮기는 것으로 묶인 이름: [(이름, 'fn' 그대로 부른다 | 'obj' 그것의 push 등을 부른다, 시작, 끝)].
+    """화면을 옮기는 것으로 묶인 이름: [(이름, 'fn' 그대로 부른다 | 'obj' 그것의 push 등을 부른다, 시작, 끝, 근거)].
+    근거: '' 화면 이동 라이브러리에서 왔거나 내 코드에서 확인했다 | 훅 이름(어디서 왔는지 모르거나 화면 이동 라이브러리가 아닌 패키지에서 왔다).
     훅에서 받은 것(const nav = useNavigate() · const { push } = useRouter() · const [, go] = useLocation())과 화면 이동 라이브러리에서 가져온 함수."""
     fi, out = file_info[rel], []
     code, live = fi['code'], fi['live']
@@ -1888,9 +1964,13 @@ def tr_nav_names(rel):
             names = [x.strip().partition(' as ')[::2] for x in (m.group(2) or '').split(',') if x.strip()] + ([(m.group(1), '')] if m.group(1) else [])
             for orig, alias in names:
                 if re.fullmatch(r'(?:navigate|redirect|permanentRedirect|replace|push|goto|pushState|replaceState|prefetch|preloadData|route|page|linkTo)\w*', orig.strip()):
-                    out.append(((alias or orig).strip(), 'fn', 0, len(code)))
+                    out.append(((alias or orig).strip(), 'fn', 0, len(code), ''))
                 elif orig.strip() in ('router', 'history', 'Router', 'navigation'):
-                    out.append(((alias or orig).strip(), 'obj', 0, len(code)))
+                    out.append(((alias or orig).strip(), 'obj', 0, len(code), ''))
+    origin = {}
+    for m in re.finditer(r'\bimport\s+(?:type\s+)?(?:([\w$]+)\s*,?\s*)?(?:\{([^{}]*)\}\s*)?from\s*[\'"]([^\'"]+)[\'"]', live):
+        for x in [m.group(1) or ''] + (m.group(2) or '').split(','):
+            origin[x.split(' as ')[-1].strip()] = bool(_TR_NAV_PKG.match(m.group(3)))
     if 'opens' not in fi:
         fi['opens'] = [b['open'] for b in fi['blocks']]
     for m in _TR_BIND.finditer(code):
@@ -1903,22 +1983,23 @@ def tr_nav_names(rel):
         own = tr_callee(rel, last, '', m.start(), 0) if call else None
         if own and not re.search(r'(?i)navigat|router|history|location', file_info[own['rel']]['code'][own['a']:own['b']]):
             continue                                  # 이름만 같은 내 함수다
+        why = '' if own or origin.get(src.split('.')[0]) else ('?' if src.split('.')[0] in origin else '') + last
         k = enclosing(fi['blocks'], fi['opens'], m.start())
         a, b = (fi['blocks'][k]['open'], fi['blocks'][k]['close']) if k >= 0 else (0, len(code))
         if m.group(1):
             whole = last in _TR_NAV_WORDS if not call else re.search(r'Navigat|LinkTo', last)
-            out.append((m.group(1), 'fn' if whole else 'obj', a, b))
+            out.append((m.group(1), 'fn' if whole else 'obj', a, b, why))
             if whole and call:
-                out.append((m.group(1), 'obj', a, b))          # const navigation = useNavigation()
+                out.append((m.group(1), 'obj', a, b, why))          # const navigation = useNavigation()
         elif m.group(2) is not None:
             for x in m.group(2).split(','):
                 orig, _, alias = x.partition(':')
                 if orig.strip() in _TR_NAV_WORDS:
-                    out.append((re.sub(r'\s*=.*', '', (alias or orig)).strip(), 'fn', a, b))
+                    out.append((re.sub(r'\s*=.*', '', (alias or orig)).strip(), 'fn', a, b, why))
                 elif orig.strip() in ('router', 'history', 'navigation'):
-                    out.append(((alias or orig).strip(), 'obj', a, b))
+                    out.append(((alias or orig).strip(), 'obj', a, b, why))
         elif m.group(3).count(',') == 1 and last == 'useLocation':
-            out.append((m.group(3).split(',')[1].strip(), 'fn', a, b))
+            out.append((m.group(3).split(',')[1].strip(), 'fn', a, b, why))
     return [x for x in out if x[0]]
 
 
@@ -1974,8 +2055,9 @@ def tr_run():
                     continue
                 open_ = m.end() - 1
                 parts = chain.split('.')
-                goes = nav_rule and (any(a <= m.start() < b and (kind == 'fn' and chain == n or kind == 'obj' and parts[-1] in _TR_NAV_WORDS and len(parts) > 1 and parts[-2] == n) for n, kind, a, b in navs)
-                                     or len(parts) > 1 and parts[-1] in _TR_NAV_WORDS and tr_var_type(parts[-2], rel, m.start()) in _TR_NAV_TYPES)
+                bound = [w for n, kind, a, b, w in navs if a <= m.start() < b and (kind == 'fn' and chain == n or kind == 'obj' and parts[-1] in _TR_NAV_WORDS and len(parts) > 1 and parts[-2] == n)] if nav_rule else []
+                typed = nav_rule and len(parts) > 1 and parts[-1] in _TR_NAV_WORDS and tr_var_type(parts[-2], rel, m.start()) in _TR_NAV_TYPES
+                goes = bool(bound) or typed
                 for rid, R, rx, recv in ([nav_rule] if goes else words):
                     sm = goes or rx.search(chain)
                     if not sm:
@@ -2023,6 +2105,13 @@ def tr_run():
                     makes.add((tr_ns(rel), parts[-1]))
                     fn = next(iter(tr_enclosing(rel, m.start())), None)
                     meth = tr_method_vals(R, sm, args, d, ctx, fn, nargs_end + 1)
+                    if R.get('kind') == 'nav':
+                        if '' in bound or typed:
+                            tr_nav_guess.pop((rel, open_), None)      # 화면 이동이 맞다
+                            tr_nav_sure.add((rel, open_))
+                        else:
+                            tr_nav_from[(rel, m.start())] = (rel, open_)
+                            tr_nav_doubt(rel, open_, chain, any(w.startswith('?') for w in bound), [tr_text(v) for v in vals if tr_open_param(v) is None], bound[0].lstrip('?') if bound else '')
                     tr_settle(rel, m.start(), vals, meth if meth is not None else [[R.get('default_method', 'GET')]], rid, R.get('kind', 'http'), chain, ctx.used, 0, bool(R.get('quiet')), (rel, m.start()))
                     break
     sweep()
@@ -2189,6 +2278,8 @@ def tr_navigation():
                         or re.search(r'[=!]==?\s*$', fi['code'][max(0, sc['q'] - 6):sc['q']]) or re.match(r'\s*[=!]==?', fi['code'][sc['end']:sc['end'] + 6]):
                     tr_nav_lits.add((rel, sc['q']))
                     tr_sure.add((rel, sc['q']))
+                    if sc['chain'] and _TR_NAV_CHAIN.search(sc['chain']) and not _TR_CMP.search(sc['chain']):
+                        tr_nav_doubt(rel, fi['code'].rfind('(', 0, sc['q']), re.sub(r'[\s?!]', '', sc['chain']), False, [sc['lit']])
         if fi['lang'] == 'objc':
             for m in re.finditer(r'(?i)\[[^\[\];]*(?:rout|navigat|coordinat)[^;]*?\b(?:navigate|open|push|route|go|show|present)\w*\s*:\s*@"', fi['live']):
                 tr_nav_lits.add((rel, m.end() - 1))
@@ -2308,6 +2399,7 @@ def tr_finish():
         for sc in u.get('scalls', []):
             if (u['file'], sc['q']) in seen:
                 sc['_used'] = 1
+    tr_note_nav()
     # 규칙이 이미 읽은 자리는 읽지 못한 것이 아니다. 인자 안에 든 다른 호출을 읽은 것은 이 호출을 읽은 것이 아니다
     got = defaultdict(list)
     for c in http_cands:
@@ -2323,7 +2415,7 @@ def tr_finish():
             continue
         if key not in tr_partial:
             ps = got[r[0]][bisect_right(got[r[0]], r[2] - 1):bisect_right(got[r[0]], e)]
-            if any(p == r[2] or (lambda n, deep: n == 0 or not deep)(*tr_arg_of(fi['code'], r[2], p)) for p in ps):
+            if r[4] != 'nav' and any(p == r[2] or (lambda n, deep: n == 0 or not deep)(*tr_arg_of(fi['code'], r[2], p)) for p in ps):
                 continue
         keys[key] = 1
         kept.append(r)

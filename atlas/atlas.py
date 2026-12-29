@@ -48,7 +48,8 @@ PSEUDO = [dict(id='device', name='기기 저장소 · OS', sub='단말 안의 �
 
 # ───────────────────────────── 엔진 실행 ─────────────────────────────
 def load_part(name):
-    """옆에 둔 파일을 모듈로 읽는다. mask: 민감값 가리기. 엔진(설명 글)과 연결 단계(경로 · 주소)가 같은 규칙을 쓴다. dbid: 두 시스템이 같은 DB 에 붙는지의 판정."""
+    """옆에 둔 파일을 모듈로 읽는다. mask: 민감값 가리기. 엔진(설명 글)과 연결 단계(경로 · 주소)가 같은 규칙을 쓴다. dbid: 두 시스템이 같은 DB 에 붙는지의 판정.
+    services: 서비스 묶음. results: 기록에 적힌 결과 코드."""
     import importlib.util
     spec = importlib.util.spec_from_file_location('atlas_' + name, os.path.join(HERE, name + '.py'))
     mod = importlib.util.module_from_spec(spec)
@@ -56,7 +57,7 @@ def load_part(name):
     return mod
 
 
-MASKING, DBID = load_part('mask'), load_part('dbid')
+MASKING, DBID, SERVICES, RESULTS = load_part('mask'), load_part('dbid'), load_part('services'), load_part('results')
 
 
 def engine_files():
@@ -833,7 +834,7 @@ def self_repair(cfg, units, routes, http, hosts, sites, api, alts=None, doubt=No
 
 UNREAD_WHY = dict(value='주소를 실행할 때 정해지는 값에서 받습니다', caller='주소를 넘겨받는 함수인데 부르는 곳을 찾지 못했습니다', deep='함수를 너무 여러 겹 거칩니다',
                   part='갈래에 따라 주소가 다른데 일부 갈래의 주소를 읽지 못했습니다', many='고를 수 있는 주소가 너무 많아 일부만 읽었습니다', which='이름이 같은 함수가 여럿이라 어느 것을 부르는지 정하지 못했습니다',
-                  maybe='주소를 읽지 못했습니다. 이름이 흔해 요청인지도 확실하지 않습니다')
+                  maybe='주소를 읽지 못했습니다. 이름이 흔해 요청인지도 확실하지 않습니다', nav='이름은 화면 이동 같은데 경로나 이름이 통신 같습니다. 어느 쪽인지 몰라 잇지 않았습니다')
 
 
 def note_unread_calls(units, diag, missed):
@@ -1286,6 +1287,9 @@ def link(cfg, results, sources, rules, roots=None):
         meta['instances'] = instances[:240]      # 주소(인스턴스)별: 어느 서버의 것이고, 어느 시스템의 코드에 적혀 있는가
     if iv['chains']:
         meta['chains'] = iv['chains']            # 서버 구성: 맨 앞 항목에서 서버까지의 길 [웹서버, WAS, …, 서버]
+    services, svc_notes = SERVICES.resolve(cfg, units, {s['id'] for s in systems if s['id'] not in ('device', 'cloud')})
+    if services:
+        meta['services'] = services              # 서비스 묶음. 설정에 적었을 때만 있다
     if via:
         meta['via'] = via                        # [부르는 시스템, 불리는 시스템, 거치는 항목들]
     open_routes = [r for r in routes if not any(e['k'] == 'http' and e['t'] == r['unit'] and f"{r['method']} {r['path']}" in e['routes'] for e in edges)]
@@ -1294,7 +1298,7 @@ def link(cfg, results, sources, rules, roots=None):
                    routes=len(routes), open_routes=len(open_routes), http_candidates=len(http),
                    resolved=api['how'], pending=len(pending), offmap=len(api['offmap']), twins=api['twins'], diag=api['diag'],
                    unread=unread_patterns(cfg, unread, api['diag'], routes), auto=adopted,
-                   findings=[dict(kind=k, id=sid, text=t) for k, sid, t in diag_findings(dict(diag=api['diag']), {s['id']: s['name'] for s in cfg['systems']})],
+                   findings=[dict(kind=k, id=sid, text=t) for k, sid, t in diag_findings(dict(diag=api['diag']), {s['id']: s['name'] for s in cfg['systems']})] + [dict(kind='services', id='', text=t) for t in svc_notes],
                    external={x['id']: dict(calls=len(api['external'].get(x['id'], [])), name=x.get('name', x['id'])) for x in ext_cfg},
                    infra={nid: dict(name=n.get('name', nid), calls=len(api['external'].get(nid, [])), end=nid in iv['ends']) for nid, n in iv['nodes'].items()},
                    flow=dict(flow_n, sql_missing=sum(res.get('stats', {}).get('dataflow', {}).get('unmatched_sql_ids', 0) for _, res in results),
@@ -1423,6 +1427,7 @@ def recent_changes(cfg, roots, records):
 
 
 def cmd_sync(cfg, args):
+    SERVICES.read(cfg)                                     # 잘못 적은 설정은 오래 분석하기 전에 알린다
     store, version, rules = store_dir(cfg), engine_version(cfg), load_rules(cfg)
     out_dir = os.path.join(cfg['_dir'], cfg.get('out', '.'))
     with Lock(store):
@@ -1536,6 +1541,9 @@ def cmd_sync(cfg, args):
     for a, b in summary.get('twins', []):
         print(f"  주의: {a} 와 {b} 의 API 목록이 똑같습니다. 같은 서버를 두 번 넣었다면 하나를 빼세요.")
     print_diag(summary, {s['id']: s['name'] for s in cfg['systems']})
+    for f in summary['findings']:
+        if f['kind'] == 'services':
+            print('  주의: ' + f['text'])
     if chdoc and chdoc['commits']:
         print(f"최근 변경: 지난 {CHANGE_DAYS}일의 커밋 {len(chdoc['commits'])}개 · 지도에 있는 파일을 건드린 것 {len({i for fs in chdoc['files'].values() for ix in fs.values() for i in ix})}개")
     if unchanged:
@@ -1929,7 +1937,13 @@ def cmd_site(cfg, args):
     for f in ('atlas-data.json', 'atlas-manifest.json', 'atlas-notes.json', 'atlas-runtime.json', APPLOG_FILE, TREND_FILE, CHANGES_FILE):      # 메모(사람이 쓴 설명)와 실측 응답 · 추이는 있을 때만
         if f in ('atlas-notes.json', 'atlas-runtime.json', APPLOG_FILE, TREND_FILE, CHANGES_FILE) and not os.path.exists(os.path.join(src, f)):
             continue
-        write_atomic(os.path.join(args.out, f), open(os.path.join(src, f), encoding='utf-8').read())
+        text = open(os.path.join(src, f), encoding='utf-8').read()
+        if f in ('atlas-runtime.json', APPLOG_FILE):       # 지도와 맞추지 못한 주소에는 무엇이 들었는지 모른다. 지도에 있는 앞 경로까지만 내보낸다
+            doc = json.loads(text)
+            mask = path_mask(cfg, json.load(open(os.path.join(src, 'atlas-data.json'), encoding='utf-8')))
+            mask_paths(doc if f == 'atlas-runtime.json' else doc.get('results') or {}, mask)
+            text = json.dumps(doc, ensure_ascii=False, indent=1)
+        write_atomic(os.path.join(args.out, f), text)
         made.append(f)
     print(f'{args.out} 에 {", ".join(made)} 을 만들었습니다. 이 폴더를 사내 웹 서버에 올리면 됩니다.')
 
@@ -1981,11 +1995,12 @@ def parse_time(v, utc=False):
         return None
 
 
-def parse_log_record(line, custom=None, values=False):
+def parse_log_record(line, custom=None, values=False, results=None):
     """접속 로그 한 줄 → dict(method, path, code, ms, ua, client, host, t). 알아볼 수 없으면 None.
     JSON 한 줄, nginx·Apache 기본 형식("GET /x HTTP/1.1" 200), 'GET /x … 200' 꼴의 앱 로그를 차례로 시도한다.
     ua · client 는 부르는 쪽을 가리는 데만 쓰고, host 는 어느 서버로 온 요청인지 가리는 데만 쓴다. 결과 파일에는 남기지 않는다.
-    values 를 켰을 때만(ingest --values) JSON 한 줄에 적힌 요청·응답 본문을 함께 꺼낸다(ex). 켜지 않으면 본문은 읽지 않는다."""
+    values 를 켰을 때만(ingest --values) JSON 한 줄에 적힌 요청·응답 본문을 함께 꺼낸다(ex). 켜지 않으면 본문은 읽지 않는다.
+    results 는 설정에 적은 결과 코드 규칙이다. 있으면 그 칸의 값만 꺼낸다(rv)."""
     line = line.strip()
     if not line:
         return None
@@ -1997,6 +2012,8 @@ def parse_log_record(line, custom=None, values=False):
         g = m.groupdict()
         rec = dict(method=(g.get('method') or 'GET').upper(), path=g['path'], code=int(g['status']), ms=float(g['ms']) if g.get('ms') else None,
                    ua=g.get('ua') or '', client=g.get('client') or '', host=g.get('host') or '', t=parse_time(g.get('time')))
+        if results:
+            rec['rv'] = results.of_text(line, g.get('result'))
     elif line[0] == '{':
         try:
             o = json.loads(line)
@@ -2022,6 +2039,8 @@ def parse_log_record(line, custom=None, values=False):
                        ua=text(LOG_KEYS['ua']), client=text(LOG_KEYS['client']), host=text(LOG_KEYS['host']), t=parse_time(pick(LOG_KEYS['t'])))
             if values:
                 rec['ex'] = exchange_of(o)
+            if results:
+                rec['rv'] = results.of_json(o, (exchange_of(o) or {}).get('res'), line)
     if rec is None:
         m = LOG_CLF.search(line) or LOG_LOOSE.search(line)
         if not m:
@@ -2029,6 +2048,8 @@ def parse_log_record(line, custom=None, values=False):
         ua, tm = LOG_UA.search(line), LOG_TIME.search(line)
         rec = dict(method=m.group(1), path=m.group(2), code=int(m.group(3)), ms=None, ua=ua.group(1) if ua else '', client='', host='',
                    t=parse_time(tm.group(1)) if tm else None)
+        if results:
+            rec['rv'] = results.of_text(line)
     url = re.match(r'https?://([^/\s?#]+)', rec['path'])
     rec['host'] = norm_host(url.group(1) if url else rec['host']) if (url or rec['host']) else ''
     rec['ua'] = '' if rec['ua'] == '-' else rec['ua']
@@ -2053,7 +2074,7 @@ CSV_KEYS = dict(t=('time', 'timestamp', 'ts', 'timegenerated', 'hour', 'bin', 'b
 CSV_VERBS = ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS')
 
 
-def csv_columns(line):
+def csv_columns(line, results=None):
     """기록의 첫 줄이 표의 머리줄이면 열의 자리를 돌려준다: dict(delim, cols={무엇: 몇 번째 칸}, utc). 아니면 None.
     상태 코드 열과 경로 열(또는 '메서드 경로'가 든 열)이 있어야 표로 본다."""
     import csv
@@ -2074,7 +2095,7 @@ def csv_columns(line):
                     utc = utc or (what == 't' and raw.endswith('utc'))
                     break
         if 'status' in cols and ('path' in cols or 'req' in cols):
-            return dict(delim=delim, cols=cols, utc=utc)
+            return dict(delim=delim, cols=cols, utc=utc, rv=results.columns(cells) if results else None)
     return None
 
 
@@ -2102,6 +2123,8 @@ def parse_csv_record(line, spec):
     if 't' in cols and t is None:
         return None
     rec = dict(method=method, path=path, code=int(st.group(1)), ms=None, ua=cell('ua'), client=cell('client'), host=cell('host').split('|')[0].strip(), t=t)
+    if spec.get('rv'):
+        rec['rv'] = [RESULTS.as_text(cells[i]) if i is not None and i < len(cells) else None for i in spec['rv']]
     if 'n' in cols:
         try:
             rec['n'] = int(float(cell('n')))
@@ -2133,7 +2156,7 @@ def is_har(path):
         return False
 
 
-def load_har(path, client_header='', values=False):
+def load_har(path, client_header='', values=False, results=None):
     """HAR → 요청 기록들. 요청마다 시각, 메서드, 주소, 상태 코드, 걸린 시간만 꺼낸다.
     본문 · 쿠키 · 쿼리 문자열은 읽지 않는다. 헤더에서는 User-Agent 와, 설정에 적어 둔 구분용 헤더 하나만 본다(부르는 쪽을 가리는 데 쓴다).
     values 를 켰을 때만(ingest --values) 요청 본문(postData)과 응답 본문(content)을 함께 꺼낸다(ex). 쿠키와 다른 헤더는 그때도 읽지 않는다."""
@@ -2161,9 +2184,11 @@ def load_har(path, client_header='', values=False):
                         ms=float(ms) if isinstance(ms, (int, float)) and not isinstance(ms, bool) and ms >= 0 else None,
                         ua=heads.get('user-agent', ''), client=heads.get(client_header.lower(), '') if client_header else '',
                         host=norm_host(m.group(1)), t=parse_time(e.get('startedDateTime'))))
+        text = lambda box: box.get('text') if isinstance(box, dict) and box.get('encoding') != 'base64' and isinstance(box.get('text'), str) else None
+        if results:
+            out[-1]['rv'] = results.of_json(e, text(rs.get('content')))
         if values:
             post, content = rq.get('postData'), rs.get('content')
-            text = lambda box: box.get('text') if isinstance(box, dict) and box.get('encoding') != 'base64' and isinstance(box.get('text'), str) else None
             out[-1]['ex'] = dict(req=text(post), res=text(content), query=None)
     return out
 
@@ -2267,11 +2292,11 @@ def values_summary(events, source, abnormal, extra=()):
     keep = {}
     for i in sorted(range(len(events)), key=lambda i: (events[i]['t'] is None, events[i]['t'] or 0, i)):
         e, r = events[i], events[i]['r']
-        if r is None or not is_bad(e['code'], abnormal) or e.get('n', 1) != 1:
+        if r is None or not is_bad(e.get('ck', e['code']), abnormal) or e.get('n', 1) != 1:
             continue
         ex = e['rec'].get('ex') or {}
         path, _, query = (re.sub(r'^https?://[^/?#]*', '', e['rec']['path']).split('#')[0] or '/').partition('?')
-        s = dict(code=e['code'], path='/'.join(VALUE_MASK if SECRET_TEXT.fullmatch(x) else x[:120] for x in path.split('/')))
+        s = dict(code=e.get('ck', e['code']), path='/'.join(VALUE_MASK if SECRET_TEXT.fullmatch(x) else x[:120] for x in path.split('/')))
         if e['t'] is not None:
             s['t'] = datetime.datetime.fromtimestamp(e['t']).isoformat(timespec='seconds')
         if e['ms'] is not None:
@@ -2387,17 +2412,71 @@ def shape_of(method, segs):
     return method + ' /' + '/'.join(':id' if re.fullmatch(r'\d+|[0-9a-fA-F-]{16,}|[A-Za-z0-9_-]{24,}', s) else s for s in segs[:8])
 
 
+def path_mask(cfg, records):
+    """지도의 API 와 맞추지 못한 주소('GET /a/b')를 내보내도 되는 글로 바꾸는 함수. 지도의 API 나 설정의 앞 경로와 글자 그대로 같은 앞부분만 남기고, 나머지 마디는 무엇이 들었는지 모르므로 모두 * 로 적는다.
+    토큰이나 이름처럼 생겼는지 짐작해 거르지 않는다. 여러 번 거쳐도 같다."""
+    front = set()
+    for segs in [r['segs'] for r in route_table(records)] + [[x for x in p.strip('/').split('/') if x] for s in cfg['systems'] for p in s.get('prefix', []) + infra_view(cfg)['prefix'].get(s['id'], [])]:
+        for n, x in enumerate(segs, 1):
+            if x.startswith(':') or '*' in x:
+                break
+            front.add(tuple(segs[:n]))
+
+    def mask(text):
+        verb, _, path = str(text or '').partition(' ')
+        segs, n = [x for x in path.split('/') if x], 0
+        while n < len(segs) and tuple(segs[:n + 1]) in front:
+            n += 1
+        return (verb if verb in CSV_VERBS or verb == '-' else '?') + ' /' + '/'.join(segs[:n] + ['*'] * (len(segs) - n))
+    return mask
+
+
+def mask_paths(doc, mask):
+    """실측(또는 앱 로그의 결과 코드)에 든, 지도와 맞추지 못한 주소를 모두 가린다. 작업 공간 밖으로 나가는 사본에 쓴다."""
+    merge = {}
+    for k, n in doc.get('unmatched') or []:
+        merge[mask(k)] = merge.get(mask(k), 0) + n
+    if merge:
+        doc['unmatched'] = [[k, n] for k, n in sorted(merge.items(), key=lambda kv: -kv[1])]
+    for x in (doc.get('lost') or {}).get('rows', []) + (doc.get('steps') or []):
+        for k in ('path', 'shape'):
+            if x.get(k):
+                x[k] = mask(x[k])
+    if doc.get('ambiguous'):
+        doc['ambiguous']['ex'] = [mask_pair(x, mask) for x in doc['ambiguous'].get('ex', [])]
+    return doc
+
+
+def mask_pair(text, mask):
+    """'GET /a/b → 서버 · 서버' 의 주소만 가린다."""
+    a, arrow, b = text.partition(' → ')
+    return mask(a) + arrow + b
+
+
+def http_code(code):
+    """적힌 코드에서 HTTP 상태 코드만. 앱 로그에서 읽어 상태 코드를 모르면('!E102') 200 으로 본다."""
+    return code if isinstance(code, int) else int(re.match(r'\d*', str(code)).group() or 200)
+
+
 def is_bad(code, abnormal):
-    """비정상 응답인가. 0 은 응답을 받지 못한 요청(연결 실패 · 시간 초과)이라 늘 비정상이다."""
-    return code == 0 or code >= abnormal
+    """비정상 응답인가. 0 은 응답을 받지 못한 요청(연결 실패 · 시간 초과)이라 늘 비정상이다. 결과 코드가 실패인 것('200!E102')도 비정상이다."""
+    return '!' in str(code) or http_code(code) == 0 or http_code(code) >= abnormal
 
 
 def error_kind(code):
     """비정상 응답의 종류. 운영에서 대응이 갈리는 셋으로 나눈다.
       응답 없음  연결 실패 · 시간 초과. 서버나 그 앞단(인프라 · 네트워크)이 받지 못했다
       서버 오류  5xx. 요청은 닿았고 서버 쪽에서 실패했다
-      요청 오류  4xx. 서버는 멀쩡히 거절했다. 보낸 쪽(입력값 · 권한 · 앱 버전)을 먼저 본다"""
+      요청 오류  4xx. 서버는 멀쩡히 거절했다. 보낸 쪽(입력값 · 권한 · 앱 버전)을 먼저 본다
+    HTTP 는 성공인데 결과 코드가 실패인 것('200!E102')은 '200 안의 실패'다. 설정(runtime.results)에 적었을 때만 나온다."""
+    if '!' in str(code):
+        return '200 안의 실패'
+    code = http_code(code)
     return '응답 없음' if code == 0 else '서버 오류' if code >= 500 else '요청 오류'
+
+
+def code_order(kv):
+    return http_code(kv[0]), str(kv[0])
 
 
 def runtime_summary(table_size, events, source, window, abnormal, steps=False, off_hosts=None):
@@ -2413,37 +2492,43 @@ def runtime_summary(table_size, events, source, window, abnormal, steps=False, o
     keep = set(sorted(seen, key=lambda k: (-seen[k], k))[:INST_MAX])
     place = lambda e: '?' if not e.get('at') else e['at'] if e['at'] in keep else '*'      # ? 는 주소를 모르는 요청, * 는 요청이 적어 따로 적지 않은 주소들
     p95 = lambda ms: round(sorted(ms)[min(len(ms) - 1, int(len(ms) * 0.95))], 1)
+    of = lambda e: e.get('ck', e['code'])                  # 결과 코드까지 본 것이면 '200!E102' 꼴이다
     for e in events:
         r, k = e['r'], e.get('n', 1)                       # k: 이 줄이 나타내는 요청 수. 집계본이 아니면 1
         if r is None:
             unmatched[e['shape']] = unmatched.get(e['shape'], 0) + k
             continue
         matched += k
-        a = agg.setdefault((r['id'], r['m'], r['route']), dict(codes={}, ms=[], by={}, at={}))
-        a['codes'][e['code']] = a['codes'].get(e['code'], 0) + k
+        a = agg.setdefault((r['id'], r['m'], r['route']), dict(codes={}, ms=[], by={}, at={}, ug={}))
+        a['codes'][of(e)] = a['codes'].get(of(e), 0) + k
         who, where = e['by'] or '?', place(e)
         a['by'].setdefault(who, {})
-        a['by'][who][e['code']] = a['by'][who].get(e['code'], 0) + k
+        a['by'][who][of(e)] = a['by'][who].get(of(e), 0) + k
         callers[who] = callers.get(who, 0) + k
-        w = a['at'].setdefault(where, dict(by={}, ms=[]))
+        w = a['at'].setdefault(where, dict(by={}, ms=[], ug={}))
         w['by'].setdefault(who, {})
-        w['by'][who][e['code']] = w['by'][who].get(e['code'], 0) + k
+        w['by'][who][of(e)] = w['by'][who].get(of(e), 0) + k
         places[where] = places.get(where, 0) + k
+        for x in (a['ug'], w['ug']) if e.get('gs') else ():      # User-Agent 의 종류로 어림한 부른 쪽. 서비스를 가를 때 기록에 적힌 것과 구별한다
+            x.setdefault(who, {})
+            x[who][of(e)] = x[who].get(of(e), 0) + k
         if e['ms'] is not None:
             a['ms'].append(e['ms'])
             w['ms'].append(e['ms'])
-    split = lambda by: {who: {str(c): n for c, n in sorted(cs.items())} for who, cs in sorted(by.items())}
+    split = lambda by: {who: {str(c): n for c, n in sorted(cs.items(), key=code_order)} for who, cs in sorted(by.items())}
     routes = []
     for (uid, mn, route), a in agg.items():
-        rec = dict(id=uid, m=mn, route=route, n=sum(a['codes'].values()), codes={str(c): n for c, n in sorted(a['codes'].items())})
+        rec = dict(id=uid, m=mn, route=route, n=sum(a['codes'].values()), codes={str(c): n for c, n in sorted(a['codes'].items(), key=code_order)})
         if set(a['by']) != {'?'}:                          # 부르는 쪽을 하나라도 가려냈을 때만 나눠 적는다
             rec['by'] = split(a['by'])
         if set(places) != {'?'}:                           # 받은 주소를 하나라도 알 때만 나눠 적는다. 주소 안에서는 다시 부르는 쪽별로 나눈다
-            rec['at'] = {k: dict(by=split(w['by']), **({'p95': p95(w['ms'])} if w['ms'] else {})) for k, w in sorted(a['at'].items())}
+            rec['at'] = {k: dict(by=split(w['by']), **({'ug': split(w['ug'])} if w['ug'] else {}), **({'p95': p95(w['ms'])} if w['ms'] else {})) for k, w in sorted(a['at'].items())}
         if a['ms']:
             rec['p95'] = p95(a['ms'])
+        if a['ug']:
+            rec['ug'] = split(a['ug'])                     # by 가운데 어림한 것
         routes.append(rec)
-    routes.sort(key=lambda r: (-sum(n for c, n in r['codes'].items() if is_bad(int(c), abnormal)), -r['n']))
+    routes.sort(key=lambda r: (-sum(n for c, n in r['codes'].items() if is_bad(c, abnormal)), -r['n']))
     doc = dict(generated=datetime.datetime.now().isoformat(timespec='milliseconds'), source=source, window=window, total=sum(e.get('n', 1) for e in events), matched=matched,
                abnormal_from=abnormal, known_routes=table_size, routes=routes,
                unmatched=sorted(unmatched.items(), key=lambda kv: -kv[1])[:15])
@@ -2459,7 +2544,7 @@ def runtime_summary(table_size, events, source, window, abnormal, steps=False, o
         doc['steps'] = []
         for i in order[:STEP_MAX]:
             e, r = events[i], events[i]['r']
-            st = dict(code=e['code'])
+            st = dict(code=of(e))
             if e['t'] is not None and t0 is not None:
                 st['t'] = int(round((e['t'] - t0) * 1000))
             if e['ms'] is not None:
@@ -2486,8 +2571,8 @@ TREND_DAYS = 90                         # 쌓아 두는 기간. 가장 최근 �
 TREND_HOURS, TREND_SPAN = 48, 30        # 화면에 내보내는 창: 최근 48시간(시간별), 최근 30일(일별)
 TREND_RECENT = 24                       # '최근'으로 보는 시간. 그 전과 견줘 달라졌는지 가린다
 TREND_ROUTES = 200
-KIND_KEYS = ('none', 'srv', 'req')      # 응답 없음 · 서버 오류 · 요청 오류. 묶음의 값은 [요청, 응답 없음, 서버 오류, 요청 오류]
-KIND_NAMES = dict(none='응답 없음', srv='서버 오류', req='요청 오류')
+KIND_KEYS = ('none', 'srv', 'req', 'biz')      # 응답 없음 · 서버 오류 · 요청 오류 · 200 안의 실패. 묶음의 값은 [요청, 응답 없음, 서버 오류, 요청 오류] 이고, 200 안의 실패가 있을 때만 다섯째 칸이 붙는다
+KIND_NAMES = dict(none='응답 없음', srv='서버 오류', req='요청 오류', biz='200 안의 실패')
 TREND_STATES = (('new', '새로 생김'), ('up', '늘어남'), ('first', '이전 기록 없음'), ('same', '평소 수준'), ('down', '줄어듦'), ('gone', '멎음'), ('idle', '최근 요청 없음'))
 
 
@@ -2524,7 +2609,10 @@ def trend_add(src, e, abnormal, now):
         src['routes'].append(list(key))
     row, k = src['h'].setdefault(hour_key(t), {}).setdefault(ri, [0, 0, 0, 0]), e.get('n', 1)
     row[0] += k
-    if is_bad(e['code'], abnormal):
+    if RESULTS.failed(e):
+        row += [0] * (5 - len(row))
+        row[4] += k
+    elif is_bad(e['code'], abnormal):
         row[1 if e['code'] == 0 else 2 if e['code'] >= 500 else 3] += k
 
 
@@ -2571,8 +2659,8 @@ def trend_doc(store, abnormal):
         for hk, rows in src['h'].items():
             b = merged.setdefault(hk, {})
             for ri, *v in rows:
-                cur = b.setdefault(tuple(src['routes'][ri]), [0, 0, 0, 0])
-                for i in range(4):
+                cur = b.setdefault(tuple(src['routes'][ri]), [0, 0, 0, 0, 0])
+                for i in range(min(5, len(v))):
                     cur[i] += v[i]
     if not merged:
         return None
@@ -2583,7 +2671,7 @@ def trend_doc(store, abnormal):
     hpos, dpos = {k: i for i, k in enumerate(hkeys)}, {k: i for i, k in enumerate(dkeys)}
     recent_from = (T - datetime.timedelta(hours=TREND_RECENT - 1)).strftime('%Y-%m-%dT%H')
     per, allh, alld = {}, {}, {}
-    add = lambda box, i, v: box.__setitem__(i, [a + b for a, b in zip(box.get(i, [0, 0, 0, 0]), v)])
+    add = lambda box, i, v: box.__setitem__(i, [a + b for a, b in zip(box.get(i, [0, 0, 0, 0, 0]), v)])
     for hk in keys:
         for rk, v in merged[hk].items():
             p = per.setdefault(rk, dict(h={}, d={}, full=[]))
@@ -2594,7 +2682,7 @@ def trend_doc(store, abnormal):
             if hk[:10] in dpos:
                 add(alld, dpos[hk[:10]], v)
                 add(p['d'], dpos[hk[:10]], v)
-    sparse = lambda box: [[i] + box[i] for i in sorted(box)]
+    sparse = lambda box: [[i] + (box[i] if box[i][4] else box[i][:4]) for i in sorted(box)]
     routes, changes = [], []
     for rk, p in per.items():
         errs = sum(sum(v[1:]) for _, v in p['full'])
@@ -2951,10 +3039,76 @@ def applog_report(doc):
     for r in doc['places'][:8]:
         out.append(f"  {r['id']}{'.' + r['m'] if r['m'] else ''}  " + ' · '.join(([f"오류 {r['err']}"] if r['err'] else []) + ([f"경고 {r['warn']}"] if r['warn'] else [])
                    + [f'{a}×{n}' for a, n in r['ex'][:2]] + ([f"줄 {r['lines'][0][0]}"] if r['lines'] else [])))
+    x = doc.get('results')
+    if x:
+        out.append(f"  앱 로그의 결과 코드: 요청 {x['matched']}건 · 실패 {x['fail']}건" + (f" · 모르는 값 {x['unknown']}건" if x['unknown'] else '') + (f" · API 에 맞추지 못한 것 {x['total'] - x['matched']}건" if x['total'] > x['matched'] else ''))
+        out += [f"    {r['route']:<40} " + ' '.join(f'{code_text(c)}×{n}' for c, n in r['codes'].items() if '!' in c) for r in x['routes'][:8] if any('!' in c for c in r['codes'])]
+        out += lost_lines(x.get('lost'), '    ')
+        if x.get('unsure'):
+            out.append('    설정에 적은 값이 하나도 나오지 않았거나 값이 너무 여러 가지입니다. 결과 코드가 든 자리를 바르게 적었는지 보세요.')
     if doc['unmatched']:
         out.append('  지도에서 찾지 못한 곳(상위): ' + ', '.join(f'{a} ×{n}' for a, n in doc['unmatched'][:6]))
         out.append('  라이브러리나 프레임워크가 남긴 줄이면 그대로 둡니다. 우리 코드인데 못 찾았으면 그 소스가 지도에 들어 있는지, 같은 이름이 여러 시스템에 있으면 --system <시스템> 을 주었는지 봅니다.')
     return out
+
+
+class AppResults:
+    """앱 로그에 남은 결과 코드를 API 마다 센다(runtime.results 의 applog 글자꼴, 또는 경로와 결과 코드 칸이 함께 있는 JSON 한 줄).
+    접속 로그의 실측에 더하지 않고 atlas-applog.json 에 따로 둔다. 같은 요청이 두 기록에 다 있을 수 있어서다. 나란히 보이는 일은 화면이 한다.
+    요청 번호(id)가 있으면 한 요청이 여러 줄에 남아도 한 번만 세고, 그 가운데 가장 무거운 줄(HTTP 오류 · 실패)을 그 요청의 것으로 본다."""
+
+    def __init__(self, cfg, args, records, cmds=None):
+        self.M = log_matcher(cfg, args, records, cmds)
+        self.on = bool(self.M.results)
+
+    def feed(self, line, p, only=None, at=None):
+        """at: 이 줄의 시각을 묻는 함수. 결과 코드가 든 줄에서만 부른다."""
+        rec = self.M.results.of_applog(line, LOG_KEYS) if self.on else None
+        if rec is None:
+            return None
+        rid = (rec.pop('id'), rec['path'].split('?')[0])
+        url = re.match(r'https?://([^/\s?#]+)', rec['path'])
+        e = self.M.event(self.M.stamp(dict(rec, rid=rid, ms=None, ua='', client='', host=norm_host(url.group(1)) if url else '', t=at() if at else None), p), only)
+        e['rid'] = rid if rid[0] else None
+        return e
+
+    def doc(self, events, abnormal):
+        events, best = self.M.settle(events), {}
+        for e in events:
+            if e['rid']:
+                old = best.setdefault(e['rid'], e)
+                if RESULTS.weight(e, abnormal) > RESULTS.weight(old, abnormal):
+                    best[e['rid']] = e
+        events = [e for e in events if (not e['rid'] or best[e['rid']] is e) and (e['code'] is not None or e.get('res'))]      # 쓸 규칙이 없고 상태 코드도 모르는 줄은 아무것도 말해 주지 않는다
+        d = mask_paths(runtime_summary(0, events, '', '', abnormal), self.M.mask)
+        last, ts = {}, [e['t'] for e in events if e['t'] is not None]
+        for e in events:                                   # API 마다 마지막 실패(와 모르는 값)의 시각. 하나라도 시각을 모르면 적지 않는다
+            if e['r'] is not None and re.search('[!?~]', str(e.get('ck', ''))) or e['r'] is not None and is_bad(e['code'] or 200, abnormal):
+                key = (e['r']['id'], e['r']['m'], e['r']['route'])
+                last[key] = None if e['t'] is None or last.get(key, 0) is None else max(last.get(key, 0), int(e['t']))
+        for r in d['routes']:
+            if last.get((r['id'], r['m'], r['route'])):
+                r['bad_at'] = last[(r['id'], r['m'], r['route'])]
+        lost = self.M.lost(events)
+        if lost:
+            when = [e['t'] for e in events if e['r'] is None]
+            lost.update({} if None in when else dict(last=int(max(when))))      # 접속 로그와 같은 때인지 화면이 견준다
+        return dict(self.M.results.note(events), total=d['total'], matched=d['matched'], abnormal_from=abnormal, routes=d['routes'], unmatched=d['unmatched'][:6],
+                    **({'span': [int(min(ts)), int(max(ts))]} if ts else {}), **({'lost': lost} if lost else {}))
+
+
+def line_time(line, cur, day, now):
+    """앱 로그 한 줄의 시각(epoch 초). 줄에 적힌 것, 없으면 그 줄이 이어지는 사건(cur)의 것."""
+    m = APPLOG_TIME.match(line)
+    text = m.group(1) if m else ''
+    if not text and line.lstrip().startswith('{'):
+        try:
+            o = json.loads(line)
+            text = str(next((o[k] for k in ('@timestamp', 'timestamp', 'time', 'ts', 'asctime') if o.get(k) not in (None, '')), ''))
+        except ValueError:
+            pass
+    text = text or (cur or {}).get('t', '')
+    return applog_time(text, day, now) or parse_time(text)
 
 
 def ingest_applog(cfg, args):
@@ -2971,19 +3125,26 @@ def ingest_applog(cfg, args):
     rt_cfg = cfg.get('runtime', {})
     word = args.regex or rt_cfg.get('applog_regex')
     custom = re.compile(word) if word else None
-    index = code_index(json.load(open(dpath, encoding='utf-8')), applog_scope(cfg, getattr(args, 'system', None)))
+    records, only = json.load(open(dpath, encoding='utf-8')), applog_scope(cfg, getattr(args, 'system', None))
+    index, res, revents = code_index(records, only), AppResults(cfg, args, records), []
     found, lines, now = [], 0, time.time()
     for p in args.logs:
         day = re.search(r'(\d{4}-\d\d-\d\d)', '' if p == '-' else os.path.basename(p))      # 돌려 둔 파일은 이름에 날짜가 있다. 시각만 찍힌 줄의 날짜로 쓴다
         reader = AppLogReader(custom)
         fh = sys.stdin if p == '-' else open(p, encoding='utf-8-sig', errors='replace')
-        for ev in [reader.feed(line) for line in fh] + [reader.flush()]:
+        evs = []
+        for line in fh:
+            evs.append(reader.feed(line))
+            revents.append(res.feed(line, p, only, lambda: line_time(line, reader.cur, day.group(1) if day else None, now)))
+        for ev in evs + [reader.flush()]:
             level = APPLOG_LEVELS.get(ev['level']) if ev else None
             if level:
                 found.append((applog_time(ev['t'], day.group(1) if day else None, now), level, applog_locate(ev, index)))
         lines += reader.lines
     source = args.label or ', '.join('표준 입력' if p == '-' else os.path.basename(p) for p in args.logs)
     doc = applog_summary(found, source, f'{len(found)}건', lines)
+    if res.on:
+        doc['results'] = res.doc([e for e in revents if e], args.abnormal)
     path = os.path.join(out_dir, APPLOG_FILE)
     write_atomic(path, json.dumps(doc, ensure_ascii=False, indent=1))
     print('\n'.join(applog_report(doc) + [f'{path} 에 적었습니다. 열려 있는 화면은 10초 안에 반영합니다.']))
@@ -2998,6 +3159,7 @@ def ingest_applog(cfg, args):
 #   · applog    접속 로그가 아니라 앱 로그다(--applog 와 같다). system 은 그 로그를 남긴 시스템이다(같은 이름의 클래스가 여러 시스템에 있을 때).
 #   · 명령이 끝나면(연결이 끊기면) 잠시 뒤 다시 돌린다. 오래 돌다가 끊긴 것이면 곧바로, 뜨자마자 끝나기를 되풀이하면 30초까지 늘려 가며 기다린다.
 LIVE_RETRY = (1, 2, 5, 10, 30)
+LIVE_SETTLED = 10            # 다시 돌린 명령이 줄을 내지 않아도 이만큼(초) 살아 있으면 이어진 것으로 본다(조용한 기록)
 LIVE_STATES = dict(wait='기다리는 중', up='받는 중', retry='다시 잇는 중', off='꺼짐')
 LIVE_HELP = ('설정(atlas.config.json)의 runtime.live 에 기록을 한 줄씩 내놓는 명령을 적어 주세요. 예:\n'
              '  "runtime": {"live": [{"name": "주문 서버", "command": "ssh web1 tail -n 0 -F /var/log/nginx/access.log"}]}')
@@ -3112,59 +3274,63 @@ def ingest_folder(cfg, args):
         print('\n끝냈습니다.')
 
 
-def ingest_files(cfg, args):
-    """접속 로그나 앱 쪽 캡처(HAR · 앱이 남긴 기록)를 읽어 라우트별 응답 코드 횟수를 atlas-runtime.json 으로 만든다. 화면은 이것을 지도 위에 얹는다.
-    누가 불렀는지 알 수 있으면(--from, User-Agent, 설정의 runtime.callers) 부르는 쪽별로 나눠 적고, 캡처라면 요청이 일어난 순서도 남긴다.
-    어느 주소(인스턴스)가 받았는지 알 수 있으면(기록에 적힌 주소, --instance) 주소별로도 나눠 적는다."""
-    import collections
-    out_dir = os.path.normpath(os.path.join(cfg['_dir'], cfg.get('out', '.')))
-    rpath, vpath, apath = os.path.join(out_dir, 'atlas-runtime.json'), os.path.join(out_dir, VALUES_FILE), os.path.join(out_dir, APPLOG_FILE)
-    if args.clear or args.clear_trend:
-        if args.clear:
-            for path in (rpath, vpath, apath):             # 요청·응답 값과 앱 로그의 오류도 실측과 함께 지운다
-                if os.path.exists(path):
-                    os.remove(path)
-            print('실측 응답을 지웠습니다.' + ('' if args.clear_trend else ' 쌓아 둔 추이는 그대로입니다 (지우려면 ingest --clear-trend).' if os.path.exists(trend_paths(cfg)[1]) else ''))
-        if args.clear_trend:
-            trend_clear(cfg)
-            print('쌓아 둔 추이를 지웠습니다.')
+def code_text(c):
+    """'200!E102' → '200·E102'. 터미널에 적는 꼴."""
+    c = str(c)
+    m = re.match(r'(\d*)([!?~])(.*)$', c)
+    if not m:
+        return '응답 없음' if c == '0' else c
+    return {'!': f"{m.group(1) or '결과'}·{'실패' if m.group(3) == '*' else m.group(3)}", '?': f"{m.group(1) or '결과'}·{'값을 적지 않음' if m.group(3) == '*' else m.group(3)}(모르는 값)", '~': f'{m.group(1)}·결과 코드 없음'}[m.group(2)]
+
+
+def print_results(doc):
+    """결과 코드로 가른 수를 알린다. 모르는 값과 값이 없는 기록은 정상으로도 오류로도 세지 않았다는 것을 밝힌다."""
+    x = doc.get('results')
+    if not x:
         return
-    dpath = os.path.join(out_dir, 'atlas-data.json')
-    if not os.path.exists(dpath):
-        raise SystemExit('아직 분석 결과가 없습니다. 먼저 sync 를 실행하세요.')
-    cmds = {}                                          # 실시간: '실시간:이름' → 설정에 적은 명령. 파일 자리에 이 이름을 넣어 따라 읽기와 같은 길로 보낸다
-    if getattr(args, 'live', False):
-        found = live_sources(cfg, args.logs)
-        if not found:
-            raise SystemExit('실시간으로 읽을 명령이 없습니다. ' + LIVE_HELP)
-        if all(s['values'] for s in found):
-            raise SystemExit('값만 읽는 명령(values)뿐입니다. 건수를 셀 기록의 명령이 하나는 있어야 합니다.')
-        cmds = {'실시간:' + s['name']: s for s in found}
-        args.logs, args.follow = [k for k, s in cmds.items() if not s['values']], True
-    # 앱 로그로 읽을 것: 실시간 명령 가운데 applog 를 켠 것, 또는 --applog --follow 로 준 것 모두. 접속 로그의 실측과 따로 적는다(atlas-applog.json)
-    alog = {k for k, s in cmds.items() if s['applog']} | (set(args.logs or []) if getattr(args, 'applog', False) else set())
-    if not args.logs:
-        raise SystemExit('로그나 캡처 파일을 주세요. 표준 입력은 - 로 적습니다 (예: tail -f access.log | atlas.py -w <이름> ingest - --follow).')
-    for p in args.logs:
-        if p != '-' and p not in cmds and not os.path.isfile(p):
-            raise SystemExit(f'파일이 없습니다: {p}')
-    # 요청·응답 값(--values): 읽는 기록에 든 값을 남긴다. --values-from 으로 따로 준 기록은 값만 읽고 건수에는 더하지 않는다
-    # (접속 로그로 건수를 세고, 서버가 비정상 응답만 따로 남긴 상세 로그에서 값을 읽을 때 쓴다. 같은 요청을 두 번 세지 않으려는 것이다).
-    vfiles = list(getattr(args, 'values_from', None) or []) + [k for k, s in cmds.items() if s['values']]
-    keep_values = bool(getattr(args, 'values', False) or vfiles)
-    short = lambda p: '표준 입력' if p == '-' else cmds[p]['name'] if p in cmds else os.path.basename(p)
-    for p in vfiles:
-        if p not in cmds and not os.path.isfile(p):
-            raise SystemExit(f'파일이 없습니다: {p}')
-    records = json.load(open(dpath, encoding='utf-8'))
-    table, code_callers = route_table(records), route_callers(records)
-    rt_cfg = cfg.get('runtime', {})
-    mask_extra = {re.sub(r'[^0-9a-z가-힣]', '', str(w).lower()) for w in rt_cfg.get('mask', [])}      # 더 가릴 칸의 이름 (설정의 runtime.mask)
-    custom = re.compile(args.regex or rt_cfg['regex']) if (args.regex or rt_cfg.get('regex')) else None
-    strip = tuple(args.strip_prefix or rt_cfg.get('strip_prefix', []))
-    count_srcs = [p for p in args.logs if p not in alog]       # 접속 로그로 읽을 것. 없으면(앱 로그만 따라 읽으면) 실측과 값은 건드리지 않는다
-    source = args.label or ', '.join(short(p) for p in count_srcs)
-    name_of = {s['id']: s['name'] for s in cfg['systems']}
+    print(f"  결과 코드: 성공 {x['ok']}건 · 실패 {x['fail']}건" + (f" · 모르는 값 {x['unknown']}건" if x['unknown'] else '') + (f" · 결과 코드가 없는 요청 {x['missing']}건" if x['missing'] else ''))
+    if x['missing']:
+        print('    결과 코드가 없는 요청은 정상으로도 오류로도 세지 않았습니다. 원래 결과 코드가 없는 API 면 systems 나 paths 로 규칙을 쓸 곳을 좁히세요.')
+    if x['unknown']:
+        print('    모르는 값은 정상으로도 오류로도 세지 않았습니다: ' + ', '.join(f"{'(설정에 없는 값이라 적지 않음)' if k == '*' else k} ×{n}" for k, n in x.get('unknown_ex', [])) + ". 설정의 runtime.results 에 success 나 failure 로 적으면 가립니다(대소문자를 가립니다).")
+    if x.get('unsure'):
+        print('    설정에 적은 값이 기록에 하나도 나오지 않았거나 값이 너무 여러 가지입니다. 결과 코드가 든 칸을 바르게 적었는지 보세요. 그런 값은 지도에 적지 않았습니다.')
+
+
+NEAR_MAX, LOST_MAX = 3, 12       # 짝을 맺지 못한 요청의 임자 후보가 이보다 많으면 모르는 것으로 본다 · 경로까지 적는 줄 수
+
+
+UNSURE = '결과 코드를 가리지 못함'
+
+
+def lost_kind(code):
+    return UNSURE if '?' in str(code) else error_kind(code)
+
+
+def lost_lines(x, head='  '):
+    """지도의 API 와 짝을 맺지 못한 비정상 요청을 종류와 함께 알린다."""
+    if not x:
+        return []
+    kinds, by = {}, {}
+    for r in x['rows']:
+        for c, n in r['codes'].items():
+            kinds[lost_kind(c)] = kinds.get(lost_kind(c), 0) + n
+            if r.get('path'):                              # 받은 주소나 임자가 달라 나뉜 줄은 한데 적는다
+                by.setdefault(r['path'], {})
+                by[r['path']][c] = by[r['path']].get(c, 0) + n
+    what = '비정상 요청' if len(kinds) and UNSURE not in kinds else '비정상이거나 실패인지 가리지 못한 요청'
+    return [f"{head}지도의 API 와 맞추지 못한 {what} {x['n']}건 ({' · '.join(f'{k} {n}건' for k, n in kinds.items())}). 어느 API 인지 몰라 위의 수에 넣지 않았습니다: "
+            + ', '.join(f'{path} ' + ' '.join(f'{code_text(c)}×{n}' for c, n in cs.items()) for path, cs in list(by.items())[:5])]
+
+
+def log_matcher(cfg, args, records, cmds=None):
+    """기록 한 줄(rec)을 지도의 API 에 맞추는 것들을 묶어 돌려준다. 접속 로그와, 앱 로그에서 읽은 결과 코드가 함께 쓴다."""
+    import collections
+    import types
+    table, code_callers, rt_cfg = route_table(records), route_callers(records), cfg.get('runtime', {})
+    strip, results = tuple(args.strip_prefix or rt_cfg.get('strip_prefix', [])), RESULTS.Results(cfg, SERVICES.path_match)
+    mask = path_mask(cfg, records)
+    name_of, grouped = {s['id']: s['name'] for s in cfg['systems']}, SERVICES.read(cfg)
     classes = {s['id']: system_class(s) for s in cfg['systems']}
 
     def system(word):
@@ -3203,7 +3369,7 @@ def ingest_files(cfg, args):
         if rec is None:
             return None
         name = os.path.basename(p)
-        told = (cmds[p]['instance'] or None) if p in cmds else None       # 실시간: 그 명령에 적어 둔 주소
+        told = (cmds[p]['instance'] or None) if p in (cmds or {}) else None       # 실시간: 그 명령에 적어 둔 주소
         if told is None:
             told = next((h for pat, h in inst_rules if pat and (fnmatch.fnmatchcase(name, pat) or fnmatch.fnmatchcase(p, pat))), None)
         if told is None and not rec['host']:
@@ -3250,9 +3416,18 @@ def ingest_files(cfg, args):
         used = [c for c in cands if code_callers.get((c['id'], c['m']))]
         return used[0] if len(used) == 1 else cands[0]
 
-    def event(rec):
+    def judged(e, path):
+        """결과 코드를 본다. HTTP 오류는 이미 오류로 세므로 보지 않는다(한 요청을 두 번 세지 않는다)."""
+        e['res'] = results.judge(e['rec'].get('rv'), e['r'], path, e['code'], e['rec']['method'], 'rid' in e['rec'], lambda: owners_of(e)) if results and (e['code'] is None or 200 <= e['code'] < min(400, args.abnormal)) else None
+        return e
+
+    def event(rec, only=None):
         segs = log_segments(rec['path'], strip)
-        scope = scope_of(rec['host'])
+        scope = frozenset(only) if only else scope_of(rec['host'])
+        if not rec['method']:                              # 앱 로그에 메서드가 적혀 있지 않다: 그 경로의 API 가 하나일 때만 맞춘다
+            hits = [e for v in CSV_VERBS for e in [event(dict(rec, method=v), only)] if e['r'] is not None and e['r']['method'] in (v, 'ALL', '*', 'ANY')]
+            one_ = {id(e['r']) for e in hits}
+            return hits[0] if len(one_) == 1 else event(dict(rec, method='-'), only)
         if scope not in tables:
             tables[scope] = [r for r in table if r['sys'] in scope] if scope else table
         tab = tables[scope]
@@ -3281,11 +3456,12 @@ def ingest_files(cfg, args):
         if len(cands) > 1 and who:                         # 같은 경로가 여러 서버에 있다: 부른 쪽이 코드에서 부르는 서버의 것을 고른다
             cands = [r for r in cands if who in code_callers.get((r['id'], r['m']), ())] or cands
         r = one(cands)                                     # 서로 다른 API 여럿에 똑같이 맞으면 고르지 않는다. 서버가 여럿이면 settle 이 같은 주소의 다른 요청을 보고 정한다
-        return dict(r=r, shape=None if r else shape_of(rec['method'], segs), code=rec['code'], ms=rec['ms'], by=who or guess(rec, r), t=rec['t'], host=rec['host'],
-                    at=rec.get('inst') or '', rec=rec, cands=cands if len(cands) > 1 else None, n=rec.get('n', 1), inferred=inferred)
+        by = who or guess(rec, r)
+        return judged(dict(r=r, shape=None if r else shape_of(rec['method'], segs), code=rec['code'], ms=rec['ms'], by=by, gs=grouped and by is not None and not who, t=rec['t'], host=rec['host'],
+                           at=rec.get('inst') or '', rec=rec, cands=cands if len(cands) > 1 else None, n=rec.get('n', 1), inferred=inferred), '/' + '/'.join(segs))
 
     def settle(events):
-        """같은 경로가 여러 서버에 있어 고르지 못한 요청은, 같은 주소로 간 다른 요청들이 닿은 서버의 것으로 본다. 두 서버로 똑같이 갔으면 고르지 않는다.
+        """같은 경로가 여러 서버에 있어 고르지 못한 요청은, 같은 주소로 간 다른 요청들이 닿은 서버의 것으로 본다. 두 서버로 똑같이 갔으면 고르지 않는다. 서비스를 나눠 둔 지도에서는 한 서버로만 갔을 때만 고른다.
         주소가 없는 접속 로그는 기록 전체를 한 곳의 것으로 보고 센다."""
         votes = {}
         for e in events:
@@ -3295,35 +3471,161 @@ def ingest_files(cfg, args):
             v = votes.get(e['host']) if e['cands'] and not e['r'] else None
             if v:
                 rows = {sid: [c for c in e['cands'] if c['sys'] == sid] for sid in {c['sys'] for c in e['cands']}}
+                if grouped and sum(1 for sid in rows if v.get(sid)) > 1:
+                    continue                              # 후보 서버가 모두 요청을 받은 기록이다. 많이 받은 쪽이라는 것만으로 서비스를 가르지 않는다
                 top = max(v.get(sid, 0) for sid in rows)
                 best = [sid for sid in rows if v.get(sid, 0) == top]
                 r = one(rows[best[0]]) if top and len(best) == 1 else None
                 if r is not None:
-                    e['r'], e['shape'], e['by'] = r, None, known(e['rec']) or guess(e['rec'], r)
-        return events
+                    who = known(e['rec'])
+                    e['r'], e['shape'], e['by'] = r, None, who or guess(e['rec'], r)
+                    e['gs'] = grouped and e['by'] is not None and not who
+                    judged(e, '/' + '/'.join(log_segments(e['rec']['path'], strip)))
+        return results.mark(events) if results else events
 
-    def open_note(doc, events):
+    fronts = {}
+
+    def owners_of(e):
+        """지도의 API 와 짝을 맺지 못한 요청이 닿았을 만한 시스템들. 근거는 주소(호스트)와 앞 경로뿐이고, 좁혀지지 않으면 빈 목록이다."""
+        if e['cands']:
+            return sorted({c['sys'] for c in e['cands']})
+        segs, scope = log_segments(e['rec']['path'], strip), scope_of(e['host'])
+        if scope not in fronts:                            # 앞 경로 → 그것으로 시작하는 API 가 있는 시스템들. :id 자리는 무엇에나 맞으므로 거기서 멈춘다
+            every, front = set(), {}
+            for r in table:
+                if scope is None or r['sys'] in scope:
+                    every.add(r['sys'])
+                    for n, x in enumerate(r['segs'], 1):
+                        if x.startswith(':'):
+                            break
+                        front.setdefault(tuple(r['segs'][:n]), set()).add(r['sys'])
+            fronts[scope] = every, front
+        (every, front), deep = fronts[scope], {}
+        for kind, pre, sid, _ in told:
+            if kind == 'strip' and sid in every and segs[:len(pre)] == pre:
+                deep[sid] = max(deep.get(sid, 0), len(pre))
+        for n in range(1, len(segs) + 1):
+            for sid in front.get(tuple(segs[:n]), ()):
+                deep[sid] = max(deep.get(sid, 0), n)
+        best = {sid for sid, n in deep.items() if n == max(deep.values())}
+        if best and (len(best) < len(every) or len(every) == 1) and len(best) <= NEAR_MAX:
+            return sorted(best)
+        return sorted(scope) if scope and len(scope) <= NEAR_MAX else []
+
+    def lost(events):
+        """지도의 API 와 짝을 맺지 못한 비정상 요청. 어느 API 인지 몰라 라우트별 횟수에 들지 않으므로 따로 적는다. 하나도 없으면 None.
+        실패인지 가리지 못한 것(200?…)도 정상이라고 할 수 없으므로 함께 적는다. path 는 지도에 있는 앞 경로까지만이고 나머지 마디는 * 다(path_mask).
+        줄마다 {codes, n, path=가린 경로, at=받은 주소, by=기록에 적힌 부른 시스템, sys=닿았을 만한 시스템들, svc=그 가운데 설정의 경로로 좁힌 서비스들}. 줄이 많으면 나머지는 경로 없이 모은다."""
+        got, places = {}, sorted({e['at'] for e in events if e.get('at')})[:INST_MAX]
+        for e in events:
+            c = e.get('ck', e['code'])
+            if e['r'] is not None or not (is_bad(c, args.abnormal) or '?' in str(c)):
+                continue
+            ids = owners_of(e)
+            svc = SERVICES.near(grouped, ids, '/' + '/'.join(log_segments(e['rec']['path'], strip))) if grouped else []
+            x = got.setdefault((mask(e['shape']), known(e['rec']) or '', tuple(ids), tuple(svc), bool(e['cands']), '' if not e.get('at') else e['at'] if e['at'] in places else '*'), {})
+            x[str(c)] = x.get(str(c), 0) + e['n']
+        if not got:
+            return None
+        hard = lambda cs: sum(n for c, n in cs.items() if lost_kind(c) != '요청 오류')
+        rows, order = {}, sorted(got.items(), key=lambda kv: (-hard(kv[1]), -sum(kv[1].values()), kv[0]))
+        for i, ((shape, who, ids, svc, same, at), cs) in enumerate(order):
+            x = rows.setdefault((shape if i < LOST_MAX else '', who, ids, svc, same, at), {})
+            for c, n in cs.items():
+                x[c] = x.get(c, 0) + n
+        return dict(n=sum(sum(cs.values()) for cs in got.values()), hard=sum(hard(cs) for cs in got.values()),
+                    rows=[dict(codes=dict(sorted(cs.items(), key=code_order)), n=sum(cs.values()), **{k: v for k, v in (('path', shape), ('by', who), ('sys', list(ids)), ('svc', list(svc)), ('same', int(same)), ('at', at)) if v})
+                          for (shape, who, ids, svc, same, at), cs in rows.items()])
+    return types.SimpleNamespace(table=table, name_of=name_of, owners=owners, scope_of=scope_of, stamp=stamp, event=event, settle=settle, results=results, code_callers=code_callers, lost=lost, mask=mask)
+
+
+def ingest_files(cfg, args):
+    """접속 로그나 앱 쪽 캡처(HAR · 앱이 남긴 기록)를 읽어 라우트별 응답 코드 횟수를 atlas-runtime.json 으로 만든다. 화면은 이것을 지도 위에 얹는다.
+    누가 불렀는지 알 수 있으면(--from, User-Agent, 설정의 runtime.callers) 부르는 쪽별로 나눠 적고, 캡처라면 요청이 일어난 순서도 남긴다.
+    어느 주소(인스턴스)가 받았는지 알 수 있으면(기록에 적힌 주소, --instance) 주소별로도 나눠 적는다."""
+    import collections
+    out_dir = os.path.normpath(os.path.join(cfg['_dir'], cfg.get('out', '.')))
+    rpath, vpath, apath = os.path.join(out_dir, 'atlas-runtime.json'), os.path.join(out_dir, VALUES_FILE), os.path.join(out_dir, APPLOG_FILE)
+    if args.clear or args.clear_trend:
+        if args.clear:
+            for path in (rpath, vpath, apath):             # 요청·응답 값과 앱 로그의 오류도 실측과 함께 지운다
+                if os.path.exists(path):
+                    os.remove(path)
+            print('실측 응답을 지웠습니다.' + ('' if args.clear_trend else ' 쌓아 둔 추이는 그대로입니다 (지우려면 ingest --clear-trend).' if os.path.exists(trend_paths(cfg)[1]) else ''))
+        if args.clear_trend:
+            trend_clear(cfg)
+            print('쌓아 둔 추이를 지웠습니다.')
+        return
+    dpath = os.path.join(out_dir, 'atlas-data.json')
+    if not os.path.exists(dpath):
+        raise SystemExit('아직 분석 결과가 없습니다. 먼저 sync 를 실행하세요.')
+    cmds = {}                                          # 실시간: '실시간:이름' → 설정에 적은 명령. 파일 자리에 이 이름을 넣어 따라 읽기와 같은 길로 보낸다
+    if getattr(args, 'live', False):
+        found = live_sources(cfg, args.logs)
+        if not found:
+            raise SystemExit('실시간으로 읽을 명령이 없습니다. ' + LIVE_HELP)
+        if all(s['values'] for s in found):
+            raise SystemExit('값만 읽는 명령(values)뿐입니다. 건수를 셀 기록의 명령이 하나는 있어야 합니다.')
+        cmds = {'실시간:' + s['name']: s for s in found}
+        args.logs, args.follow = [k for k, s in cmds.items() if not s['values']], True
+    # 앱 로그로 읽을 것: 실시간 명령 가운데 applog 를 켠 것, 또는 --applog --follow 로 준 것 모두. 접속 로그의 실측과 따로 적는다(atlas-applog.json)
+    alog = {k for k, s in cmds.items() if s['applog']} | (set(args.logs or []) if getattr(args, 'applog', False) else set())
+    if not args.logs:
+        raise SystemExit('로그나 캡처 파일을 주세요. 표준 입력은 - 로 적습니다 (예: tail -f access.log | atlas.py -w <이름> ingest - --follow).')
+    for p in args.logs:
+        if p != '-' and p not in cmds and not os.path.isfile(p):
+            raise SystemExit(f'파일이 없습니다: {p}')
+    # 요청·응답 값(--values): 읽는 기록에 든 값을 남긴다. --values-from 으로 따로 준 기록은 값만 읽고 건수에는 더하지 않는다
+    # (접속 로그로 건수를 세고, 서버가 비정상 응답만 따로 남긴 상세 로그에서 값을 읽을 때 쓴다. 같은 요청을 두 번 세지 않으려는 것이다).
+    vfiles = list(getattr(args, 'values_from', None) or []) + [k for k, s in cmds.items() if s['values']]
+    keep_values = bool(getattr(args, 'values', False) or vfiles)
+    short = lambda p: '표준 입력' if p == '-' else cmds[p]['name'] if p in cmds else os.path.basename(p)
+    for p in vfiles:
+        if p not in cmds and not os.path.isfile(p):
+            raise SystemExit(f'파일이 없습니다: {p}')
+    records = json.load(open(dpath, encoding='utf-8'))
+    rt_cfg = cfg.get('runtime', {})
+    mask_extra = {re.sub(r'[^0-9a-z가-힣]', '', str(w).lower()) for w in rt_cfg.get('mask', [])}      # 더 가릴 칸의 이름 (설정의 runtime.mask)
+    custom = re.compile(args.regex or rt_cfg['regex']) if (args.regex or rt_cfg.get('regex')) else None
+    count_srcs = [p for p in args.logs if p not in alog]       # 접속 로그로 읽을 것. 없으면(앱 로그만 따라 읽으면) 실측과 값은 건드리지 않는다
+    source = args.label or ', '.join(short(p) for p in count_srcs)
+    M = log_matcher(cfg, args, records, cmds)
+    table, name_of, owners, scope_of, stamp, event, settle = M.table, M.name_of, M.owners, M.scope_of, M.stamp, M.event, M.settle
+    results = M.results
+
+    def open_note(doc, events, span=None):
         """여러 API 에 똑같이 맞아 고르지 않은 요청을 요약에 따로 적는다. 못 맞춘 것과 까닭이 다르다."""
         n = sum(e['n'] for e in events if e['cands'] and not e['r'])
         if n:
             doc['ambiguous'] = dict(n=n, ex=list(dict.fromkeys(f"{e['shape']} → {' · '.join(sorted({name_of.get(c['sys'], c['sys']) for c in e['cands']}))}" for e in events if e['cands'] and not e['r']))[:5])
+        lost = M.lost(events)
+        if lost:
+            doc['lost'] = lost
+        if results:
+            doc['results'] = results.note(events)
+            ts = [e['t'] for e in events if e['t'] is not None]
+            if span or ts:                                 # 앱 로그의 결과 코드와 같은 때의 기록인지 화면이 견준다
+                doc['span'] = [int(x) for x in span or (min(ts), max(ts))]
         k = sum(e['n'] for e in events if e['inferred'] and e['r'])
         if k:
             doc['inferred'] = k
         return doc
 
     def report(doc, skipped):
-        bad = sum(n for r in doc['routes'] for c, n in r['codes'].items() if is_bad(int(c), args.abnormal))
+        bad = sum(n for r in doc['routes'] for c, n in r['codes'].items() if is_bad(c, args.abnormal))
         print(f"요청 {doc['total']}건 · 라우트에 맞은 것 {doc['matched']}건 · 비정상({args.abnormal} 이상 · 응답 없음) {bad}건 · 알아보지 못한 줄 {skipped}")
         kinds = {}
         for r in doc['routes']:
             for c, n in r['codes'].items():
-                if is_bad(int(c), args.abnormal):
-                    kinds[error_kind(int(c))] = kinds.get(error_kind(int(c)), 0) + n
+                if is_bad(c, args.abnormal):
+                    kinds[error_kind(c)] = kinds.get(error_kind(c), 0) + n
         if kinds:
-            print('  종류: ' + ' · '.join(f'{k} {kinds[k]}건' for k in ('응답 없음', '서버 오류', '요청 오류') if kinds.get(k)))
-        for r in [r for r in doc['routes'] if any(is_bad(int(c), args.abnormal) for c in r['codes'])][:8]:
-            print(f"  비정상 {r['route']:<40} " + ' '.join(f"{'응답 없음' if c == '0' else c}×{n}" for c, n in r['codes'].items() if is_bad(int(c), args.abnormal)) + f"  ({r['id']}.{r['m']})")
+            print('  종류: ' + ' · '.join(f'{k} {kinds[k]}건' for k in ('응답 없음', '서버 오류', '200 안의 실패', '요청 오류') if kinds.get(k)))
+        for r in [r for r in doc['routes'] if any(is_bad(c, args.abnormal) for c in r['codes'])][:8]:
+            print(f"  비정상 {r['route']:<40} " + ' '.join(f"{code_text(c)}×{n}" for c, n in r['codes'].items() if is_bad(c, args.abnormal)) + f"  ({r['id']}.{r['m']})")
+        print_results(doc)
+        for text in lost_lines(doc.get('lost')):
+            print(text)
         if doc.get('callers'):
             print('  부르는 쪽: ' + ' · '.join(f"{name_of.get(k, '가리지 못함')} {n}건" for k, n in doc['callers'].items()))
         elif doc['matched']:
@@ -3339,10 +3641,10 @@ def ingest_files(cfg, args):
         if doc.get('inferred'):
             print(f"  앞 경로를 맞춘 요청 {doc['inferred']}건: 설정에 없는 앞 경로를, 코드 연결에서 추정한 대로 떼거나 붙여 맞췄습니다.")
         if doc.get('ambiguous'):
-            print(f"  여러 API 에 똑같이 맞아 고르지 않은 요청 {doc['ambiguous']['n']}건: " + ', '.join(doc['ambiguous']['ex']))
+            print(f"  여러 API 에 똑같이 맞아 고르지 않은 요청 {doc['ambiguous']['n']}건: " + ', '.join(dict.fromkeys(mask_pair(x, M.mask) for x in doc['ambiguous']['ex'])))
             print('  받은 주소를 알면 --instance <주소>, 부른 앱을 알면 --from <시스템> 을 주세요. 서버마다 앞 경로(prefix)를 설정에 적어도 갈라집니다.')
         if doc['unmatched'] and doc['matched'] < doc['total']:
-            print('  라우트를 찾지 못한 경로(상위): ' + ', '.join(f'{k} ×{n}' for k, n in doc['unmatched'][:5]))
+            print('  라우트를 찾지 못한 경로(상위. 지도에 없는 마디는 * 로 가림): ' + ', '.join(f'{k} ×{n}' for k, n in mask_paths(dict(unmatched=doc['unmatched']), M.mask)['unmatched'][:5]))
             print('  경로 앞에 게이트웨이 접두어가 붙어 있으면 --strip-prefix /접두어 를 주세요.')
         if 'steps' in doc:
             print(f"  동작 순서 {len(doc['steps'])}단계를 남겼습니다" + (f" (전체 {doc['steps_total']}건 중 앞의 {STEP_MAX}건)" if doc['steps_total'] > len(doc['steps']) else '') + '. 화면의 "동작 따라가기"에서 차례로 볼 수 있습니다.')
@@ -3369,12 +3671,12 @@ def ingest_files(cfg, args):
         out = []
         for p in vfiles:
             if is_har(p):
-                found = load_har(p, rt_cfg.get('client_header', ''), values=True)
+                found = load_har(p, rt_cfg.get('client_header', ''), values=True, results=results)
             else:
                 with open(p, encoding='utf-8-sig', errors='replace') as fh:
-                    found = [parse_log_record(line, None, values=True) for line in fh]
+                    found = [parse_log_record(line, None, values=True, results=results) for line in fh]
             out += [event(stamp(rec, p)) for rec in found if rec is not None]
-        return out
+        return settle(out)
 
     def write_values(events):
         """비정상 응답의 요청·응답 값을 적는다. --values 를 주지 않았으면 예전에 적어 둔 것을 지운다(지도에 얹힌 실측과 다른 기록의 값이 남으면 안 된다)."""
@@ -3401,7 +3703,7 @@ def ingest_files(cfg, args):
             if is_har(p):
                 capture = True
                 heads[p] = head_of(p)
-                recs += [stamp(rec, p) for rec in load_har(p, rt_cfg.get('client_header', ''), values=own_values)]
+                recs += [stamp(rec, p) for rec in load_har(p, rt_cfg.get('client_header', ''), values=own_values, results=results)]
                 continue
             heads[p] = b'' if p == '-' else head_of(p)
             fh = sys.stdin if p == '-' else open(p, encoding='utf-8-sig', errors='replace')
@@ -3410,11 +3712,11 @@ def ingest_files(cfg, args):
                 if p == '-' and len(heads[p]) < 2048:
                     heads[p] += line.encode('utf-8', 'replace')
                 if first and line.strip():                 # 첫 줄이 열 이름이면 표(CSV)다. 건수 열이 있으면 집계본이다
-                    first, spec = False, csv_columns(line)
+                    first, spec = False, csv_columns(line, results)
                     if spec:
                         tables_[p] = 'n' in spec['cols']
                         continue
-                rec = stamp(parse_csv_record(line, spec) if spec else parse_log_record(line, custom, values=own_values), p)
+                rec = stamp(parse_csv_record(line, spec) if spec else parse_log_record(line, custom, values=own_values, results=results), p)
                 if rec is None:
                     skipped += 1 if line.strip() else 0
                 else:
@@ -3436,7 +3738,7 @@ def ingest_files(cfg, args):
         if any(tables_.values()):
             doc['aggregated'] = True                       # 건수로 받은 기록이 들어 있다: 걸린 시간과 요청의 순서는 없다
         write_atomic(rpath, json.dumps(doc, ensure_ascii=False, indent=1))
-        vdoc = write_values(value_events() if vfiles else events)
+        vdoc = write_values(value_events() if vfiles else events)      # 결과 코드가 실패인 응답의 값도 비정상으로 남는다
         if tables_:
             rows = len([1 for rec in recs if rec['src'] in tables_])
             print(f"표로 읽었습니다: {'집계본 (한 줄이 여러 요청)' if any(tables_.values()) else '한 줄이 요청 하나'} · {rows}줄")
@@ -3452,7 +3754,7 @@ def ingest_files(cfg, args):
     import signal
     import threading
     queue, done, stop = collections.deque(), threading.Event(), threading.Event()
-    procs, lstate = {}, {k: dict(name=s['name'], state='wait', n=0) for k, s in cmds.items()}
+    procs, lstate = {}, {k: dict(name=s['name'], state='wait', n=0, sys=set(scope_of(s['instance']) or ()) if s['instance'] else set()) for k, s in cmds.items()}
     say = lambda text: print(text, flush=True)             # 화면에서 켠 실시간은 출력이 파이프로 간다. 곧바로 보이게 밀어낸다
 
     def ended_how(rc):
@@ -3479,7 +3781,8 @@ def ingest_files(cfg, args):
             except OSError as e:
                 tail.append(str(e))
             else:
-                procs[p], st['state'] = proc, 'wait'
+                procs[p], st['began'] = proc, began
+                st['state'] = 'retry' if st['state'] == 'retry' else 'wait'      # 다시 돌리자마자 이어진 것은 아니다. 줄이 오거나 얼마쯤 버텨야 이어진 것으로 본다
                 threading.Thread(target=lambda: tail.extend(x.strip() for x in proc.stderr if x.strip()), daemon=True).start()
                 for line in proc.stdout:
                     queue.append((p, line))
@@ -3505,7 +3808,15 @@ def ingest_files(cfg, args):
                     pass
 
     def live_note(on):
-        return dict(on=on, sources=[dict(name=s['name'], state=s['state'] if on else 'off', lines=s['n']) for s in lstate.values()])
+        """명령마다 지금 받고 있는지. sys 는 그 명령의 기록에 나온 시스템들이다: 그 명령이 끊기면 어느 서비스의 상태를 믿을 수 없는지 화면이 안다."""
+        for p, s in lstate.items():
+            if s['state'] == 'retry' and p in procs and procs[p].poll() is None and time.time() - s['began'] >= LIVE_SETTLED:
+                s['state'] = 'wait'
+        return dict(on=on, sources=[dict(name=s['name'], state=s['state'] if on else 'off', lines=s['n'], **({'sys': sorted(s['sys'])} if s['sys'] else {}), **({'applog': 1} if cmds[p]['applog'] else {}), **({'values': 1} if cmds[p]['values'] else {})) for p, s in lstate.items()])
+
+    def heard(p, *ids):
+        if p in lstate:
+            lstate[p]['sys'].update(x for x in ids if x)
 
     def reader(p):
         if p in cmds:
@@ -3528,17 +3839,24 @@ def ingest_files(cfg, args):
         threading.Thread(target=reader, args=(p,), daemon=True).start()
     recent, vrecent, skipped = collections.deque(), collections.deque(), 0
     aword = rt_cfg.get('applog_regex') or (args.regex if getattr(args, 'applog', False) else None)
+    for p in alog & set(cmds):
+        heard(p, *(applog_scope(cfg, cmds[p]['system']) or ()))
     aread = {p: AppLogReader(re.compile(aword) if aword else None) for p in alog}
     aindex = {p: code_index(records, applog_scope(cfg, cmds[p]['system'] if p in cmds else getattr(args, 'system', None))) for p in alog}
+    ares, rrecent = AppResults(cfg, args, records, cmds) if alog else None, collections.deque()      # 앱 로그에 남은 결과 코드
     arecent, adoc, asource = collections.deque(), None, ', '.join(short(p) for p in args.logs if p in alog)
 
     def take(ev, p, now):
         level = APPLOG_LEVELS.get(ev['level']) if ev else None
         if level:
-            arecent.append((now, (applog_time(ev['t'], None, now) or now, level, applog_locate(ev, aindex[p]))))
+            spot = applog_locate(ev, aindex[p])
+            arecent.append((now, (applog_time(ev['t'], None, now) or now, level, spot)))
+            heard(p, *([spot['u'].get('sys')] if spot['u'] else []))
 
     def applog_doc(on):
         d = applog_summary([x for _, x in arecent], asource, f'최근 {args.window}초', sum(r.lines for r in aread.values()))
+        if ares.on:
+            d['results'] = ares.doc([e for _, e in rrecent], args.abnormal)
         if cmds:
             d['live'] = live_note(on)
         write_atomic(apath, json.dumps(d, ensure_ascii=False, indent=1))
@@ -3562,17 +3880,23 @@ def ingest_files(cfg, args):
                 p, line = queue.popleft()
                 if p in alog:                              # 앱 로그: 사건으로 묶어 오류와 경고의 자리를 찾는다
                     take(aread[p].feed(line, now), p, now)
+                    hit = ares.feed(line, p, applog_scope(cfg, cmds[p]['system'] if p in cmds else getattr(args, 'system', None)), lambda: now)
+                    if hit:
+                        rrecent.append((now, hit))
+                        heard(p, *([hit['r']['sys']] if hit['r'] else [c['sys'] for c in hit['cands'] or ()]))
                     continue
                 if p in vfiles:                            # 값만 읽는 기록: 건수와 추이에는 더하지 않는다
-                    rec = stamp(parse_log_record(line, None, values=True), p)
+                    rec = stamp(parse_log_record(line, None, values=True, results=results), p)
                     if rec is not None:
                         vrecent.append((now, event(rec)))
                     continue
-                rec = stamp(parse_log_record(line, custom, values=own_values), p)
+                rec = stamp(parse_log_record(line, custom, values=own_values, results=results), p)
                 if rec is None:
                     skipped += 1
                 else:
                     recent.append((now, event(rec)))
+                    e = recent[-1][1]
+                    heard(p, *([e['r']['sys']] if e['r'] else [c['sys'] for c in e['cands'] or ()]))
                     trend_add(live, recent[-1][1], args.abnormal, now)
                     dirty = True
             if dirty and now - saved >= 30:                # 추이는 30초에 한 번만 고쳐 쓴다
@@ -3581,7 +3905,7 @@ def ingest_files(cfg, args):
             over = done.is_set() and not queue
             for p in alog:                                 # 다음 첫 줄이 오지 않아도, 잠깐 조용했으면 그 사건은 끝난 것이다
                 take(aread[p].flush(None if over else now - 1.0), p, now)
-            for box in (recent, vrecent, arecent):
+            for box in (recent, vrecent, arecent, rrecent):
                 while box and box[0][0] < now - args.window:
                     box.popleft()
             if alog:
@@ -3589,7 +3913,7 @@ def ingest_files(cfg, args):
             vdoc = None
             if count_srcs:
                 doc = runtime_summary(len(table), settle([e for _, e in recent]), source, f'최근 {args.window}초', args.abnormal)
-                open_note(doc, [e for _, e in recent])
+                open_note(doc, [e for _, e in recent], (now - args.window, now))
                 if cmds:
                     doc['live'] = live_note(True)          # 명령마다 지금 받고 있는지. 화면이 요약에 보여 준다
                 write_atomic(rpath, json.dumps(doc, ensure_ascii=False, indent=1))
@@ -3842,11 +4166,13 @@ def cmd_doctor(args):
     plan = [] if args.env else [
         ('연결 시험', [py, 'tests/link_check.py'], no_tests),
         ('연결 정확도 시험', [py, 'tests/calls_check.py'], no_tests),
+        ('서비스 묶음 · 결과 코드 시험', [py, 'tests/services_check.py'], no_tests),
         ('화면 연결 · 가리기 시험', [py, 'tests/screens_check.py'], no_tests),
         ('로컬 서버 시험', [py, 'tests/server_check.py'], no_tests),
         ('반출 검사 시험', [py, 'tests/leak_check_test.py'], no_tests or (None if shutil.which('git') else 'git 이 없습니다')),
         ('화면 시험 (가짜 DOM)', 'smoke', no_tests or (None if env['node'] else 'Node 가 없습니다')),
-        ('화면 시험 (실제 Chrome)', 'ui', no_tests or ('--quick 으로 건너뜀' if args.quick else None if env['node'] and env['chrome'] else 'Node 나 Chrome 이 없습니다'))]
+        ('화면 시험 (실제 Chrome)', 'ui', no_tests or ('--quick 으로 건너뜀' if args.quick else None if env['node'] and env['chrome'] else 'Node 나 Chrome 이 없습니다')),
+        ('서비스 상태 화면 시험 (실제 Chrome)', ['node', 'tests/services-ui.js'], no_tests or ('--quick 으로 건너뜀' if args.quick else None if env['node'] and env['chrome'] else 'Node 나 Chrome 이 없습니다'))]
     fails = 0
 
     def note(line):
